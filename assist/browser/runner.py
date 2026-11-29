@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import sys
+from email.utils import parsedate_to_datetime
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
@@ -32,6 +33,11 @@ SENSITIVE = re.compile(r"password|passcode|one.time|otp|card|cvv|payment", re.I)
 
 class BrowserInputError(Exception):
     pass
+
+
+class BrowserActionPending(Exception):
+    def __init__(self, seconds):
+        self.seconds = seconds
 
 
 def http_url(url: str) -> str:
@@ -101,6 +107,13 @@ class BrowserWorker:
         self.initial_storage = None
         self.chromium = None
         self.revoked = False
+        self.next_action = 0.0
+        self.blocked_hosts = {}
+        self.retry_hosts = set()
+        self.retry_full = False
+        self.navigation_results = []
+        self.agent_dispatch = False
+        self.cooldown_aborts = set()
         self.page_namespace = os.environ.get("BROWSER_GENERATION", uuid4().hex)[:16]
 
     def start_engine(self):
@@ -149,6 +162,7 @@ class BrowserWorker:
                    if self.initial_storage is not None else {}))
             self.context.set_default_timeout(10000)
             self.context.on("page", self._register_page)
+            self.context.route("**/*", self._navigation_route)
         except Exception:
             self.revoke()
             raise
@@ -215,12 +229,80 @@ class BrowserWorker:
         failure = request.failure
         reason = failure if isinstance(failure, str) and re.fullmatch(r"net::[A-Z0-9_]+", failure) else "request_failed"
         self._error(host, request.resource_type, reason)
+        if id(request) in self.cooldown_aborts:
+            self.cooldown_aborts.discard(id(request))
+        else:
+            self._navigation_result(request, True)
+
+    @staticmethod
+    def _navigation_hosts(request, *, main_only=True):
+        """Use the native redirect chain, never page-authored claimed origins."""
+        if not request.is_navigation_request():
+            return None
+        if main_only:
+            try:
+                if request.frame != request.frame.page.main_frame:
+                    return None
+            except Exception:
+                return None
+        first = request
+        for _ in range(20):
+            if first.redirected_from is None:
+                return origin_target(first.url)[1].rstrip("."), origin_target(request.url)[1].rstrip(".")
+            first = first.redirected_from
+        raise BrowserInputError("navigation redirect chain exceeds limit")
+
+    def _retry_refusal(self, host):
+        return (self.blocked_hosts.get(host, 0) > time.time()
+                or (self.retry_full and host not in self.retry_hosts))
+
+    def _check_retry_target(self, url):
+        host = origin_target(url)[1].rstrip(".")
+        if self._retry_refusal(host):
+            raise BrowserInputError("site navigation cooldown or retry memory full; wait, use another source, or ask the user")
+
+    def _navigation_route(self, route):
+        request = route.request
+        hosts = self._navigation_hosts(request, main_only=False)
+        if self.agent_dispatch and hosts and any(self._retry_refusal(host) for host in hosts):
+            self.cooldown_aborts.add(id(request))
+            route.abort()
+        else:
+            route.fallback()
+
+    def _navigation_result(self, request, failed, retry_after=0):
+        hosts = self._navigation_hosts(request)
+        if self.agent_dispatch and hosts:
+            self.navigation_results.append({"hosts": list(dict.fromkeys(hosts)),
+                                            "failed": failed, "retry_after": retry_after})
+            self.navigation_results = self.navigation_results[-12:]
 
     def _response(self, response):
         if response.status >= 400:
             host = host_port(response.url)
             self._error(host, response.request.resource_type,
                         f"http_{response.status}")
+        if response.status < 300 or response.status >= 400:
+            retry_after = 0
+            value = response.headers.get("retry-after", "")[:128]
+            try:
+                if value.isascii() and value.isdigit():
+                    retry_after = float(int(value))
+                elif value:
+                    retry_after = max(0, parsedate_to_datetime(value).timestamp() - time.time())
+            except (ValueError, TypeError, OverflowError):
+                pass
+            self._navigation_result(response.request, response.status >= 400, retry_after)
+
+    def _check_cooldown(self, url):
+        if self.blocked_hosts.get(origin_target(url)[1], 0) > time.time():
+            raise BrowserInputError("site navigation cooldown; wait, use another source, or ask the user")
+
+    def _pace_action(self):
+        """Return waiting to the host so authority locks are free during pacing."""
+        remaining = self.next_action - monotonic()
+        if remaining > 0:
+            raise BrowserActionPending(remaining)
 
     def _record_request(self, page_id, request):
         try:
@@ -364,7 +446,9 @@ class BrowserWorker:
 
     def open(self, url, reuse_page_id=None):
         http_url(url)
+        self._check_cooldown(url)
         self._start()
+        self._pace_action()
         self._prune_pages()
         if reuse_page_id is not None:
             if not isinstance(reuse_page_id, str) or not reuse_page_id:
@@ -383,6 +467,13 @@ class BrowserWorker:
         except Exception:
             host = host_port(url)
             self._error(host, "document", "navigation_failed")
+            hosts = [origin_target(url)[1]]
+            try:
+                hosts.append(origin_target(page.url)[1])
+            except BrowserInputError:
+                pass
+            self.navigation_results.append({"hosts": list(dict.fromkeys(hosts)),
+                                            "failed": True, "retry_after": 0})
             try:
                 http_url(page.url)
             except BrowserInputError:
@@ -394,6 +485,8 @@ class BrowserWorker:
                         "pages": [], "downloads": [],
                         "network_errors": self.errors[-12:],
                         "observation_errors": ["navigation_failed"]}
+        finally:
+            self.next_action = monotonic() + 0.75
         return self._observe(page_id)
 
     def close(self, page_id):
@@ -464,6 +557,7 @@ class BrowserWorker:
 
     def act(self, page_id, snapshot_id, action, target):
         page = self._page(page_id)
+        self._check_cooldown(page.url)
         if self.snapshots.get(page_id) != snapshot_id:
             raise BrowserInputError("stale page observation")
         if action not in {"click", "fill"} or not isinstance(target, dict):
@@ -501,6 +595,8 @@ class BrowserWorker:
             raise BrowserInputError("observed field changed")
         if action == "click" and live_href is not None:
             http_url(live_href)
+            self._check_retry_target(live_href)
+            self._check_cooldown(live_href)
         if action == "fill":
             if role not in {"textbox", "searchbox"}:
                 raise BrowserInputError("only nonsecret text fields can be filled")
@@ -511,10 +607,18 @@ class BrowserWorker:
                 "type", "name", "id", "autocomplete", "placeholder", "aria-label"))
             if SENSITIVE.search(attributes + " " + (name or "")):
                 raise BrowserInputError("secret, payment and one-time-code fields are unsupported")
-            locator.fill(text, timeout=10000)
+            self._pace_action()
+            try:
+                locator.fill(text, timeout=10000)
+            finally:
+                self.next_action = monotonic() + 0.75
         else:
+            self._pace_action()
             before = set(self.pages)
-            locator.click(timeout=10000)
+            try:
+                locator.click(timeout=10000)
+            finally:
+                self.next_action = monotonic() + 0.75
             new_pages = [ident for ident in self.pages if ident not in before]
             if new_pages:
                 return self._observe(new_pages[-1])
@@ -623,7 +727,17 @@ class BrowserWorker:
                    "viewer": self.viewer}
         if operation not in methods:
             raise BrowserInputError("unsupported browser operation")
-        return methods[operation](**args)
+        self.agent_dispatch = operation in {"open", "act"}
+        blocked = command.get("blocked_hosts", {})
+        if not isinstance(blocked, dict) or len(blocked) > 32:
+            raise BrowserInputError("invalid browser cooldown state")
+        self.blocked_hosts = blocked
+        self.retry_hosts = set(command.get("retry_hosts", []))
+        self.retry_full = bool(command.get("retry_full", False))
+        try:
+            return methods[operation](**args)
+        finally:
+            self.agent_dispatch = False
 
     def ready(self):
         with open("/proc/self/status", encoding="ascii") as stream:
@@ -707,14 +821,22 @@ def serve():
                     if isinstance(command, dict) and command.get("operation") == "viewer":
                         limit = MAX_VIEWER_RESULT
                     answer = {"result": worker.handle(command)}
+                except BrowserActionPending as pending:
+                    answer = {"action_wait_seconds": pending.seconds}
                 except BrowserInputError as error:
                     answer = {"error": str(error)}
                 except Exception:
                     # Playwright errors can contain URL paths and form content.
                     answer = {"error": "browser operation failed"}
+                if worker.navigation_results:
+                    answer["navigation_results"] = worker.navigation_results
+                    worker.navigation_results = []
                 encoded = json.dumps(answer, ensure_ascii=False).encode()
                 if len(encoded) > limit:
-                    encoded = b'{"error":"browser observation exceeds limit"}'
+                    answer = {"error": "browser observation exceeds limit",
+                              **({"navigation_results": answer["navigation_results"]}
+                                 if "navigation_results" in answer else {})}
+                    encoded = json.dumps(answer).encode()
                 conn.sendall(encoded)
                 if worker.revoked:
                     # PID 1 exit kills every native descendant; the outer

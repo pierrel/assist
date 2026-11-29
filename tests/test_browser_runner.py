@@ -436,6 +436,8 @@ def test_closed_pages_do_not_consume_concurrent_page_quota():
 
 
 def test_six_sequential_visits_reuse_one_page_and_invalidate_old_refs(monkeypatch):
+    from itertools import count
+    monkeypatch.setattr(runner, "monotonic", count(step=1).__next__)
     worker = BrowserWorker()
     worker.browser = object()
     worker.context = SimpleNamespace(new_page=lambda: _Page())
@@ -454,6 +456,8 @@ def test_six_sequential_visits_reuse_one_page_and_invalidate_old_refs(monkeypatc
 
 
 def test_five_page_limit_is_concurrent_and_close_releases_popup_slot(monkeypatch):
+    from itertools import count
+    monkeypatch.setattr(runner, "monotonic", count(step=1).__next__)
     worker = BrowserWorker()
     worker.browser = object()
     worker.context = SimpleNamespace(new_page=lambda: _Page())

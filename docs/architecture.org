@@ -126,6 +126,15 @@ in both views. An ID shown in only one view keeps that meaning.
   the turn sandbox. In this branch the worker controls full native Chromium
   with software rendering and a sealed private CDP channel; see the
   [[file:browser-site-compatibility.org][browser compatibility view]].
+  C11 shares one monotonic completion deadline across agent inputs. A pending
+  input returns its short wait to C8, which releases host control locks before
+  waiting and rechecks the existing authority fence on wake. Human controls and
+  read-only operations bypass this pacing timer. C8 retains bounded hostname
+  failure episodes in [[file:../assist/browser/retry.py][NavigationRetries]] beside
+  the thread, outside its mounted workspace. Native main-navigation outcomes
+  use the actual redirect chain; known-target refusal and model guidance stop
+  retries without replacing C13's network policy. A fresh unobserved redirect
+  can reach a cooled destination; this is not an HTTP denylist.
   A fairness successor reuses its exact session/backend after C8 freezes the
   container with Docker pause. C8 unpauses only the same logical work, direct
   user event and generation against its stable execution admission snapshot.

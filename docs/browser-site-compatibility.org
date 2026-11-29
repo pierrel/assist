@@ -130,14 +130,28 @@ browser integration evidence, not a model-behavior eval or a claim that every
 resource loads. Some incidental same-host images can still fail; login and
 profile sharing remain outside this change.
 
-The architecture-only maintenance preserves every tracked file outside
-=README.md= and =docs/= from reviewed =04ae3956=. Check that directly with:
+* Agent pacing and retry allowance
 
-#+begin_src sh
-git diff --exit-code 04ae3956 -- . ':!README.md' ':!docs/**'
-#+end_src
+The current delta stays in C8/C11. C11 owns the shared 750 ms input-completion
+deadline and native main-navigation evidence. C8 waits outside control locks,
+rechecks authority, and retains [[file:../assist/browser/retry.py][bounded retry episodes]]
+across generations. No component, network permission or browser backend is added.
+The [[file:../README.md][README]] defines exact hostname scope, two failed attempts,
+server Retry-After, saturation behavior and the unobserved-redirect limitation.
 
-Reuse the prior runtime checks for identical bytes. Validate the new map's
-component ownership, labeled connections, code links and rendered SVG. No
-runtime deployment, broad test rerun or new behavioral trial is implied by
-this documentation maintenance.
+Review initial and observed failed final host attribution together. A fresh
+redirect reaching a cooled destination is a retained counterexample to a stronger
+network-denial claim, not a passing zero-request test. Read-only observations,
+human actions and failed assets do not spend the navigation allowance. Check
+that a cooldown does not become permission to repeat an unknown side effect.
+
+[[file:../tests/test_browser_pacing_retry.py][Native offline capability tests]] measure
+actual JS event timestamps, concurrent cross-page inputs, slow actionability,
+retained host refusal and human handoff/Return. They simulate the container
+transport and authority fixture; they are not Docker or production-site proof.
+[[file:../edd/eval/test_browser_pacing_retry.py][Natural behavioral evals]] use synthetic
+rendered sites and offline HTML/search/PDF/shell/research boundaries. They measure
+model retry stopping, alternatives, transient recovery and challenge/Return
+choices, separately from the native timer. Their prompts do not name tools or
+instruct the model how to retry. Existing static-read and ordinary browser
+completion rows supply adjacent safety coverage.
