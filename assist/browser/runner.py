@@ -467,11 +467,13 @@ class BrowserWorker:
         except Exception:
             host = host_port(url)
             self._error(host, "document", "navigation_failed")
-            hosts = [origin_target(url)[1]]
-            try:
-                hosts.append(origin_target(page.url)[1])
-            except BrowserInputError:
-                pass
+            initiator = origin_target(url)[1].rstrip(".")
+            hosts = [initiator]
+            # A reused page can still show its previous URL before commit.
+            # Only native request/response evidence identifies a failed final host.
+            for outcome in self.navigation_results:
+                if outcome["hosts"][0] == initiator:
+                    hosts = outcome["hosts"]
             self.navigation_results.append({"hosts": list(dict.fromkeys(hosts)),
                                             "failed": True, "retry_after": 0})
             try:

@@ -170,7 +170,7 @@ where reliability is harder than with frontier APIs.
 
   **Pacing and failed navigation.** Agent navigation, clicks and fills share a
   750 ms minimum interval after the previous input completes, across all live
-  pages. Host pacing waits release the control locks and recheck authority
+  pages. Host pre-dispatch pacing waits release the control locks and recheck authority
   before dispatch. Observation and preflight have no artificial delay; human
   controls do not use the agent timer. Pacing is not evidence that a site will
   stop presenting challenges.

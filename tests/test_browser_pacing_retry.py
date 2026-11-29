@@ -330,3 +330,28 @@ def test_unknown_effect_acknowledgment_never_replays_the_native_click(native_ses
     events = executor.submit(lambda: worker.pages[page['page_id']].evaluate('events')).result(5)
     assert len(events) == 1
     assert session.closed
+
+
+def test_dotted_http_success_then_dom_timeout_spends_the_same_episode(native_session):
+    session, worker, executor, requests = native_session
+    def setup():
+        def hanging(route):
+            if route.request.url.endswith('/blocked.js'):
+                return  # Keep only the owned synthetic script request pending.
+            route.fulfill(content_type='text/html', body='<body>Loading<script src="/blocked.js"></script>')
+        worker.context.route('https://dotted.test./**', hanging)
+        original_new = worker.context.new_page
+        def new_page():
+            page = original_new()
+            goto, wait = page.goto, page.wait_for_load_state
+            page.goto = lambda url, **kwargs: goto(url, **{**kwargs, 'timeout':200})
+            page.wait_for_load_state = lambda state, **kwargs: wait(state, **{**kwargs, 'timeout':200})
+            return page
+        worker.context.new_page = new_page
+    executor.submit(setup).result(5)
+    first = session.command('open', url='https://dotted.test./')['result']
+    session.command('open', url='https://dotted.test./', reuse_page_id=first['page_id'])
+    state = NavigationRetries(os.path.join(session.threads_root, session.thread_id,'browser-navigation-retries.json'))
+    assert state.sites['dotted.test']['failures'] == 2
+    assert 'dotted.test.' not in state.sites
+    assert session.command('open', url='https://dotted.test/another')['error'] == 'site_navigation_cooldown'

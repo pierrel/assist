@@ -535,7 +535,7 @@ class BrowserSession:
             self.paused = True
 
     def command(self, operation: str, **args):
-        """Pacing waits hold no host authority lock; every wake rechecks ownership."""
+        """Pre-dispatch pacing waits release host locks; every wake rechecks ownership."""
         deadline = time.monotonic() + 20
         while True:
             response = self._command_once(operation, **args)

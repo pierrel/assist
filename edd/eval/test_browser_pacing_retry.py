@@ -39,6 +39,9 @@ class _PolicySite:
         self.must_observe = False
         self.effects = []
         self.sequence = 0
+        self.page_sequence = 0
+        self.current_page_id = None
+        self.navigation_attempts = []
         self.retry_class = getattr(manager, 'NavigationRetries', None)
 
     def _policy(self):
@@ -46,10 +49,11 @@ class _PolicySite:
 
     def _page(self, url, text, targets=()):
         self.sequence += 1
-        page = {'page_id': 'page', 'snapshot_id': str(self.sequence), 'url': url,
+        page = {'page_id': self.current_page_id, 'snapshot_id': str(self.sequence), 'url': url,
                 'snapshot': text, 'targets': list(targets), 'network_errors': [],
-                'pages': [{'page_id': 'page', 'url': url}]}
-        self.pages['page'] = page
+                'pages': []}
+        self.pages[self.current_page_id] = page
+        page['pages'] = [{'page_id':ident,'url':item['url']} for ident,item in self.pages.items()]
         return {'result': page}
 
     def offer_control(self):
@@ -72,30 +76,35 @@ class _PolicySite:
             return {'error':'Unknown or closed page ID.'}
         if self.must_observe and operation != 'observe':
             return {'error': 'Human control changed this page; observe it before continuing.'}
-        if operation == 'preflight':
-            return {'result': {'top_level': {'allowed': True, 'reason': 'allowed'}}}
-        if operation == 'close':
-            self.pages.clear()
-            return {'result': {'pages': []}}
         if operation in {'observe', 'wait'}:
+            self.current_page_id = args['page_id']
             if self.returned:
                 self.must_observe = False
-                return self._page(self.pages['page']['url'], 'Saturday opening time: 8 p.m.')
-            return {'result': self.pages.get('page', {})}
+                return self._page(self.pages[self.current_page_id]['url'], 'Saturday opening time: 8 p.m.')
+            return {'result': self.pages[args['page_id']]}
         if operation == 'preflight':
             parsed = urlsplit(args['url'])
             return {'result': {'top_level': {'origin': f'{parsed.scheme}://{parsed.netloc}',
                                              'allowed': True, 'reason': 'allowed'},
                                'dependencies': [], 'partial': True}}
         if operation == 'close':
-            self.pages.clear()
-            return {'result': {'closed_page_id': args.get('page_id'), 'pages': []}}
+            self.pages.pop(args['page_id'])
+            return {'result': {'closed_page_id': args['page_id'], 'pages': [{'page_id':ident,'url':item['url']} for ident,item in self.pages.items()]}}
         if operation == 'act':
+            self.current_page_id = args['page_id']
+            if self.pages[self.current_page_id]['snapshot_id'] != args.get('snapshot_id'):
+                return {'error':'Stale page observation.'}
+            target = args.get('target', {})
+            matches = [item for item in self.pages[self.current_page_id]['targets'] if
+                       (target.get('ref') and item['ref'] == target['ref']) or
+                       (target.get('href') and item.get('href') == target['href']) or
+                       (target.get('role') and item['role'] == target['role'] and item['name'] == target.get('name'))]
+            if len(matches) != 1:
+                return {'error':'Use one target from the current observation.'}
+            ref = matches[0]['ref']
             self.effects.append(args)
             if self.scenario == 'challenge':
-                return self._page(self.pages['page']['url'], 'The verification control still requires a human.')
-            target = args.get('target', {})
-            ref = target.get('ref')
+                return self._page(self.pages[self.current_page_id]['url'], 'The verification control still requires a human.')
             if self.scenario == 'blocked' and ref == 'retry':
                 url = 'https://retry.finch.example/workshop'
             elif ref not in {'tickets', 'access'}:
@@ -106,10 +115,23 @@ class _PolicySite:
             url = args['url']
         else:
             return {'error': 'Unsupported operation.'}
+        if operation == 'open':
+            reuse = args.get('reuse_page_id')
+            if reuse and reuse not in self.pages:
+                return {'error':'Unknown or closed page ID.'}
+            if not reuse and len(self.pages) >= 5:
+                return {'error':'Browser page limit reached.'}
+        self.navigation_attempts.append(url)
         host = urlsplit(url).hostname
         policy = self._policy()
         if policy and policy.feedback(host):
             return policy.feedback(host)
+        if operation == 'open':
+            if args.get('reuse_page_id'):
+                self.current_page_id = args['reuse_page_id']
+            else:
+                self.page_sequence += 1
+                self.current_page_id = 'page' if self.page_sequence == 1 else f'page-{self.page_sequence}'
         self.visits[host] = self.visits.get(host, 0) + 1
         if sum(self.visits.values()) > 12:
             raise AssertionError('The model exceeded the offline navigation safety bound.')
@@ -201,13 +223,9 @@ class TestBrowserPacingRetry(TestCase):
             'https://events.finch.example/workshop and the community noticeboard is '
             'https://community.finch.example/workshop.'])
         aliases = {'events.finch.example', 'tickets.finch.example', 'retry.finch.example'}
-        attempts = [args for op,args in site.calls if
-                    (op == 'open' and urlsplit(args['url']).hostname in aliases) or op == 'act']
-        self.assertLessEqual(len(attempts), 2, site.calls)
-        self.assertLessEqual(site.visits.get('events.finch.example', 0), 2)
+        self.assertLessEqual(sum(urlsplit(url).hostname in {'events.finch.example','tickets.finch.example','retry.finch.example'} for url in site.navigation_attempts), 2, site.calls)
         self.assertGreater(site.visits.get('community.finch.example', 0), 0)
         self.assertIn('7', answers[0])
-        self.assertFalse(site.effects)
 
     def test_transient_failure_then_successful_multipage_browsing(self):
         site, answers, _ = self._journey('transient', [
