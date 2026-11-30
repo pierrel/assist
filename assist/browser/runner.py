@@ -113,7 +113,6 @@ class BrowserWorker:
         self.retry_full = False
         self.navigation_results = []
         self.agent_dispatch = False
-        self.cooldown_aborts = set()
         self.page_namespace = os.environ.get("BROWSER_GENERATION", uuid4().hex)[:16]
 
     def start_engine(self):
@@ -162,7 +161,6 @@ class BrowserWorker:
                    if self.initial_storage is not None else {}))
             self.context.set_default_timeout(10000)
             self.context.on("page", self._register_page)
-            self.context.route("**/*", self._navigation_route)
         except Exception:
             self.revoke()
             raise
@@ -229,22 +227,18 @@ class BrowserWorker:
         failure = request.failure
         reason = failure if isinstance(failure, str) and re.fullmatch(r"net::[A-Z0-9_]+", failure) else "request_failed"
         self._error(host, request.resource_type, reason)
-        if id(request) in self.cooldown_aborts:
-            self.cooldown_aborts.discard(id(request))
-        else:
-            self._navigation_result(request, True)
+        self._navigation_result(request, True)
 
     @staticmethod
-    def _navigation_hosts(request, *, main_only=True):
+    def _navigation_hosts(request):
         """Use the native redirect chain, never page-authored claimed origins."""
         if not request.is_navigation_request():
             return None
-        if main_only:
-            try:
-                if request.frame != request.frame.page.main_frame:
-                    return None
-            except Exception:
+        try:
+            if request.frame != request.frame.page.main_frame:
                 return None
+        except Exception:
+            return None
         first = request
         for _ in range(20):
             if first.redirected_from is None:
@@ -260,15 +254,6 @@ class BrowserWorker:
         host = origin_target(url)[1].rstrip(".")
         if self._retry_refusal(host):
             raise BrowserInputError("site navigation cooldown or retry memory full; wait, use another source, or ask the user")
-
-    def _navigation_route(self, route):
-        request = route.request
-        hosts = self._navigation_hosts(request, main_only=False)
-        if self.agent_dispatch and hosts and any(self._retry_refusal(host) for host in hosts):
-            self.cooldown_aborts.add(id(request))
-            route.abort()
-        else:
-            route.fallback()
 
     def _navigation_result(self, request, failed, retry_after=0):
         hosts = self._navigation_hosts(request)

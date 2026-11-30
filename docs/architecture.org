@@ -133,8 +133,9 @@ in both views. An ID shown in only one view keeps that meaning.
   failure episodes in [[file:../assist/browser/retry.py][NavigationRetries]] beside
   the thread, outside its mounted workspace. Native main-navigation outcomes
   use the actual redirect chain; known-target refusal and model guidance stop
-  retries without replacing C13's network policy. A fresh unobserved redirect
-  can reach a cooled destination; this is not an HTTP denylist.
+  retries without replacing C13's network policy. Unknown JavaScript navigation,
+  popups and redirects can reach a cooled destination; C11 does not intercept
+  their requests for this allowance.
   A fairness successor reuses its exact session/backend after C8 freezes the
   container with Docker pause. C8 unpauses only the same logical work, direct
   user event and generation against its stable execution admission snapshot.

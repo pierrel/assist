@@ -59,7 +59,6 @@ def native_session(tmp_path, monkeypatch):
                     body += '<script>document.querySelector("button").onclick=()=>setTimeout(()=>location.href="/blocked-late",250)</script>'
                 route.fulfill(status=status, content_type='text/html', body=body)
             worker.context.route('**/*', fixture)
-            worker.context.route('**/*', worker._navigation_route)
             worker.context.route_web_socket('**/*', lambda socket: socket.close())
             worker.context.on('page', worker._register_page)
             return worker
@@ -127,6 +126,29 @@ def test_native_shared_event_timing_and_retry_feedback(native_session):
     assert session.command('open', url='https://alternative.test/useful')['result']['snapshot']
     # Ordinary next pages remain unrestricted after success.
     assert session.command('open', url='https://alternative.test/next', reuse_page_id=first['page_id'])['result']['snapshot']
+
+
+@pytest.mark.parametrize('selector', ['ref', 'href', 'role'])
+def test_known_observed_link_refuses_before_navigation(native_session, selector):
+    session, worker, executor, requests = native_session
+    opened = session.command('open', url='https://available.test/page')['result']
+    href = 'https://unavailable.test/retry'
+    executor.submit(lambda: worker.pages[opened['page_id']].evaluate(
+        "document.body.insertAdjacentHTML('beforeend', '<a href=\"https://unavailable.test/retry\">Unavailable page</a>')"
+    )).result(5)
+    path = os.path.join(session.threads_root, session.thread_id, 'browser-navigation-retries.json')
+    policy = NavigationRetries(path)
+    for _ in range(2):
+        policy.record([{'hosts': ['unavailable.test'], 'failed': True}])
+    observed = session.command('observe', page_id=opened['page_id'])['result']
+    link = next(item for item in observed['targets'] if item.get('href') == href)
+    target = ({'ref': link['ref']} if selector == 'ref' else {'href': href}
+              if selector == 'href' else {'role': 'link', 'name': 'Unavailable page'})
+    before = list(requests)
+    refused = session.command('act', page_id=opened['page_id'],
+                              snapshot_id=observed['snapshot_id'], action='click', target=target)
+    assert 'cooldown' in refused['error']
+    assert requests == before
 
 
 def test_native_cooldown_keeps_human_control_usable_and_requires_fresh_return(native_session, monkeypatch):
@@ -291,7 +313,6 @@ def test_unobserved_redirect_is_accounted_not_a_network_denylist(native_session)
         worker.context.unroute('**/*')
         worker.context.route('**/*', lambda route: route.continue_()
             if urlsplit(route.request.url).hostname in {'127.0.0.1','localhost'} else route.abort())
-        worker.context.route('**/*', worker._navigation_route)
     executor.submit(routing).result(5)
     path = os.path.join(session.threads_root, session.thread_id,'browser-navigation-retries.json')
     state = NavigationRetries(path)

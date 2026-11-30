@@ -141,7 +141,10 @@ server Retry-After, saturation behavior and the unobserved-redirect limitation.
 
 Review initial and observed failed final host attribution together. A fresh
 redirect reaching a cooled destination is a retained counterexample to a stronger
-network-denial claim, not a passing zero-request test. Read-only observations,
+network-denial claim, not a passing zero-request test. Explicit opens and exact
+observed link destinations are checked before dispatch; unknown JavaScript
+navigation and popups remain automatic traffic, without request interception.
+Read-only observations,
 human actions and failed assets do not spend the navigation allowance. Check
 that a cooldown does not become permission to repeat an unknown side effect.
 

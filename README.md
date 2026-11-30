@@ -186,12 +186,13 @@ where reliability is harder than with frontier APIs.
   are not subject to a two-page quota.
 
   A failed redirect charges its initiating hostname and observed failed final
-  hostname once each. Known opens, new-tab opens and observed navigation targets
-  check the retained allowance. This is an agent retry allowance, not a network
-  denylist: an unobserved redirect from a fresh initiator can reach a cooled
-  destination. Its observed failure is accounted for, and guidance prohibits
-  trying that destination again via another URL or host. Automatic page traffic
-  is not a general HTTP request-rate bound. At memory capacity, a bounded
+  hostname once each. Explicit opens, including new tabs, and exact observed
+  link destinations check the retained allowance before dispatch. This is an
+  agent retry allowance, not a network denylist: unobserved redirects,
+  JavaScript navigation and popups can reach a cooled destination. Observed
+  failures are accounted for, and guidance prohibits trying that destination
+  again via another URL or host. Automatic page traffic is not a general HTTP
+  request-rate bound. At memory capacity, a bounded
   saturation deadline refuses untracked destinations rather than forgetting
   their failures or evicting an active episode.
 
