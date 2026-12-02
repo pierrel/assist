@@ -1,0 +1,60 @@
+#+title: Automatic approval attention
+#+date: 2026-12-01
+
+* Problem and evidence
+
+A pending approval can wait while its thread is unopened. Existing phone
+Notifications reports explicit =notify= alerts, but does not discover approval
+cards or link back to their native decision surface. Reading a notification
+must remain separate from authorizing an action.
+
+The authenticated phone approval collection already projects send-email,
+archive/delete, reply, independent SMS drafts, geo downloads and egress requests.
+It reads independent stores even when a Run is ready. Hermes exposes the existing
+egress cards only; its command/browser approval transports are unsupported.
+Historical Pi threads expose none. Egress child requests use their visible parent
+thread's existing records. These are the supported sources, not a new approval
+framework.
+
+The async-subagents roadmap item is complete. The shared-host engine-boundary
+proposal is design-only and is not a dependency: approval reads/decisions already
+run off the event loop, and the existing collection supplies the common seam.
+
+* Change and boundaries
+
+The current notification endpoint projects eight pending approvals plus up to
+eight ordinary notify alerts per poll. Its approval cursor resumes within a
+thread and scans at most 32 thread IDs per call, rotating beyond the first page.
+Source read failures are reported separately from an empty result. Proposal
+stores remain authoritative; no new queue, producer hook or background service
+is introduced.
+
+A keyed opaque identity binds thread, kind and exact preview token. The same
+identity appears on authoritative approval previews and notification targets;
+notifications carry neither the token nor proposal content. Oversized mail keeps
+its original binding on an unavailable card. Adding navigation metadata happens
+before response size enforcement. Available source timestamps are retained.
+
+The phone stores one receipt set per thread, intersecting receipts with that
+thread's current complete pending set before admitting new identities. Receipt
+storage follows active approvals rather than accumulated history. The existing
+bounded display journal retains a minimal thread/identity target. Opening it
+fetches fresh approvals and selects only that identity, including retained
+results; a missing identity is obsolete. Existing decisions, authentication,
+checkpoint resumption, two-tap confirmation and SMS transport are unchanged.
+
+* Verification and review guide
+
+Trace =manage/web/phone_api.py= notification projection through
+=_approval_collection= and the existing store adapters. Check source failure
+isolation, bounded/fair pages, independent notify coexistence, identity stability
+across oversized previews and size checks after metadata. Check phone consumers
+against these same wire fields. No notification text or opaque identity confers
+decision authority.
+
+Use temporary stores and synthetic requests. Verify all supported kinds, many
+same-thread approvals, unopened/background threads beyond the first page, lost
+ACKs, retained/read receipts, resolved/obsolete links and fresh authentication
+failures. Graphical phone evidence belongs to the client change. Mocked tests
+prove contracts, not hardware wake or physical vibration. No model-facing
+behavior changes or real provider effects are required.

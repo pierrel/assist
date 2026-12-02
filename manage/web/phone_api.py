@@ -1420,9 +1420,80 @@ def _workspace_archive(tid: str) -> bytes:
 router = APIRouter(prefix=PHONE_API_PREFIX, dependencies=[Depends(_authenticate)])
 
 
+_APPROVAL_NOTIFICATION_CURSOR = ""
+_APPROVAL_NOTIFICATION_LOCK = threading.Lock()
+# A healthy later page is not evidence that an earlier failed source recovered.
+_APPROVAL_NOTIFICATION_FAILURES: set[str] = set()
+
+
+def _approval_notification_id(tid: str, proposal: dict) -> str:
+    """Bind navigation to an exact proposal without publishing its decision token."""
+    from manage.web.approval_tokens import review_token
+    return review_token("phone_notification", [tid, proposal["kind"], proposal["token"]])[:32]
+
+
+def _phone_notifications() -> dict:
+    """Share the existing bounded poll fairly between notify and approval sources."""
+    global _APPROVAL_NOTIFICATION_CURSOR
+    with _APPROVAL_NOTIFICATION_LOCK:
+        cursor_tid, _, cursor_id = _APPROVAL_NOTIFICATION_CURSOR.partition("/")
+        all_tids = sorted(state.MANAGER.list())
+        _APPROVAL_NOTIFICATION_FAILURES.intersection_update(all_tids)
+        tids = ([tid for tid in all_tids if tid >= cursor_tid]
+                + [tid for tid in all_tids if tid < cursor_tid])[:32]
+        alerts, active = [], {}
+        for tid in tids:
+            try:
+                proposals = _approval_collection(tid)["proposals"]
+            except Exception:
+                # Store and checkpoint failures belong to this source, not the whole poll.
+                _APPROVAL_NOTIFICATION_FAILURES.add(tid)
+                _APPROVAL_NOTIFICATION_CURSOR = tid + "/~"
+                continue
+            _APPROVAL_NOTIFICATION_FAILURES.discard(tid)
+            pending = sorted((p for p in proposals if p.get("state") in {"pending", "unavailable"}),
+                             key=lambda p: p["notification_id"])
+            if pending:
+                identities = [p["notification_id"] for p in pending]
+                candidate_active = {**active, tid: identities}
+                if len(json.dumps(candidate_active).encode()) > MAX_APPROVAL_BYTES - 16 * 1024:
+                    if alerts:
+                        break
+                    _APPROVAL_NOTIFICATION_FAILURES.add(tid)
+                    _APPROVAL_NOTIFICATION_CURSOR = tid + "/~"
+                    continue
+                active = candidate_active
+            for proposal in pending:
+                if tid == cursor_tid and proposal["notification_id"] <= cursor_id:
+                    continue
+                alert = {"thread_id": tid, "id": proposal["notification_id"],
+                         "reason": "Approval needs your attention", "approval": True}
+                if proposal.get("created_at"):
+                    alert["created_at"] = proposal["created_at"]
+                alerts.append(alert)
+                _APPROVAL_NOTIFICATION_CURSOR = tid + "/" + proposal["notification_id"]
+                if len(alerts) == 8:
+                    break
+            if len(alerts) == 8:
+                break
+            _APPROVAL_NOTIFICATION_CURSOR = tid + "/~"
+        # Once the page reaches the end, start a new cycle next time.
+        if tids and _APPROVAL_NOTIFICATION_CURSOR == tids[-1] + "/~" and tids[-1] == all_tids[-1]:
+            _APPROVAL_NOTIFICATION_CURSOR = ""
+        value = state._phone_notifications(limit=8)
+        value["notifications"].extend(alerts)
+        active = {tid: ids for tid, ids in active.items()
+                  if any(alert["thread_id"] == tid for alert in alerts)}
+        if active:
+            value["approval_ids"] = active
+        if _APPROVAL_NOTIFICATION_FAILURES:
+            value["unavailable"] = True
+        return value
+
+
 @router.get('/notifications')
 async def phone_notifications() -> dict[str, Any]:
-    return await anyio.to_thread.run_sync(state._phone_notifications)
+    return await anyio.to_thread.run_sync(_phone_notifications)
 
 
 @router.post('/notifications/{tid}/{notification_id}/ack')
@@ -1430,7 +1501,11 @@ async def acknowledge_phone_notification(tid: str, notification_id: str) -> dict
     def acknowledge():
         _thread_dir(tid)
         try:
-            return state._ack_phone_notification(tid, notification_id)
+            urgent = state._ack_phone_notification(tid, notification_id)
+            if urgent["acknowledged"]:
+                return urgent
+            return {"acknowledged": any(p["notification_id"] == notification_id
+                                        for p in _approval_collection(tid)["proposals"])}
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=503, detail='Phone notification storage unavailable') from error
     return await anyio.to_thread.run_sync(acknowledge)
@@ -1498,7 +1573,14 @@ async def get_thread_history(tid: str, before: str) -> dict[str, Any]:
     return await anyio.to_thread.run_sync(_snapshot, tid, before)
 
 
-def _approval_preview(tid: str) -> dict[str, Any]:
+def _unavailable_mail(proposal: dict) -> dict:
+    """Preserve the exact mail binding when its complete preview cannot fit."""
+    return {"kind": proposal["kind"], "token": proposal["token"], "state": "unavailable",
+            "error": "Complete Email preview exceeds this phone view's limit; review in Assist Web.",
+            "decisions": []}
+
+
+def _approval_preview(tid: str, allow_unavailable: bool = False) -> dict[str, Any]:
     """Return a complete bounded proposal, never a silently shortened approval."""
     _thread_dir(tid)
     with threads._RUN_ADMISSION_LOCK:
@@ -1516,6 +1598,8 @@ def _approval_preview(tid: str) -> dict[str, Any]:
                                 "error": status.get("pending_gmail_error", "")}
         value = {"thread_id": tid, "proposal": proposal}
         if len(json.dumps(value).encode()) > MAX_APPROVAL_BYTES:
+            if allow_unavailable:
+                return {"thread_id": tid, "proposal": _unavailable_mail(proposal)}
             raise HTTPException(status_code=413,
                                 detail="Approval preview too large; review in Assist Web")
         return value
@@ -1570,21 +1654,10 @@ def _approval_collection(tid: str) -> dict[str, Any]:
     _thread_dir(tid)
     from manage.web import egress, geo
 
-    def unavailable_email():
-        from manage.web.approval_tokens import review_token
-        return {"kind": "send_email", "token": review_token("unavailable", tid),
-                "state": "unavailable", "error": "Complete Email preview exceeds this phone view's limit; review in Assist Web.",
-                "decisions": []}
-
     proposals = []
     mail = None
     if not threads._is_native_thread(tid):
-        try:
-            mail = _approval_preview(tid)["proposal"]
-        except HTTPException as error:
-            if error.status_code != 413:
-                raise
-            mail = unavailable_email()
+        mail = _approval_preview(tid, allow_unavailable=True)["proposal"]
         if mail is not None:
             proposals.append({"state": "pending", **mail})
         elif (reply := threads.reply_approval_preview(tid)) is not None:
@@ -1593,6 +1666,8 @@ def _approval_collection(tid: str) -> dict[str, Any]:
         proposals.extend(_sms_previews(tid))
     if read_thread_engine(threads.MANAGER.thread_dir(tid)).name != "pi":
         proposals.extend(egress.approval_previews(tid))
+    for proposal in proposals:
+        proposal["notification_id"] = _approval_notification_id(tid, proposal)
     value = {"thread_id": tid, "proposals": proposals}
     # Results are disposable projections; preserve complete active SMS drafts.
     for result in [proposal for proposal in proposals if proposal.get("kind") == "send_sms"
@@ -1602,7 +1677,8 @@ def _approval_collection(tid: str) -> dict[str, Any]:
         proposals.remove(result)
     if len(json.dumps(value).encode()) > MAX_APPROVAL_BYTES and mail is not None:
         if mail.get("state") != "unavailable":
-            proposals[0] = unavailable_email()
+            proposals[0] = _unavailable_mail(mail)
+            proposals[0]["notification_id"] = _approval_notification_id(tid, mail)
     if len(json.dumps(value).encode()) > MAX_APPROVAL_BYTES:
         raise HTTPException(status_code=413, detail="Complete approvals exceed client limit; review in Assist Web")
     return value

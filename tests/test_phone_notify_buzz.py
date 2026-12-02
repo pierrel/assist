@@ -17,6 +17,7 @@ def phone_attention(tmp_path, monkeypatch):
     state._URGENT.clear()
     state._NOTIFICATION_REVISIONS.clear()
     monkeypatch.setenv(phone_api.PHONE_API_TOKEN_ENV, 'synthetic-phone-token')
+    monkeypatch.setattr(phone_api, '_APPROVAL_NOTIFICATION_FAILURES', set())
     monkeypatch.setattr(notify_mod, '_thread_id', lambda: 'thread-a')
     yield tmp_path
     state._URGENT.clear()
@@ -137,3 +138,109 @@ def test_failed_urgent_unlink_preserves_active_cycle_and_reports_not_cleared(pho
     assert state._clear_urgent('thread-a') is True
     assert state._mark_urgent('thread-a', 'Another bounded reason') == 'queued'
     assert state._phone_alert('thread-a')['id'] != first['id']
+
+
+def test_approval_projection_discovers_unopened_threads_rotates_and_isolates_errors(phone_attention, monkeypatch):
+    """Pending background cards coexist with notify and scan beyond the first page."""
+    for index in range(40):
+        (phone_attention / f'background-{index:02d}').mkdir()
+    monkeypatch.setattr(phone_api, '_APPROVAL_NOTIFICATION_CURSOR', '')
+    def collection(tid):
+        if tid == 'background-00':
+            raise phone_api.HTTPException(status_code=503)
+        proposals = [] if tid == 'thread-a' else [
+            {'kind': 'egress', 'state': 'pending', 'token': tid + '-token',
+             'notification_id': phone_api._approval_notification_id(tid, {'kind': 'egress', 'token': tid + '-token'}),
+             'created_at': '2001-01-01T00:00:00Z'}]
+        return {'thread_id': tid, 'proposals': proposals}
+    monkeypatch.setattr(phone_api, '_approval_collection', collection)
+    state._mark_urgent('thread-a', 'Synthetic ordinary notify')
+    seen = set()
+    for _ in range(10):
+        value = phone_api._phone_notifications()
+        assert len(value['notifications']) <= 16
+        for alert in value['notifications']:
+            seen.add(alert['thread_id'])
+            assert 'token' not in alert
+            if alert.get('approval'):
+                assert alert['created_at'] == '2001-01-01T00:00:00Z'
+                assert alert['id'] in value['approval_ids'][alert['thread_id']]
+    assert seen == {'thread-a'} | {f'background-{i:02d}' for i in range(1, 40)}
+
+
+def test_many_same_thread_approvals_do_not_repeat_first_batch_forever(phone_attention, monkeypatch):
+    values = [{'kind': 'egress', 'state': 'pending', 'token': f'token-{i}',
+               'notification_id': f'{i:032x}'} for i in range(40)]
+    monkeypatch.setattr(phone_api, '_APPROVAL_NOTIFICATION_CURSOR', '')
+    monkeypatch.setattr(phone_api, '_approval_collection', lambda tid: {'proposals': values})
+    seen = set()
+    for _ in range(5):
+        seen.update(v['id'] for v in phone_api._phone_notifications()['notifications'])
+    assert seen == {v['notification_id'] for v in values}
+
+
+def test_notification_discovery_wait_keeps_single_event_loop_live(phone_attention, monkeypatch):
+    """A real held discovery lock must not stall an unrelated HTTP request."""
+    import asyncio
+    import threading
+    import httpx
+    entered = threading.Event()
+    original = phone_api._phone_notifications
+    def discover():
+        entered.set()
+        return original()
+    monkeypatch.setattr(phone_api, '_phone_notifications', discover)
+    async def probe():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            with phone_api._APPROVAL_NOTIFICATION_LOCK:
+                pending = asyncio.create_task(client.get('/api/v1/phone/notifications', headers={
+                    'Authorization': 'Bearer synthetic-phone-token'}))
+                assert await asyncio.to_thread(entered.wait, 2)
+                unrelated = await asyncio.wait_for(client.get('/openapi.json'), 2)
+                assert unrelated.status_code == 200
+                assert not pending.done()
+            assert (await asyncio.wait_for(pending, 2)).status_code == 200
+    asyncio.run(probe())
+
+
+def test_discovery_failure_does_not_clear_on_an_unrelated_healthy_page(phone_attention, monkeypatch):
+    for index in range(40):
+        (phone_attention / f'background-{index:02d}').mkdir()
+    monkeypatch.setattr(phone_api, '_APPROVAL_NOTIFICATION_CURSOR', '')
+    failed = True
+    def collection(tid):
+        if tid == 'background-00' and failed:
+            raise phone_api.RunStoreUnavailable('synthetic unreadable store')
+        return {'proposals': []}
+    monkeypatch.setattr(phone_api, '_approval_collection', collection)
+    assert phone_api._phone_notifications()['unavailable']
+    assert phone_api._phone_notifications()['unavailable']
+    failed = False
+    for _ in range(3):
+        result = phone_api._phone_notifications()
+    assert 'unavailable' not in result
+
+
+def test_malformed_sms_and_checkpoint_failure_preserve_healthy_notifications(phone_attention, monkeypatch):
+    from manage.web import threads
+    (phone_attention / 'broken-sms').mkdir()
+    (phone_attention / 'broken-sms' / 'sms-outbox.json').write_text('[{}]')
+    (phone_attention / 'broken-reply').mkdir()
+    original = threads.reply_approval_preview
+    def reply(tid):
+        if tid == 'broken-reply':
+            raise RuntimeError('synthetic checkpoint unreadable')
+        return original(tid)
+    monkeypatch.setattr(threads, 'reply_approval_preview', reply)
+    monkeypatch.setattr(phone_api, '_APPROVAL_NOTIFICATION_CURSOR', '')
+    record = {'id': 'outbox_' + 'a' * 64, 'thread_id': 'thread-a',
+              'number': '+15555550100', 'text': 'Synthetic pending draft',
+              'created_at': '2001-01-01T00:00:00Z', 'state': 'pending'}
+    (phone_attention / 'thread-a' / 'sms-outbox.json').write_text(json.dumps([record]))
+    state._mark_urgent('thread-a', 'Synthetic ordinary notify')
+    value = phone_api._phone_notifications()
+    assert value['unavailable']
+    assert phone_api._APPROVAL_NOTIFICATION_FAILURES == {'broken-sms', 'broken-reply'}
+    assert {row['reason'] for row in value['notifications']} == {
+        'Synthetic ordinary notify', 'Approval needs your attention'}
+    assert all(row['thread_id'] == 'thread-a' for row in value['notifications'])
