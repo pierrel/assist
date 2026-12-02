@@ -54,7 +54,7 @@ def test_authenticated_http_discovery_and_rejection_never_send(box, monkeypatch)
 
     monkeypatch.setenv(phone_api.PHONE_API_TOKEN_ENV, 'synthetic-only-token')
     monkeypatch.setattr(threads, '_is_pi_thread', lambda tid: False)
-    monkeypatch.setattr(phone_api, '_approval_preview', lambda tid: {'proposal': None})
+    monkeypatch.setattr(phone_api, '_approval_preview', lambda tid, **kwargs: {'proposal': None})
     monkeypatch.setattr(threads, 'reply_approval_preview', lambda tid: None)
     monkeypatch.setattr(egress, 'approval_previews', lambda tid: [])
     monkeypatch.setattr(geo, 'approval_previews', lambda tid: [])
@@ -214,7 +214,7 @@ def test_combined_approval_budget_preserves_exact_active_sms(box, monkeypatch, m
     mail = threads.email_approval_preview({
         'pending_email_token': 'synthetic-email', 'pending_email_to': 'recipient@example.test',
         'pending_email_subject': 'Synthetic', 'pending_email_body': mail_body})
-    monkeypatch.setattr(phone_api, '_approval_preview', lambda tid: {'proposal': mail})
+    monkeypatch.setattr(phone_api, '_approval_preview', lambda tid, **kwargs: {'proposal': mail})
     monkeypatch.setattr(threads, 'reply_approval_preview', lambda tid: None)
     monkeypatch.setattr(egress, 'approval_previews', lambda tid: [])
     monkeypatch.setattr(geo, 'approval_previews', lambda tid: [])
@@ -231,6 +231,8 @@ def test_combined_approval_budget_preserves_exact_active_sms(box, monkeypatch, m
     assert {value['id'] for value in drafts} == {record.id for record in active}
     assert all(value['text'] == '\x01' * 4096 and value['number'] == '+15555550100' for value in drafts)
     email = next(value for value in result['proposals'] if value['kind'] == 'send_email')
+    assert email['notification_id'] == phone_api._approval_notification_id('thread', mail)
+    assert email['token'] == mail['token']
     if fallback:
         assert email['state'] == 'unavailable' and email['decisions'] == []
         assert 'Assist Web' in email['error'] and 'action' not in email

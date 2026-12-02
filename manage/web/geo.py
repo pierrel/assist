@@ -40,7 +40,7 @@ def approval_previews(tid: str) -> list[dict]:
         if state == "failed" and region.approval_id != proposal.identity:
             state = "pending"
         values.append({"kind": "geo_download", "token": review_token("geo_download", proposal.to_dict()),
-                       "slug": proposal.slug, "display_name": proposal.display_name,
+                       "slug": proposal.slug, "display_name": proposal.display_name, "created_at": proposal.created_at,
                        "size_bytes": proposal.size_bytes, "state": state,
                        "warning": DEGRADATION_WARNING,
                        "decisions": ["approve", "reject"] if state == "pending" else []})

@@ -930,8 +930,7 @@ digits; it and the transport secret belong only in the ignored `.deploy.env`.
 `notify(message)` queues a phone-only alert with a meaningful single-line reason,
 at most 200 characters. Both owner turns and restricted incoming-SMS turns can
 request it; no other owner tools are exposed to an SMS sender. This tool never
-sends an SMS or uses an SMS fallback. Ordinary SMS send/reply approvals remain
-separate.
+sends an SMS or uses an SMS fallback. Approval decisions remain separate.
 
 One alert is coalesced per urgent thread until it is opened. Repeated calls update
 the reason without another buzz. The authenticated phone API exposes pending
@@ -946,6 +945,16 @@ client restarts do not intentionally repeat the same attempt. Tool results say
 queued, pending or handled; none establishes physical vibration. The notification
 viewer records request/failure outcomes privately. A phone offline or asleep may
 not poll until connectivity resumes; this adds no modem or hardware wake channel.
+
+Pending supported approvals also appear automatically in the existing phone
+attention poll, including unopened threads and background requests. Notifications
+contain a generic reason and an opaque navigation identity, never the decision
+token or proposal content. The phone's Review approval action fetches authoritative
+approvals and opens only the matching proposal. Opening the notification marks it
+read; approving or rejecting still requires the existing explicit controls.
+Resolved results remain factual, and a missing proposal is reported as obsolete.
+Notify cycles and independent approvals share bounded batches without replacing
+each other. See the [approval notification design](docs/2026-12-01-approval-notifications.org).
 
 ### Email mailbox
 
