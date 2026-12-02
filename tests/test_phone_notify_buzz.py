@@ -17,6 +17,7 @@ def phone_attention(tmp_path, monkeypatch):
     state._URGENT.clear()
     state._NOTIFICATION_REVISIONS.clear()
     monkeypatch.setenv(phone_api.PHONE_API_TOKEN_ENV, 'synthetic-phone-token')
+    monkeypatch.setattr(phone_api, '_APPROVAL_NOTIFICATION_FAILURES', set())
     monkeypatch.setattr(notify_mod, '_thread_id', lambda: 'thread-a')
     yield tmp_path
     state._URGENT.clear()
@@ -200,3 +201,21 @@ def test_notification_discovery_wait_keeps_single_event_loop_live(phone_attentio
                 assert not pending.done()
             assert (await asyncio.wait_for(pending, 2)).status_code == 200
     asyncio.run(probe())
+
+
+def test_discovery_failure_does_not_clear_on_an_unrelated_healthy_page(phone_attention, monkeypatch):
+    for index in range(40):
+        (phone_attention / f'background-{index:02d}').mkdir()
+    monkeypatch.setattr(phone_api, '_APPROVAL_NOTIFICATION_CURSOR', '')
+    failed = True
+    def collection(tid):
+        if tid == 'background-00' and failed:
+            raise phone_api.RunStoreUnavailable('synthetic unreadable store')
+        return {'proposals': []}
+    monkeypatch.setattr(phone_api, '_approval_collection', collection)
+    assert phone_api._phone_notifications()['unavailable']
+    assert phone_api._phone_notifications()['unavailable']
+    failed = False
+    for _ in range(3):
+        result = phone_api._phone_notifications()
+    assert 'unavailable' not in result

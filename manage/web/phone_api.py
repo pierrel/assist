@@ -1422,6 +1422,8 @@ router = APIRouter(prefix=PHONE_API_PREFIX, dependencies=[Depends(_authenticate)
 
 _APPROVAL_NOTIFICATION_CURSOR = ""
 _APPROVAL_NOTIFICATION_LOCK = threading.Lock()
+# A healthy later page is not evidence that an earlier failed source recovered.
+_APPROVAL_NOTIFICATION_FAILURES: set[str] = set()
 
 
 def _approval_notification_id(tid: str, proposal: dict) -> str:
@@ -1436,17 +1438,18 @@ def _phone_notifications() -> dict:
     with _APPROVAL_NOTIFICATION_LOCK:
         cursor_tid, _, cursor_id = _APPROVAL_NOTIFICATION_CURSOR.partition("/")
         all_tids = sorted(state.MANAGER.list())
+        _APPROVAL_NOTIFICATION_FAILURES.intersection_update(all_tids)
         tids = ([tid for tid in all_tids if tid >= cursor_tid]
                 + [tid for tid in all_tids if tid < cursor_tid])[:32]
         alerts, active = [], {}
-        unavailable = False
         for tid in tids:
             try:
                 proposals = _approval_collection(tid)["proposals"]
             except (HTTPException, OSError, ValueError, ThreadEngineError, RunStoreUnavailable, sqlite3.Error):
-                unavailable = True
+                _APPROVAL_NOTIFICATION_FAILURES.add(tid)
                 _APPROVAL_NOTIFICATION_CURSOR = tid + "/~"
                 continue
+            _APPROVAL_NOTIFICATION_FAILURES.discard(tid)
             pending = sorted((p for p in proposals if p.get("state") in {"pending", "unavailable"}),
                              key=lambda p: p["notification_id"])
             if pending:
@@ -1455,7 +1458,7 @@ def _phone_notifications() -> dict:
                 if len(json.dumps(candidate_active).encode()) > MAX_APPROVAL_BYTES - 16 * 1024:
                     if alerts:
                         break
-                    unavailable = True
+                    _APPROVAL_NOTIFICATION_FAILURES.add(tid)
                     _APPROVAL_NOTIFICATION_CURSOR = tid + "/~"
                     continue
                 active = candidate_active
@@ -1482,7 +1485,7 @@ def _phone_notifications() -> dict:
                   if any(alert["thread_id"] == tid for alert in alerts)}
         if active:
             value["approval_ids"] = active
-        if unavailable:
+        if _APPROVAL_NOTIFICATION_FAILURES:
             value["unavailable"] = True
         return value
 
