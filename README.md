@@ -956,6 +956,12 @@ Resolved results remain factual, and a missing proposal is reported as obsolete.
 Notify cycles and independent approvals share bounded batches without replacing
 each other. See the [approval notification design](docs/2026-12-01-approval-notifications.org).
 
+Install the updated phone client before enabling approval projection on the
+server. Older clients remember only the last notification identity per thread;
+two concurrent approvals can otherwise alternate and repeat feedback. The updated
+client accepts the old server's ordinary-alert format, so client-first rollout is
+compatible. No hardware wake or physical vibration is implied by this change.
+
 ### Email mailbox
 
 The ordinary Deep Agents web assistant can search/read email and propose archive
