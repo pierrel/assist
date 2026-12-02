@@ -219,3 +219,28 @@ def test_discovery_failure_does_not_clear_on_an_unrelated_healthy_page(phone_att
     for _ in range(3):
         result = phone_api._phone_notifications()
     assert 'unavailable' not in result
+
+
+def test_malformed_sms_and_checkpoint_failure_preserve_healthy_notifications(phone_attention, monkeypatch):
+    from manage.web import threads
+    (phone_attention / 'broken-sms').mkdir()
+    (phone_attention / 'broken-sms' / 'sms-outbox.json').write_text('[{}]')
+    (phone_attention / 'broken-reply').mkdir()
+    original = threads.reply_approval_preview
+    def reply(tid):
+        if tid == 'broken-reply':
+            raise RuntimeError('synthetic checkpoint unreadable')
+        return original(tid)
+    monkeypatch.setattr(threads, 'reply_approval_preview', reply)
+    monkeypatch.setattr(phone_api, '_APPROVAL_NOTIFICATION_CURSOR', '')
+    record = {'id': 'outbox_' + 'a' * 64, 'thread_id': 'thread-a',
+              'number': '+15555550100', 'text': 'Synthetic pending draft',
+              'created_at': '2001-01-01T00:00:00Z', 'state': 'pending'}
+    (phone_attention / 'thread-a' / 'sms-outbox.json').write_text(json.dumps([record]))
+    state._mark_urgent('thread-a', 'Synthetic ordinary notify')
+    value = phone_api._phone_notifications()
+    assert value['unavailable']
+    assert phone_api._APPROVAL_NOTIFICATION_FAILURES == {'broken-sms', 'broken-reply'}
+    assert {row['reason'] for row in value['notifications']} == {
+        'Synthetic ordinary notify', 'Approval needs your attention'}
+    assert all(row['thread_id'] == 'thread-a' for row in value['notifications'])

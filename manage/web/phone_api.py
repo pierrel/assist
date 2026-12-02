@@ -1445,7 +1445,8 @@ def _phone_notifications() -> dict:
         for tid in tids:
             try:
                 proposals = _approval_collection(tid)["proposals"]
-            except (HTTPException, OSError, ValueError, ThreadEngineError, RunStoreUnavailable, sqlite3.Error):
+            except Exception:
+                # Store and checkpoint failures belong to this source, not the whole poll.
                 _APPROVAL_NOTIFICATION_FAILURES.add(tid)
                 _APPROVAL_NOTIFICATION_CURSOR = tid + "/~"
                 continue
