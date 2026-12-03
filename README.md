@@ -226,9 +226,10 @@ where reliability is harder than with frontier APIs.
   the agent does not finish. Checkpoint continuations retain the warning;
   a new turn resets it. Each invocation retains LangGraph's existing budget
   semantics, including a fresh budget when resuming a checkpoint.
-  New Deep Agents web jobs also share the existing two-hour active queue
+  New Deep Agents web jobs also share an eight-hour cumulative active queue
   allowance across the original request, asynchronous children and their
-  completion follow-ups. Fresh Runs cannot reset that original-job allowance.
+  completion follow-ups. Fresh Runs cannot reset that original-job allowance;
+  the separate two-hour per-work cap remains.
   Queued, fairness-paused and approval waiting time is excluded. At expiry,
   the current call finishes its safe boundary before cleanup and slot handoff;
   execution stops at the next model-node boundary. Pending work for that job is

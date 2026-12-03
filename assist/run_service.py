@@ -32,6 +32,7 @@ CancelCleanup = Literal["pending", "complete"]
 ObservationToken = tuple[int, int, int, int, int]
 
 RUNS_FILE = "runs.json"
+JOB_ACTIVE_LIMIT_MS = 8 * 60 * 60 * 1000
 # ``interrupted`` is terminal for that protocol invocation. Logical work continues in
 # a new run sharing work_id; recovery still reconciles interrupted parents explicitly.
 NONTERMINAL_STATUSES = frozenset({"revocation_pending", "pending", "running"})
@@ -649,11 +650,19 @@ class RunService(PerThreadJsonStore[Run]):
                 raise
         return run
 
+    def _job_records(self, identity: tuple[str, str]) -> tuple[list[Run], Run] | None:
+        """Read under the store lock; a confirmed deleted directory retires its job."""
+        tid, rid = identity
+        records = self._read(tid)
+        if not records and not os.path.isdir(os.path.dirname(self._path(tid))):
+            return None
+        return records, self._find(records, rid)
+
     def _require_open_job(self, run: Run) -> None:
         """Reject new execution from a stopped job while holding this store's lock."""
         if run.job_root is not None:
-            tid, rid = run.job_root
-            if self._find(self._read(tid), rid).job_stopped:
+            state = self._job_records(run.job_root)
+            if state is None or state[1].job_stopped:
                 raise InvalidRunTransition(
                     "This job reached its active execution limit. Its saved approval "
                     "cannot execute; start a new job to continue.")
@@ -662,8 +671,12 @@ class RunService(PerThreadJsonStore[Run]):
         """Read the durable remaining budget; queue admission rechecks it after waiting."""
         if run.job_root is None:
             return limit_ms
-        root = self.get(*run.job_root)
-        return 0.0 if root.job_stopped else max(0.0, limit_ms - root.job_active_ms)
+        with self._lock:
+            state = self._job_records(run.job_root)
+            if state is None:
+                return 0.0
+            root = state[1]
+            return 0.0 if root.job_stopped else max(0.0, limit_ms - root.job_active_ms)
 
     def charge_job(self, run: Run, active_ms: float) -> None:
         """Charge one exclusive hold before another queue holder can start."""
@@ -671,11 +684,18 @@ class RunService(PerThreadJsonStore[Run]):
             return
         tid, rid = run.job_root
         with self._lock:
-            runs = self._read(tid)
-            root = self._find(runs, rid)
+            state = self._job_records(run.job_root)
+            if state is None:
+                return
+            runs, root = state
             runs[runs.index(root)] = replace(
                 root, job_active_ms=root.job_active_ms + active_ms, updated_at=_now())
-            self._write(tid, runs)
+            try:
+                self._write(tid, runs)
+            except FileNotFoundError:
+                if os.path.isdir(os.path.dirname(self._path(tid))):
+                    raise
+                # Deletion can win after the read; retired work must release.
 
     def stop_exhausted_job(self, run: Run, limit_ms: float, reason: str) -> Run | None:
         """Fence future work and cancel only this job's pending tickets once.
@@ -687,8 +707,10 @@ class RunService(PerThreadJsonStore[Run]):
             return None
         with self._lock:
             tid, rid = run.job_root
-            roots = self._read(tid)
-            root = self._find(roots, rid)
+            state = self._job_records(run.job_root)
+            if state is None:
+                return None
+            roots, root = state
             if root.job_stopped or root.job_active_ms < limit_ms:
                 return None
             index = roots.index(root)

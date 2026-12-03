@@ -45,8 +45,8 @@ Failure-fast bounds:
   release for those callers happens regardless, logged at WARNING. Deep web
   jobs install a before-release accounting fence: their expired holder instead
   retains the slot until its cooperative boundary, cleanup and durable charge.
-  An original job shares this active allowance across parent/child/follow-up
-  holds; queued and approval waiting time is excluded.
+  An original job also has a separate eight-hour aggregate allowance across
+  parent/child/follow-up holds; queued and approval waiting time is excluded.
 - ``wait_timeout_s`` — a waiter that can't acquire raises
   :class:`QueueWaitTimeout` and the thread errors.
 
@@ -330,7 +330,7 @@ class ThreadAffinityQueue:
         try:
             if remaining_ms is not None and remaining_ms <= 0:
                 handle.expired = True
-                raise ThreadHoldExpired("Original job exceeded its 2h active execution budget")
+                raise ThreadHoldExpired("Original job exceeded its active execution budget")
             yield handle
         finally:
             # `_active_handle.reset(token)` requires same-Context exit
@@ -441,8 +441,8 @@ class ThreadAffinityQueue:
                         handle.thread_id, slice_s, handle.quantum_s,
                         waiter_count)
                 handle.pause_requested = True
-                # Keep checking until the holder yields; the cap timer independently
-                # releases a turn that does not reach another superstep.
+                # Keep checking until the holder yields; the cap timer marks
+                # expiry independently and also releases unprotected callers.
             tick = threading.Timer(handle.quantum_s, self._on_tick,
                                    args=(handle,))
             tick.daemon = True

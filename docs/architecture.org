@@ -74,10 +74,11 @@ in both views. An ID shown in only one view keeps that meaning.
   The web worker [[file:../manage/web/threads.py][=_process_message=]] owns the
   Git, sandbox and browser control before it constructs C5. In-memory
   queues do not replace Run records. Deep Agents job accounting reads the original
-  budget after exclusive acquisition and charges monotonic hold time before
+  eight-hour budget after exclusive acquisition and charges monotonic hold time before
   handoff, once per outer hold. Job-bound expiry is cooperative: the timer marks
   the holder expired, the next model boundary stops it, and cleanup/accounting
   finishes before releasing the slot. Queue and approval waits consume no budget.
+  The separate two-hour per-work cap is unchanged.
   Exhaustion fences new descendant work, cancels only that job's pending tickets,
   closes its exact retained browser generation and uses the existing reasoned
   notification. Approval records and partial files remain; stopped-job decisions

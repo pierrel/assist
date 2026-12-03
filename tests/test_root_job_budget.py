@@ -14,8 +14,8 @@ def test_completion_relaunch_cannot_reset_original_job_budget(monkeypatch, tmp_p
     healthy = threads._create_run('healthy', 'A quick unrelated question')
     store = threads._runs()
     queue = ThreadAffinityQueue()
-    limit = 100.0
-    monkeypatch.setattr('assist.thread_queue.DEFAULT_HOLD_TIMEOUT_S', limit / 1000)
+    limit = threads.JOB_ACTIVE_LIMIT_MS
+    assert limit == 28_800_000
     parent = root
     partial = tmp_path / 'music' / 'partial.txt'
     partial.write_text('Verified findings so far')
@@ -31,18 +31,19 @@ def test_completion_relaunch_cannot_reset_original_job_budget(monkeypatch, tmp_p
                 # the queue, store, inheritance or completion producer.
                 clock[0] += elapsed / 1000
 
-    for index in range(3):
+    holds_ms = [5_400_000] * 5 + [1_800_000]
+    for index, active_ms in enumerate(holds_ms):
         child = threads._create_run(
             f'sub-child{index}', 'research', mode='child',
             parent_thread_id='music', parent_run_id=parent.id,
             dispatch_key=f'child-{index}')
         assert child.job_root == root.job_root
-        hold(child, 35)
+        hold(child, active_ms)
         store.claim(child.thread_id, child.id)
         failed = store.transition(child.thread_id, child.id, 'error',
                                   error='child belongs to an earlier execution lifetime')
         parent = threads._complete_child_handoff(failed)
-        if index < 2:
+        if index < len(holds_ms) - 1:
             assert parent.job_root == root.job_root
     assert parent is None
     with pytest.raises(ThreadHoldExpired, match='Original job'):
@@ -50,7 +51,8 @@ def test_completion_relaunch_cannot_reset_original_job_budget(monkeypatch, tmp_p
     hold(healthy, 1)
     assert store.get('healthy', healthy.id).job_active_ms < limit
     assert partial.read_text() == 'Verified findings so far'
-    assert len(store.scan_children()) == 3
+    assert len(store.scan_children()) == len(holds_ms)
+    assert store.get('music', root.id).job_active_ms == limit
 
 
 def test_stop_cancels_only_its_pending_descendants_and_preserves_approval(monkeypatch, tmp_path):
@@ -120,7 +122,7 @@ def test_expired_job_notifies_and_redispatches_unrelated_work(monkeypatch, tmp_p
     monkeypatch.setattr(threads, '_dispatch_pending_after', lambda tid, *a: dispatched.append(
         next((run.id for run in store.list(tid) if run.status == 'pending'), None)))
     monkeypatch.setattr(threads, '_notify_turn_observers', lambda *a: pytest.fail('duplicate completion'))
-    monkeypatch.setattr(threads, '_execute_deep_run', lambda run, **kw: store.charge_job(run, 7200001))
+    monkeypatch.setattr(threads, '_execute_deep_run', lambda run, **kw: store.charge_job(run, threads.JOB_ACTIVE_LIMIT_MS + 1))
     threads._set_status('parent', 'queued', pending_run_id=unrelated.id)
     threads._execute_run_active(root.id, 'parent')
     assert store.get('parent', same_job.id).status == 'cancelled'
@@ -160,7 +162,7 @@ def test_stop_closes_only_exact_job_retained_execution(monkeypatch, tmp_path, sa
     stopped = []
     monkeypatch.setattr(threads.SandboxManager, 'cleanup', lambda wd, expected: stopped.append(expected))
     monkeypatch.setattr(threads, '_execute_deep_run',
-                        lambda run, **kw: threads._runs().charge_job(run, 7200001))
+                        lambda run, **kw: threads._runs().charge_job(run, threads.JOB_ACTIVE_LIMIT_MS + 1))
     monkeypatch.setattr(threads, '_dispatch_pending_after', lambda *a: None)
     threads._execute_run_active(root.id, 'parent')
     if same_job:
@@ -233,7 +235,7 @@ def test_child_dispatch_exhausts_job_with_durable_reasoned_notification(monkeypa
     healthy = threads._create_run('parent', 'Independent scheduled job', origin='system')
     clock = [0.0]
     monkeypatch.setattr('assist.thread_queue.time.monotonic', lambda: clock[0])
-    monkeypatch.setattr('assist.thread_queue.DEFAULT_HOLD_TIMEOUT_S', .01)
+    monkeypatch.setattr(threads, 'JOB_ACTIVE_LIMIT_MS', 10)
     monkeypatch.setattr(threads, 'THREAD_QUEUE', ThreadAffinityQueue())
     monkeypatch.setattr(threads, '_get_sandbox_backend', lambda *a, **kw: None)
     monkeypatch.setattr(threads, '_get_domain_manager', lambda *a: None)
@@ -294,3 +296,114 @@ def test_stopped_job_cannot_accept_an_unexecutable_approval(monkeypatch, tmp_pat
     assert saved.decision is None
     assert saved.blocked_reason == 'budget exhausted'
     assert store.unfinished_approval_continuation('parent') is None
+
+
+def test_productive_research_lower_bound_remains_below_fallback(monkeypatch, tmp_path):
+    monkeypatch.setattr(threads.MANAGER, 'root_dir', str(tmp_path))
+    threads.MANAGER.reserve('research')
+    root = threads._create_run('research', 'Research this week’s events', origin='system')
+    store = threads._runs()
+    # Prior productive research recorded this carried-active lower bound,
+    # rounded up to the next millisecond; final uncarried holds were excluded.
+    productive_active_ms = 23_631_243
+    store.charge_job(root, productive_active_ms)
+    assert store.job_remaining_ms(root, threads.JOB_ACTIVE_LIMIT_MS) == 5_168_757
+    assert store.stop_exhausted_job(root, threads.JOB_ACTIVE_LIMIT_MS, 'limit') is None
+    child = threads._create_run('sub-next', 'research', mode='child',
+                               parent_thread_id='research', parent_run_id=root.id,
+                               dispatch_key='next')
+    assert child.job_root == root.job_root
+    assert child.status == 'pending'
+    assert not store.get('research', root.id).job_stopped
+
+
+def test_deleted_original_job_releases_queue_and_retires_child(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(threads.MANAGER, 'root_dir', str(tmp_path))
+    threads.MANAGER.reserve('parent')
+    root = threads._create_run('parent', 'research')
+    child = threads._create_run('sub-running', 'research', mode='child',
+                               parent_thread_id='parent', parent_run_id=root.id,
+                               dispatch_key='running')
+    store = threads._runs()
+    store.claim(child.thread_id, child.id)
+    monkeypatch.setattr(threads, '_HERMES_RUNTIME', SimpleNamespace(retire=lambda tid: None))
+    monkeypatch.setattr('assist.browser.manager._sandbox_generations', lambda *a: set())
+    monkeypatch.setattr('assist.browser.manager._bounded_cli', lambda *a, **kw: b'')
+    queue = ThreadAffinityQueue()
+    with job_budget(lambda: store.job_remaining_ms(child, threads.JOB_ACTIVE_LIMIT_MS),
+                    lambda elapsed: store.charge_job(child, elapsed)):
+        with queue.acquire(child.thread_id):
+            threads._delete_thread_and_children('parent')
+            assert not (tmp_path / 'parent').exists()
+            assert (tmp_path / child.thread_id).exists()
+    assert queue.current_handle() is None
+    with queue.acquire('unrelated'):
+        pass
+    completed = store.transition(child.thread_id, child.id, 'success', result='partial')
+    assert threads._complete_child_handoff(completed) is None
+    assert not (tmp_path / child.thread_id).exists()
+
+
+@pytest.mark.parametrize('parked_state', ['interrupted', 'awaiting_approval'])
+@pytest.mark.parametrize('expires_at_admission', [False, True])
+def test_startup_skips_exhausted_child_resumption(monkeypatch, tmp_path, parked_state, expires_at_admission):
+    from assist.egress.store import EgressRequest, EgressStore, EgressWaiter, request_key
+    monkeypatch.setattr(threads.MANAGER, 'root_dir', str(tmp_path))
+    monkeypatch.setattr(threads.MESSAGE_BACKLOG, '_root', str(tmp_path))
+    threads.MANAGER.reserve('parent')
+    root = threads._create_run('parent', 'research', origin='system')
+    child = threads._create_run('sub-parked', 'research', mode='child',
+                               parent_thread_id='parent', parent_run_id=root.id,
+                               dispatch_key='parked')
+    store = threads._runs()
+    store.claim('parent', root.id)
+    store.transition('parent', root.id, 'success')
+    store.claim(child.thread_id, child.id)
+    store.transition(child.thread_id, child.id, parked_state)
+    egress = EgressStore(str(tmp_path / 'egress'))
+    waiter = EgressWaiter(child.thread_id, child.id)
+    if parked_state == 'awaiting_approval':
+        egress.add_pending(EgressRequest('api.example.test', 443, 'research', 'parent',
+                                        waiters=(waiter,), dispatch_main=False))
+        egress.resolve(request_key('parent', 'api.example.test', 443), 'hour')
+    monkeypatch.setattr(threads, 'EGRESS_STORE', egress)
+    if expires_at_admission:
+        original_create = threads._create_run
+        def expire_then_create(*args, **kwargs):
+            store.charge_job(root, threads.JOB_ACTIVE_LIMIT_MS)
+            return original_create(*args, **kwargs)
+        monkeypatch.setattr(threads, '_create_run', expire_then_create)
+    else:
+        store.charge_job(root, threads.JOB_ACTIVE_LIMIT_MS)
+        store.stop_exhausted_job(root, threads.JOB_ACTIVE_LIMIT_MS, 'limit')
+    submitted = []
+    monkeypatch.setattr(threads._RESUME_SCHEDULER, 'submit', lambda rid, tid, **kw: submitted.append(rid))
+    threads.queue_recovery_runs()
+    assert child.id not in submitted
+    assert store.list(child.thread_id) == [store.get(child.thread_id, child.id)]
+    assert egress.resolved_waiters('parent') == []
+    assert store.get(child.thread_id, child.id).status == parked_state
+
+
+def test_old_handoff_preserves_running_successor_after_parent_deletion(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(threads.MANAGER, 'root_dir', str(tmp_path))
+    monkeypatch.setattr(threads, '_HERMES_RUNTIME', SimpleNamespace(retire=lambda tid: None))
+    monkeypatch.setattr('assist.browser.manager._sandbox_generations', lambda *a: set())
+    monkeypatch.setattr('assist.browser.manager._bounded_cli', lambda *a, **kw: b'')
+    threads.MANAGER.reserve('parent')
+    root = threads._create_run('parent', 'research')
+    old = threads._create_run('sub-task', 'research', mode='child',
+                             parent_thread_id='parent', parent_run_id=root.id,
+                             dispatch_key='old')
+    store = threads._runs()
+    store.claim(old.thread_id, old.id)
+    old = store.transition(old.thread_id, old.id, 'success', result='older result')
+    active = threads._create_run('sub-task', None, mode='child', work_id=old.work_id,
+                                parent_thread_id='parent', parent_run_id=root.id,
+                                dispatch_key='resume', resume=True)
+    store.claim(active.thread_id, active.id)
+    threads._delete_thread_and_children('parent')
+    assert threads._complete_child_handoff(old) is None
+    assert store.get(active.thread_id, active.id).status == 'running'
