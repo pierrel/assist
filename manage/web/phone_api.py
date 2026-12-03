@@ -1417,7 +1417,13 @@ def _workspace_archive(tid: str) -> bytes:
     return buffer.getvalue()
 
 
-router = APIRouter(prefix=PHONE_API_PREFIX, dependencies=[Depends(_authenticate)])
+async def _authenticate_without_worker(request: Request) -> None:
+    """Check the token directly without waiting for a shared worker thread."""
+    _authenticate(request)
+
+
+router = APIRouter(prefix=PHONE_API_PREFIX,
+                   dependencies=[Depends(_authenticate_without_worker)])
 
 
 @router.post("/dictation")

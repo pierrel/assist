@@ -24,7 +24,8 @@ def _transcribe(pcm: bytes) -> str:
     if _speech is None:
         from manage.voice.speech import Speech
         _speech = Speech("", model)
-    return _speech.transcribe(pcm).text
+    result = _speech.transcribe(pcm)
+    return "" if (result.no_speech_prob or 0) > 0.6 else result.text
 
 
 async def transcribe_phone_audio(request: Request) -> dict[str, str]:
@@ -45,7 +46,8 @@ async def transcribe_phone_audio(request: Request) -> dict[str, str]:
             raise HTTPException(408, "Audio upload timed out") from None
         if not pcm or len(pcm) % 2:
             raise HTTPException(422, "Expected whole 16-bit audio samples")
-        text = await anyio.to_thread.run_sync(_transcribe, bytes(pcm))
+        text = await anyio.to_thread.run_sync(
+            _transcribe, bytes(pcm), limiter=anyio.CapacityLimiter(1))
         return {"text": text}
     finally:
         _SLOT.release()

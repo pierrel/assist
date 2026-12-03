@@ -2,11 +2,22 @@
 from __future__ import annotations
 
 import threading
+from types import SimpleNamespace
+
+import pytest
 
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from manage.voice import dictation
+
+
+@pytest.mark.parametrize("probability,expected", [(None, "speech"), (.6, "speech"), (.61, "")])
+def test_likely_no_speech_is_not_inserted(monkeypatch, probability, expected):
+    monkeypatch.setenv("ASSIST_VOICE_WHISPER_MODEL", "synthetic-model")
+    monkeypatch.setattr(dictation, "_speech", SimpleNamespace(
+        transcribe=lambda pcm: SimpleNamespace(text="speech", no_speech_prob=probability)))
+    assert dictation._transcribe(b"xx") == expected
 
 
 def client(loop_threads=None):
