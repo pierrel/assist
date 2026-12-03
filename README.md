@@ -61,6 +61,9 @@ where reliability is harder than with frontier APIs.
   Fresh scheduled/background work on that thread waits for the retained logical
   turn to finish. A duplicate resume timeout cannot retire another dispatcher's
   ticket or the generation currently borrowed by a child.
+  While the parent's direct-user ownership remains unchanged, outstanding children
+  also wait behind a different child-completion follow-up's retained execution,
+  without borrowing it or being reported as failed.
   Trusted children share persistent `/agent` files; the separate browser-worker
   UID cannot traverse that directory. Ordinary owner follow-ups reach an active
   DeepAgents turn at its next model boundary after the current tool finishes,

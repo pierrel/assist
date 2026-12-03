@@ -207,6 +207,10 @@ in both views. An ID shown in only one view keeps that meaning.
   session under the browser gate and Run admission lock before retiring it.
   Fresh background work waits behind a retained different-work session; direct
   owner input retains its existing revocation path.
+  A pending child of earlier work also waits for a different task-completion
+  execution's retained slice to close, using the existing held-work release.
+  This wait requires the same direct-owner sequence as at its parent's work
+  admission; it grants no access to the other work's backend or browser tools.
   An eligible child borrows the same backend after its durable parent work and
   user event match the owner. Child execution refreezes it before releasing the
   model/checkout scopes. Parent background processes and page JavaScript run

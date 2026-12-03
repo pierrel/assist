@@ -3086,7 +3086,7 @@ def _release_browser_waiters(session) -> None:
 
 
 def _defer_to_browser_viewer(run) -> bool:
-    """Keep pending work in the existing session until human ownership ends."""
+    """Keep pending work behind human control or an unrelated completion slice."""
     tid = run.parent_thread_id if run.mode == "child" else run.thread_id
     with BrowserManager.bounded_thread_gate(tid):
         session = BrowserManager.current_session(tid)
@@ -3096,6 +3096,30 @@ def _defer_to_browser_viewer(run) -> bool:
             if session.human_requested or session.human_active:
                 session.held_runs[(run.id, run.thread_id)] = None
                 return True
+            if run.mode == "child" and session.paused:
+                parent = _runs().get(run.parent_thread_id, run.parent_run_id)
+                owner = _runs().get(run.parent_thread_id, session.run_id)
+                current = _runs().get(run.thread_id, run.id)
+                # A completed sibling can wake the parent under a separate
+                # work ID. Wait for that retained execution to close instead
+                # of borrowing it or terminalizing this still-pending child.
+                # A newer direct instruction remains a different lifetime.
+                if (owner.origin == "task-completion"
+                        and parent.work_id != session.work_id
+                        and current.status == "pending"
+                        and current.multitask_strategy != "cancel"):
+                    try:
+                        sequence = session._latest_direct_sequence()
+                    except BrowserUnavailable:
+                        return False  # The existing execution guard rejects stale authority.
+                    history = _runs().list(run.parent_thread_id)
+                    first = next(index for index, item in enumerate(history)
+                                 if item.work_id == parent.work_id)
+                    parent_sequence = max((item.admission_sequence for item in history[:first + 1]
+                                           if item.user_event_id == item.id), default=0)
+                    if sequence == parent_sequence:
+                        session.held_runs[(run.id, run.thread_id)] = None
+                        return True
     return False
 
 
