@@ -2129,6 +2129,10 @@ def _notify_turn_observers(tid, stage, origin, reply_text, run_id) -> None:
                           stage, exc_info=True)
 
 
+class _HumanHoldExpired(ThreadHoldExpired):
+    """End model execution while its explicit human browser owner keeps control."""
+
+
 class _SupersedeCapReached(Exception):
     """Internal control-flow signal: the supersede reject-loop hit its cap with the
     graph still interrupted, so the turn ends at a terminal awaiting_approval. Raised
@@ -4101,7 +4105,7 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                     raise GitSyncError("Review changed while queued; refresh and re-anchor. "
                                        "Your comments remain in the saved review Run.")
             error_scope.enter_context(git_lifecycle.preserve_on_error(
-                rider.tz if rider else None, control_errors=(_SupersedeCapReached,)))
+                rider.tz if rider else None, control_errors=(_SupersedeCapReached, _HumanHoldExpired)))
             sandbox = None
             sandbox_generation = None
             keep_browser = False
@@ -4299,6 +4303,16 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                     task_message = ((_run.pending_text or _run.text) if _run else None)
                     _bind_task_report(tid, task_message or pending_text or text,
                                       MANAGER.thread_default_working_dir(tid), sandbox)
+            except ThreadHoldExpired as error:
+                if browser_session is not None:
+                    with BrowserManager.bounded_thread_gate(tid), browser_session._lock:
+                        if (BrowserManager.current_session(tid) is browser_session
+                                and not browser_session.closed
+                                and (browser_session.human_requested or browser_session.human_active)):
+                            keep_browser = True
+                            browser_session.human_active = True
+                            raise _HumanHoldExpired(str(error)) from error
+                raise
             except ThreadPauseRequested:
                 keep_browser = browser_session is not None and not browser_session.closed
                 if keep_browser:
@@ -4311,8 +4325,8 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                         raise
                 raise
             finally:
-                # Terminal paths capture browser state before sandbox teardown.
-                # A fairness yield retains its frozen generation. Failed teardown
+                # Ordinary terminal paths capture browser state before teardown.
+                # Explicit human expiry and fairness yields retain their generation. Failed teardown
                 # retains tracked generations for shutdown proof and leaves
                 # bound Git workspaces fenced against later admission.
                 try:
@@ -4657,7 +4671,14 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
         logging.error("Message processing failed for thread %s: %s", tid, e, exc_info=True)
         _cancelled = _cancel_this_turns_continuations(tid, _pre_turn_conts)
         _rejournaled = _rejournal_claimed_interjections(tid, rider)
-        if origin == "continuation":
+        if isinstance(e, _HumanHoldExpired):
+            if _run is not None:
+                with _RUN_ADMISSION_LOCK:
+                    current = _runs().get(tid, _run.id)
+                    if current.status == "running":
+                        _runs().transition(tid, current.id, "error", error=str(e))
+            _set_status(tid, "paused", **pending_kwargs)
+        elif origin == "continuation":
             # Origin-aware failure (US-3: silence is not an outcome): the generic
             # banner would misattribute ("Couldn't process your message" — the
             # user's message WAS processed; the promised follow-up died), and an
@@ -4691,8 +4712,8 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
     # (so its observer also fires post-release, never under the queue lock); the error
     # branches normally fall through with _terminal None (→ "error"); a post-model
     # Git finalization error retains its saved reply in ("error", resp). The pause path and the
-    # deleted-thread/duplicate-dispatch skips `return` before this line, so a paused/
-    # skipped turn correctly fires nothing. No observer registered in v1 ⇒ a no-op.
+    # deleted-thread/duplicate-dispatch skips `return` before this line, so a cooperative
+    # yield/skipped turn correctly fires nothing. No observer registered in v1 ⇒ a no-op.
     if _terminal is None:
         _terminal = ("error", None)
     _notify_turn_observers(tid, _terminal[0], origin, _terminal[1], event_id)

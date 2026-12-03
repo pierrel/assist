@@ -4,6 +4,7 @@ import pytest
 from assist.thread_queue import ThreadAffinityQueue, ThreadHoldExpired, job_budget
 from manage.web import threads
 from tests.test_fair_scheduling_integration import wired
+from tests.test_browser_handoff import handoff_host
 
 
 def test_completion_relaunch_cannot_reset_original_job_budget(monkeypatch, tmp_path):
@@ -499,3 +500,91 @@ def test_budget_stop_preserves_same_job_explicit_human_pause(monkeypatch, wired)
     assert threads._get_status(tid)['stage'] == 'paused'
     assert threads._runs().get(tid, unrelated.id).status == 'pending'
     assert submitted == []
+
+
+def test_child_admission_cannot_follow_completed_cancellation_sweep(monkeypatch, tmp_path):
+    import threading
+    monkeypatch.setattr(threads.MANAGER, 'root_dir', str(tmp_path))
+    threads.MANAGER.reserve('parent')
+    root = threads._create_run('parent', 'research')
+    store = threads._runs()
+    reached = threading.Event()
+    proceed = threading.Event()
+    original_create = store.create
+    def staged_create(*args, **kwargs):
+        reached.set()
+        assert proceed.wait(2)
+        return original_create(*args, **kwargs)
+    monkeypatch.setattr(store, 'create', staged_create)
+    outcomes = []
+    def admit():
+        try:
+            outcomes.append(threads._create_run('sub-late', 'research', mode='child',
+                parent_thread_id='parent', parent_run_id=root.id, dispatch_key='late'))
+        except threads.InvalidRunTransition:
+            outcomes.append('refused')
+    worker = threading.Thread(target=admit)
+    worker.start()
+    assert reached.wait(2)
+    store.charge_job(root, threads.JOB_ACTIVE_LIMIT_MS)
+    store.stop_exhausted_job(root, threads.JOB_ACTIVE_LIMIT_MS, 'limit')
+    proceed.set()
+    worker.join(2)
+    assert not worker.is_alive()
+    assert outcomes == ['refused']
+    assert not (tmp_path / 'sub-late').exists()
+
+
+@pytest.mark.parametrize('decision_type', ['approve', 'reject'])
+def test_exhausted_counter_refuses_approval_before_stop_flag(monkeypatch, tmp_path, decision_type):
+    monkeypatch.setattr(threads.MANAGER, 'root_dir', str(tmp_path))
+    threads.MANAGER.reserve('parent')
+    root = threads._create_run('parent', 'prepare message')
+    store = threads._runs()
+    store.claim('parent', root.id)
+    action = {'name': 'send_email', 'args': {'to': 'sam@example.test', 'body': 'hello'}}
+    card = store.publish_approval('parent', root.id, action=action,
+                                  requests=[action], proposal={}, interrupt_id='interrupt')
+    store.charge_job(root, threads.JOB_ACTIVE_LIMIT_MS)
+    assert not store.get('parent', root.id).job_stopped
+    before = store.list('parent')
+    decision = {'type': decision_type}
+    with pytest.raises(threads.InvalidRunTransition):
+        store.accept_approval('parent', card.id, decision, [decision])
+    assert store.list('parent') == before
+    assert store.approval('parent', card.id).decision is None
+
+
+def test_parent_expiry_preserves_takeover_through_real_process_message(monkeypatch, handoff_host):
+    from types import SimpleNamespace
+    from assist.browser.manager import BrowserManager, SandboxManager
+    from assist.middleware.thread_queue_middleware import ThreadQueueMiddleware
+    tid, rootdir, scheduler, stopped, notifications, faults = handoff_host
+    root = threads._create_run(tid, 'Finish remaining research', user_origin=True)
+    store = threads._runs()
+    store.charge_job(root, threads.JOB_ACTIVE_LIMIT_MS - 60_000)
+    held = []
+    clock = [1000.0]
+    monkeypatch.setattr('assist.thread_queue.time.monotonic', lambda: clock[0])
+    def message(text):
+        session = BrowserManager.current_session(tid)
+        session._start()
+        session.request_human(session.viewer_token, 'a' * 32)
+        held.append(session)
+        handle = threads.THREAD_QUEUE.current_handle()
+        clock[0] += 61
+        threads.THREAD_QUEUE._on_cap(handle)
+        ThreadQueueMiddleware().before_model({}, None)
+        pytest.fail('expired model boundary executed')
+    monkeypatch.setattr(threads.MANAGER, 'get', lambda *a, **kw: SimpleNamespace(message=message, pending_reply=lambda: None))
+    threads._execute_run(root.id, tid)
+    assert len(held) == 1
+    session = held[0]
+    assert not session.closed
+    assert BrowserManager.current_session(tid) is session
+    assert session.human_requested and session.human_active
+    assert str(rootdir / tid) in SandboxManager._containers
+    assert stopped == {}
+    assert threads._get_status(tid)['stage'] == 'paused'
+    assert store.get(tid, root.id).status in {'error', 'timeout'}
+    assert store.get(tid, root.id).job_stopped

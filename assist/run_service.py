@@ -632,6 +632,10 @@ class RunService(PerThreadJsonStore[Run]):
                 raise InvalidRunTransition("pending run limit reached")
             if any(existing.id == rid for existing in runs):
                 raise ValueError(f"run already exists: {rid}")
+            prior = next((item for item in runs if item.work_id == run.work_id), None)
+            run = replace(run, job_root=(prior.job_root if prior is not None else job_root))
+            if run.job_root is not None and run.job_root != (thread_id, rid):
+                self._require_open_job(run)
             if mode == "child":
                 os.makedirs(directory, exist_ok=True)
                 with open(marker, "a"):
@@ -639,8 +643,6 @@ class RunService(PerThreadJsonStore[Run]):
             if user_origin:
                 run = replace(run, admission_sequence=max(
                     (candidate.admission_sequence for candidate in runs), default=0) + 1)
-            prior = next((item for item in runs if item.work_id == run.work_id), None)
-            run = replace(run, job_root=(prior.job_root if prior is not None else job_root))
             runs.append(run)
             try:
                 self._write(thread_id, runs)
@@ -659,10 +661,11 @@ class RunService(PerThreadJsonStore[Run]):
         return records, self._find(records, rid)
 
     def _require_open_job(self, run: Run) -> None:
-        """Reject new execution from a stopped job while holding this store's lock."""
+        """Reject exhausted or retired job execution while holding this store's lock."""
         if run.job_root is not None:
             state = self._job_records(run.job_root)
-            if state is None or state[1].job_stopped:
+            if (state is None or state[1].job_stopped
+                    or state[1].job_active_ms >= JOB_ACTIVE_LIMIT_MS):
                 raise InvalidRunTransition(
                     "This job reached its active execution limit. Its saved approval "
                     "cannot execute; start a new job to continue.")
