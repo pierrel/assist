@@ -57,7 +57,11 @@ in both views. An ID shown in only one view keeps that meaning.
   and reconstruct pending work after restart. C4 reads current Run, approval,
   browser-reset and recovery-successor state here before counting a queued wake
   as a fairness waiter. The legacy backlog is migration input, not new-work
-  authority.
+  authority. New Deep Agents web Runs also retain host-only =job_root= identity.
+  Same-work slices, asynchronous children and task-completion wakes inherit the
+  original Run; its =job_active_ms= counter and =job_stopped= fence survive fresh
+  completion Runs. Historical records without that identity are not retroactively
+  charged. Native previews retain their existing per-work bounds.
 - *C4 Dispatch + affinity.* [[file:../manage/web/threads.py][=_PriorityRunQueue=
   and =_ResumeScheduler=]] carry queued Run ID notifications in user-priority
   and background FIFO tiers; reservations are invisible until committed.
@@ -69,7 +73,17 @@ in both views. An ID shown in only one view keeps that meaning.
   =BackgroundTask=; the resume scheduler handles resumptions and recoveries.
   The web worker [[file:../manage/web/threads.py][=_process_message=]] owns the
   Git, sandbox and browser control before it constructs C5. In-memory
-  queues do not replace Run records.
+  queues do not replace Run records. Deep Agents job accounting reads the original
+  budget after exclusive acquisition and charges monotonic hold time before
+  handoff, once per outer hold. Job-bound expiry is cooperative: the timer marks
+  the holder expired, the next model boundary stops it, and cleanup/accounting
+  finishes before releasing the slot. Queue and approval waits consume no budget.
+  Exhaustion fences new descendant work, cancels only that job's pending tickets,
+  closes its exact retained browser generation and uses the existing reasoned
+  notification. Approval records and partial files remain; stopped-job decisions
+  and recovery admissions are refused without changing their saved decisions.
+  Their existing thread fence remains. Main-agent egress
+  resolution after a human decision is a separately admitted job.
 
 ** Agent and durable state
 

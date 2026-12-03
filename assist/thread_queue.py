@@ -42,7 +42,11 @@ Failure-fast bounds:
   :class:`EmptyResponseRecoveryMiddleware` or
   :class:`BadRequestRetryMiddleware` can run one or two more LLM calls
   past the boundary before ``after_model`` next fires.  Forcible slot
-  release for those callers happens regardless, logged at WARNING.
+  release for those callers happens regardless, logged at WARNING. Deep web
+  jobs install a before-release accounting fence: their expired holder instead
+  retains the slot until its cooperative boundary, cleanup and durable charge.
+  An original job shares this active allowance across parent/child/follow-up
+  holds; queued and approval waiting time is excluded.
 - ``wait_timeout_s`` — a waiter that can't acquire raises
   :class:`QueueWaitTimeout` and the thread errors.
 
@@ -107,9 +111,25 @@ class ThreadPauseRequested(Exception):
     (terminal) so the two never share a catch clause."""
 
 
+_job_budget: contextvars.ContextVar[
+    tuple[Callable[[], float], Callable[[float], None]] | None
+] = contextvars.ContextVar("job_budget", default=None)
+
+
+@contextmanager
+def job_budget(remaining_ms: Callable[[], float],
+               charge_ms: Callable[[float], None]) -> Iterator[None]:
+    """Bind host-owned job accounting to outer exclusive holds in this context."""
+    token = _job_budget.set((remaining_ms, charge_ms))
+    try:
+        yield
+    finally:
+        _job_budget.reset(token)
+
+
 class _Handle:
     __slots__ = (
-        "thread_id", "expired", "acquired_at", "pause_requested",
+        "thread_id", "expired", "acquired_at", "acquired_monotonic", "pause_requested",
         "accumulated_active_ms", "quantum_s", "hold_timeout_s", "timer", "cap_timer",
         "completed_hold_ms", "before_release",
     )
@@ -122,6 +142,7 @@ class _Handle:
         self.thread_id = thread_id
         self.expired = False
         self.acquired_at = time.time()            # start of THIS active slice
+        self.acquired_monotonic = time.monotonic()
         self.pause_requested = False
         # Active hold from PRIOR slices (0 for a fresh turn; a resumed turn is
         # seeded with what it already burned, so the 2h cap can't be dodged by
@@ -277,12 +298,39 @@ class ThreadAffinityQueue:
             yield reentrant_holder
             return
 
+        budget = _job_budget.get()
+        remaining_ms = None
+        if budget is not None:
+            try:
+                remaining_ms = budget[0]()
+                handle.hold_timeout_s = min(
+                    handle.hold_timeout_s,
+                    accumulated_active_ms / 1000.0 + remaining_ms / 1000.0)
+                cap_timer.interval = min(cap_timer.interval, max(0.0, remaining_ms / 1000.0))
+                job_started = handle.acquired_monotonic
+                original_release = handle.before_release
+
+                def release_job_hold() -> None:
+                    if original_release is not None:
+                        original_release()
+                    budget[1]((time.monotonic() - job_started) * 1000.0)
+
+                # Preserve the slot until its actual hold is durably charged.
+                # Timers still mark expiry; normal boundary cleanup releases it.
+                handle.before_release = release_job_hold
+            except BaseException:
+                self._release_if_holder(handle)
+                raise
+
         # Start the tick outside the lock so a near-zero quantum (used in tests)
         # doesn't fire while we're still in __enter__.
         tick.start()
         cap_timer.start()
         token = _active_handle.set(handle)
         try:
+            if remaining_ms is not None and remaining_ms <= 0:
+                handle.expired = True
+                raise ThreadHoldExpired("Original job exceeded its 2h active execution budget")
             yield handle
         finally:
             # `_active_handle.reset(token)` requires same-Context exit

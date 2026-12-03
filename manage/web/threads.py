@@ -26,7 +26,7 @@ import time
 import urllib.parse
 from manage.web.approval_tokens import review_token
 from collections import deque
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 
 import markdown
@@ -2597,13 +2597,27 @@ def _create_run(tid: str, text: str | None, *, rider=None, sender=None,
                 revocation_pending: bool = False,
                 browser_reset_run_id: str | None = None,
                 review_snapshot: dict | None = None,
-                interjection_work_id: str | None = None) -> Run:
+                interjection_work_id: str | None = None,
+                job_source: Run | None = None) -> Run:
     """Commit one web turn before placing its id on a dispatch queue."""
     with RUN_GATE.active() as accepted:
         if not accepted:
             raise DrainClosed("web process is stopping")
+        if job_source is None and mode == "child":
+            job_source = _runs().get(parent_thread_id, parent_run_id)
+        if job_source is None and work_id is not None:
+            job_source = next((item for item in _runs().list(tid)
+                               if item.work_id == work_id), None)
+        if job_source is not None and job_source.job_root is not None:
+            from assist.thread_queue import DEFAULT_HOLD_TIMEOUT_S
+            if _runs().job_remaining_ms(job_source, DEFAULT_HOLD_TIMEOUT_S * 1000) <= 0:
+                raise InvalidRunTransition(_JOB_STOP_REASON)
+        # Fresh scheduled and direct work each mint a separate original job.
+        # Synthetic completions inherit, while fairness inherits by work_id.
+        rid = run_id or uuid.uuid4().hex
+        job_root = (job_source.job_root if job_source is not None else (tid, rid))
         return _runs().create(
-            tid, assistant_id, text, run_id=run_id, work_id=work_id, mode=mode,
+            tid, assistant_id, text, run_id=rid, work_id=work_id, mode=mode, job_root=job_root,
             parent_thread_id=parent_thread_id, parent_run_id=parent_run_id,
             dispatch_key=dispatch_key, sender=sender,
             rider=_rider_to_fields(rider) if rider is not None else None,
@@ -3006,6 +3020,9 @@ def _complete_child_handoff(run: Run) -> Run | None:
     """Create-or-find the ordinary parent wake for one terminal task Run."""
     if run.status not in {"success", "error", "timeout"}:
         return None
+    from assist.thread_queue import DEFAULT_HOLD_TIMEOUT_S
+    if run.job_root is not None and _runs().job_remaining_ms(run, DEFAULT_HOLD_TIMEOUT_S * 1000) <= 0:
+        return None
     generations = _runs().list(run.thread_id)
     if any(candidate.id != run.id and candidate.work_id == run.work_id
            and candidate.status == "pending"
@@ -3053,7 +3070,7 @@ def _complete_child_handoff(run: Run) -> Run | None:
             rider=_time_only_rider(parent),
             origin="task-completion",
             work_id=f"task-completion:{run.work_id}",
-            dispatch_key=dispatch_key)
+            dispatch_key=dispatch_key, job_source=run)
     except FileNotFoundError:
         if not os.path.isdir(MANAGER.thread_dir(run.parent_thread_id)):
             logging.info("parent of child run %s was deleted", run.id)
@@ -3147,6 +3164,54 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
         if run.status in {"pending", "running", "interrupted"}:
             _set_status(tid, "error", error="Thread engine is unavailable")
         return
+    from assist.thread_queue import job_budget, DEFAULT_HOLD_TIMEOUT_S
+    budget = (job_budget(
+        lambda: _runs().job_remaining_ms(run, DEFAULT_HOLD_TIMEOUT_S * 1000),
+        lambda elapsed: _runs().charge_job(run, elapsed))
+        if run.job_root is not None else nullcontext())
+    try:
+        with budget:
+            _execute_deep_run(run, user_priority=user_priority)
+    finally:
+        root = _runs().stop_exhausted_job(
+            run, DEFAULT_HOLD_TIMEOUT_S * 1000, _JOB_STOP_REASON)
+        if root is not None:
+            reason = _JOB_STOP_REASON
+            try:
+                with BrowserManager.bounded_thread_gate(root.thread_id):
+                    session = BrowserManager.current_session(root.thread_id)
+                    if session is not None:
+                        owner = _runs().get(root.thread_id, session.run_id)
+                        if owner.job_root == root.job_root:
+                            BrowserManager.cleanup(root.thread_id, session)
+                            SandboxManager.cleanup(session.work_dir, session.sandbox_backend.container)
+            except Exception:
+                logging.error("exhausted job execution cleanup unconfirmed", exc_info=True)
+                reason = ("This job hit its active execution limit; new model work is stopped. "
+                          "Retained execution cleanup is unconfirmed. Partial files, history "
+                          "and approval records remain available.")
+            # Publish through the existing reasoned notification, without
+            # replacing a later unrelated job's status projection.
+            with _RUN_ADMISSION_LOCK:
+                runs = _runs().list(root.thread_id)
+                latest = runs[-1] if runs else None
+                if latest is not None and latest.job_root == root.job_root:
+                    _set_status(root.thread_id, "error", error=reason)
+                for item in runs:
+                    if item.job_root == root.job_root and item.status == "cancelled":
+                        RUN_STREAMS.finish(item.thread_id, item.work_id)
+                _mark_urgent(root.thread_id, reason)
+            _dispatch_pending_after(root.thread_id)
+
+
+_JOB_STOP_REASON = ("Stopped this job after two hours of active execution. "
+                    "Partial files and history are saved; pending work was cancelled. "
+                    "Review approvals before starting a new request.")
+
+
+def _execute_deep_run(run: Run, *, user_priority: bool = False) -> None:
+    """Dispatch a Deep Agents slice inside its original job's queue budget."""
+    tid, run_id = run.thread_id, run.id
     if run.mode == "child":
         if run.status == "pending":
             if run.multitask_strategy == "cancel":

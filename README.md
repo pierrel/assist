@@ -226,6 +226,18 @@ where reliability is harder than with frontier APIs.
   the agent does not finish. Checkpoint continuations retain the warning;
   a new turn resets it. Each invocation retains LangGraph's existing budget
   semantics, including a fresh budget when resuming a checkpoint.
+  New Deep Agents web jobs also share the existing two-hour active queue
+  allowance across the original request, asynchronous children and their
+  completion follow-ups. Fresh Runs cannot reset that original-job allowance.
+  Queued, fairness-paused and approval waiting time is excluded. At expiry,
+  the current call finishes its safe boundary before cleanup and slot handoff;
+  execution stops at the next model-node boundary. Pending work for that job is
+  cancelled and a reasoned notification explains the stop. Partial files, history and approval
+  records remain; saved approvals cannot execute after that job stops. An
+  unanswered approval keeps its existing thread fence, so use a new thread to
+  continue that work. A new request starts a fresh job. Historical jobs and native
+  engine previews retain their existing bounds; a main-agent egress resolution
+  admitted after a human decision is a separate follow-up job.
 
 - **Git domain integration.** Each thread works in its own git branch
   of a configured "domain" repo (your life repo, your work repo, etc.)
