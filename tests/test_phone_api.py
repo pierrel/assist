@@ -41,6 +41,17 @@ def _auth() -> dict[str, str]:
     return {"Authorization": "Bearer phone-test-token"}
 
 
+def test_dictation_uses_existing_phone_auth(monkeypatch):
+    from manage.voice import dictation
+    monkeypatch.setattr(dictation, "_transcribe", lambda pcm: "Synthetic speech")
+    client = _client(monkeypatch)
+    headers = {"Content-Type": "audio/pcm"}
+    assert client.post("/api/v1/phone/dictation", content=b"xx", headers=headers).status_code == 401
+    response = client.post("/api/v1/phone/dictation", content=b"xx",
+                           headers={**headers, **_auth()})
+    assert response.json() == {"text": "Synthetic speech"}
+
+
 def _thread_environment(tmp_path, monkeypatch, messages):
     thread_dir = tmp_path / "thread-a"
     workspace = thread_dir / "workspace"

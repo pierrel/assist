@@ -1,0 +1,67 @@
+"""PCM bounds, decoder ownership, and off-loop phone dictation."""
+from __future__ import annotations
+
+import threading
+
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+from manage.voice import dictation
+
+
+def client(loop_threads=None):
+    app = FastAPI()
+    @app.post("/dictation")
+    async def route(request: Request):
+        if loop_threads is not None:
+            loop_threads.append(threading.get_ident())
+        return await dictation.transcribe_phone_audio(request)
+    return TestClient(app)
+
+
+def test_audio_is_decoded_off_loop_without_retention(monkeypatch):
+    handler_thread, loop_threads = [], []
+    def decode(pcm):
+        handler_thread.append(threading.get_ident())
+        assert pcm == b"\x00\x01" * 160
+        return "Synthetic speech"
+    monkeypatch.setattr(dictation, "_transcribe", decode)
+    with client(loop_threads) as connection:
+        response = connection.post("/dictation", content=b"\x00\x01" * 160,
+                                   headers={"Content-Type": "audio/pcm"})
+    assert response.json() == {"text": "Synthetic speech"}
+    assert handler_thread and handler_thread[0] != loop_threads[0]
+
+
+def test_rejects_bad_format_odd_empty_and_oversize_audio():
+    with client() as connection:
+        assert connection.post("/dictation", content=b"xx").status_code == 415
+        for body in (b"", b"x"):
+            assert connection.post("/dictation", content=body,
+                                   headers={"Content-Type": "audio/pcm"}).status_code == 422
+        assert connection.post("/dictation", content=b"x" * (dictation.MAX_PCM_BYTES + 2),
+                               headers={"Content-Type": "audio/pcm"}).status_code == 413
+
+
+def test_busy_decoder_is_not_queued():
+    assert dictation._SLOT.acquire(blocking=False)
+    try:
+        with client() as connection:
+            assert connection.post("/dictation", content=b"xx",
+                                   headers={"Content-Type": "audio/pcm"}).status_code == 429
+    finally:
+        dictation._SLOT.release()
+
+
+def test_decoder_failure_releases_slot(monkeypatch):
+    def fail(_pcm):
+        raise RuntimeError("synthetic decoder failure")
+    monkeypatch.setattr(dictation, "_transcribe", fail)
+    try:
+        with client() as connection:
+            connection.post("/dictation", content=b"xx",
+                            headers={"Content-Type": "audio/pcm"})
+    except RuntimeError:
+        pass
+    assert dictation._SLOT.acquire(blocking=False)
+    dictation._SLOT.release()

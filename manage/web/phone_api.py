@@ -1420,6 +1420,13 @@ def _workspace_archive(tid: str) -> bytes:
 router = APIRouter(prefix=PHONE_API_PREFIX, dependencies=[Depends(_authenticate)])
 
 
+@router.post("/dictation")
+async def dictate(request: Request) -> dict[str, str]:
+    """Transcribe bounded phone PCM without creating an agent turn."""
+    from manage.voice.dictation import transcribe_phone_audio
+    return await transcribe_phone_audio(request)
+
+
 @router.get('/notifications')
 async def phone_notifications() -> dict[str, Any]:
     return await anyio.to_thread.run_sync(state._phone_notifications)
