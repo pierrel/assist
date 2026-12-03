@@ -3,6 +3,7 @@ import pytest
 
 from assist.thread_queue import ThreadAffinityQueue, ThreadHoldExpired, job_budget
 from manage.web import threads
+from tests.test_fair_scheduling_integration import wired
 
 
 def test_completion_relaunch_cannot_reset_original_job_budget(monkeypatch, tmp_path):
@@ -75,7 +76,7 @@ def test_stop_cancels_only_its_pending_descendants_and_preserves_approval(monkey
     assert store.get(approval.thread_id, approval.id).status == 'awaiting_approval'
     assert store.get('parent', unrelated.id).status == 'pending'
     assert store.stop_exhausted_job(root, 100, 'budget exhausted') is None
-    with pytest.raises(threads.InvalidRunTransition, match='Stopped this job'):
+    with pytest.raises(threads.InvalidRunTransition, match='Stopped agent work'):
         threads._create_run('sub-new', 'research', mode='child',
                             parent_thread_id='parent', parent_run_id=root.id,
                             dispatch_key='new')
@@ -204,7 +205,6 @@ def test_actual_queue_handoff_observes_the_previous_jobs_durable_charge(monkeypa
             worker.start()
             assert queued.wait(2)
             clock[0] += .03
-            handle.acquired_at -= 1
             queue._on_cap(handle)
             assert handle.expired
             assert queue.current_handle() is handle
@@ -407,3 +407,95 @@ def test_old_handoff_preserves_running_successor_after_parent_deletion(monkeypat
     threads._delete_thread_and_children('parent')
     assert threads._complete_child_handoff(old) is None
     assert store.get(active.thread_id, active.id).status == 'running'
+
+
+@pytest.mark.parametrize('callback', ['_on_cap', '_on_tick'])
+@pytest.mark.parametrize('rollback', [True, False])
+def test_job_timer_uses_active_time_despite_wall_clock_adjustment(monkeypatch, callback, rollback):
+    clock = {'wall': 10_000.0, 'active': 100.0}
+    monkeypatch.setattr('assist.thread_queue.time.time', lambda: clock['wall'])
+    monkeypatch.setattr('assist.thread_queue.time.monotonic', lambda: clock['active'])
+    queue = ThreadAffinityQueue()
+    charged = []
+    with job_budget(lambda: 60_000, charged.append):
+        with queue.acquire('job') as handle:
+            clock['wall'] += -3600 if rollback else 3600
+            clock['active'] += 61 if rollback else 1
+            getattr(queue, callback)(handle)
+            assert handle.expired is rollback
+    assert charged == [61_000 if rollback else 1000]
+
+
+def test_child_budget_stop_clears_only_its_real_fairness_projection(monkeypatch, wired):
+    from types import SimpleNamespace
+    tid, _calls = wired
+    root = threads._create_run(tid, 'research', origin='system')
+    child = threads._create_run('sub-active', 'research', mode='child',
+                               parent_thread_id=tid, parent_run_id=root.id,
+                               dispatch_key='active')
+    threads._execute_run(root.id, tid)
+    assert threads._get_status(tid)['stage'] == 'paused'
+    assert threads._get_status(tid)['pending_run_id'] == root.id
+    unrelated = threads._create_run(tid, 'independent scheduled request', origin='system')
+    store = threads._runs()
+    def finish(text):
+        store.charge_job(root, threads.JOB_ACTIVE_LIMIT_MS)
+        return 'partial findings'
+    monkeypatch.setattr(threads.MANAGER, 'get', lambda *a, **kw: SimpleNamespace(message=finish))
+    submitted = []
+    monkeypatch.setattr(threads._RESUME_SCHEDULER, 'submit', lambda rid, tid, **kw: submitted.append(rid))
+    threads._execute_run(child.id, child.thread_id)
+    assert store.get(tid, unrelated.id).status == 'pending'
+    assert threads._get_status(tid)['stage'] == 'error'
+    assert unrelated.id in submitted
+
+
+@pytest.mark.parametrize('foreign_projection', [False, True])
+def test_budget_stop_preserves_other_or_unattributed_pause(monkeypatch, wired, foreign_projection):
+    tid, _calls = wired
+    root = threads._create_run(tid, 'research', origin='system')
+    store = threads._runs()
+    store.claim(tid, root.id)
+    store.transition(tid, root.id, 'interrupted')
+    threads._create_run(tid, None, work_id=root.work_id, resume=True)
+    unrelated = threads._create_run(tid, 'independent scheduled request', origin='system')
+    projection = {'pending_run_id': unrelated.id} if foreign_projection else {}
+    threads._set_status(tid, 'paused', **projection)
+    monkeypatch.setattr(threads, '_execute_deep_run',
+                        lambda run, **kw: store.charge_job(run, threads.JOB_ACTIVE_LIMIT_MS))
+    submitted = []
+    monkeypatch.setattr(threads._RESUME_SCHEDULER, 'submit', lambda rid, tid, **kw: submitted.append(rid))
+    threads._execute_run(root.id, tid)
+    assert threads._get_status(tid) == {'stage': 'paused', **projection}
+    assert store.get(tid, unrelated.id).status == 'pending'
+    assert submitted == []
+
+
+def test_budget_stop_preserves_same_job_explicit_human_pause(monkeypatch, wired):
+    from types import SimpleNamespace
+    from assist.browser.manager import BrowserManager, BrowserSession
+    tid, _calls = wired
+    root = threads._create_run(tid, 'research', origin='system')
+    threads._execute_run(root.id, tid)
+    unrelated = threads._create_run(tid, 'independent scheduled request', origin='system')
+    session = BrowserSession(tid, root.id, threads.MANAGER.thread_default_working_dir(tid),
+                             threads.MANAGER.root_dir, None, work_id=root.work_id,
+                             sandbox_generation='retained-human',
+                             sandbox_backend=SimpleNamespace(container=SimpleNamespace(id='retained-human')),
+                             run_service=threads._runs())
+    session.paused = True
+    monkeypatch.setattr(BrowserManager, '_sessions', {tid: session})
+    def finish(run, **kwargs):
+        threads._runs().charge_job(run, threads.JOB_ACTIVE_LIMIT_MS)
+        # Explicit takeover arrives as the active call reaches its boundary.
+        session.human_requested = session.human_active = True
+    monkeypatch.setattr(threads, '_execute_deep_run', finish)
+    submitted = []
+    monkeypatch.setattr(threads._RESUME_SCHEDULER, 'submit', lambda rid, tid, **kw: submitted.append(rid))
+    threads._execute_run(root.id, tid)
+    assert not session.closed
+    assert BrowserManager.current_session(tid) is session
+    assert session.human_requested and session.human_active
+    assert threads._get_status(tid)['stage'] == 'paused'
+    assert threads._runs().get(tid, unrelated.id).status == 'pending'
+    assert submitted == []

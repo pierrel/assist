@@ -129,7 +129,7 @@ def job_budget(remaining_ms: Callable[[], float],
 
 class _Handle:
     __slots__ = (
-        "thread_id", "expired", "acquired_at", "acquired_monotonic", "pause_requested",
+        "thread_id", "expired", "acquired_monotonic", "pause_requested",
         "accumulated_active_ms", "quantum_s", "hold_timeout_s", "timer", "cap_timer",
         "completed_hold_ms", "before_release",
     )
@@ -141,8 +141,7 @@ class _Handle:
     ) -> None:
         self.thread_id = thread_id
         self.expired = False
-        self.acquired_at = time.time()            # start of THIS active slice
-        self.acquired_monotonic = time.monotonic()
+        self.acquired_monotonic = time.monotonic()  # active caps, fairness and carry
         self.pause_requested = False
         # Active hold from PRIOR slices (0 for a fresh turn; a resumed turn is
         # seeded with what it already burned, so the 2h cap can't be dodged by
@@ -366,7 +365,7 @@ class ThreadAffinityQueue:
                 # overwrite its carry before the paused worker reads it.
                 # A force-released terminal slice has no resumable carry.
                 if self._holder is handle:
-                    slice_ms = (time.time() - handle.acquired_at) * 1000.0
+                    slice_ms = (time.monotonic() - handle.acquired_monotonic) * 1000.0
                     handle.completed_hold_ms = handle.accumulated_active_ms + slice_ms
                 self._release_if_holder(handle)
 
@@ -418,7 +417,7 @@ class ThreadAffinityQueue:
                 return
             waiter_count = (len(self._user_waiters) + len(self._background_waiters)
                             + dispatch_waiters)
-            slice_s = time.time() - handle.acquired_at
+            slice_s = time.monotonic() - handle.acquired_monotonic
             cumulative_s = handle.accumulated_active_ms / 1000.0 + slice_s
             logger.debug(
                 "fair-sched tick: holder=%s slice=%.0fs cumulative=%.0fs waiters=%d "
@@ -455,7 +454,7 @@ class ThreadAffinityQueue:
             if self._holder is not handle:
                 return
             remaining = (handle.hold_timeout_s - handle.accumulated_active_ms / 1000.0
-                         - (time.time() - handle.acquired_at))
+                         - (time.monotonic() - handle.acquired_monotonic))
             if remaining > 0:
                 timer = threading.Timer(remaining, self._on_cap, args=(handle,))
                 timer.daemon = True

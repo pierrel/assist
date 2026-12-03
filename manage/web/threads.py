@@ -3182,14 +3182,17 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
             run, JOB_ACTIVE_LIMIT_MS, _JOB_STOP_REASON)
         if root is not None:
             reason = _JOB_STOP_REASON
+            human_paused = False
             try:
                 with BrowserManager.bounded_thread_gate(root.thread_id):
                     session = BrowserManager.current_session(root.thread_id)
                     if session is not None:
                         owner = _runs().get(root.thread_id, session.run_id)
                         if owner.job_root == root.job_root:
-                            BrowserManager.cleanup(root.thread_id, session)
-                            SandboxManager.cleanup(session.work_dir, session.sandbox_backend.container)
+                            human_paused = session.human_requested or session.human_active
+                            if not human_paused:
+                                BrowserManager.cleanup(root.thread_id, session)
+                                SandboxManager.cleanup(session.work_dir, session.sandbox_backend.container)
             except Exception:
                 logging.error("exhausted job execution cleanup unconfirmed", exc_info=True)
                 reason = ("This job hit its active execution limit; new model work is stopped. "
@@ -3199,8 +3202,14 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
             # replacing a later unrelated job's status projection.
             with _RUN_ADMISSION_LOCK:
                 runs = _runs().list(root.thread_id)
+                status = _get_status(root.thread_id)
+                projected = next((item for item in runs
+                                  if item.id == status.get("pending_run_id")), None)
                 latest = runs[-1] if runs else None
-                if latest is not None and latest.job_root == root.job_root:
+                owns_projection = (projected.job_root == root.job_root if projected is not None
+                                   else status.get("stage") != "paused" and latest is not None
+                                   and latest.job_root == root.job_root)
+                if owns_projection and not human_paused:
                     _set_status(root.thread_id, "error", error=reason)
                 for item in runs:
                     if item.job_root == root.job_root and item.status == "cancelled":
@@ -3209,7 +3218,7 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
             _dispatch_pending_after(root.thread_id)
 
 
-_JOB_STOP_REASON = ("Stopped this job after eight hours of active execution. "
+_JOB_STOP_REASON = ("Stopped agent work for this job after eight active hours. "
                     "Partial files and history are saved; pending work was cancelled. "
                     "Review approvals before starting a new request.")
 

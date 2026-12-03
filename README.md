@@ -233,7 +233,10 @@ where reliability is harder than with frontier APIs.
   Queued, fairness-paused and approval waiting time is excluded. At expiry,
   the current call finishes its safe boundary before cleanup and slot handoff;
   execution stops at the next model-node boundary. Pending work for that job is
-  cancelled and a reasoned notification explains the stop. Partial files, history and approval
+  cancelled and a reasoned notification explains the stop. Explicit human browser
+  control remains paused and intact; returning control does not renew an exhausted
+  agent budget. Automatic fairness pauses clear only for the stopped job’s status.
+  Partial files, history and approval
   records remain; saved approvals cannot execute after that job stops. An
   unanswered approval keeps its existing thread fence, so use a new thread to
   continue that work. A new request starts a fresh job. Historical jobs and native
