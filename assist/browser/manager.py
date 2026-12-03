@@ -22,6 +22,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from uuid import uuid4
 
 from assist.browser import authority
+from assist.browser.retry import NavigationRetries
 from assist.egress.client_map import (
     ClientRecord, browser_records, configured_directory, disarm_sandbox_browser,
     forget_client, prune_absent_browser_clients)
@@ -244,6 +245,7 @@ class BrowserSession:
         self._viewer_at = 0.0
         self.viewer_error = None
         self._lock = threading.RLock()
+        self._control_wakeup = threading.Event()
 
     def _start(self):
         if self.startup_uncertain:
@@ -352,6 +354,7 @@ class BrowserSession:
     def close(self):
         with self._lock:
             self.closed = True
+            self._control_wakeup.set()
             try:
                 self._capture_storage()
             finally:
@@ -372,6 +375,7 @@ class BrowserSession:
                 self.human_active = True
             self.human_client = client
             self.human_requested = True
+            self._control_wakeup.set()
 
     def offer_control(self):
         """Offer the current direct owner's live pages without claiming a viewer."""
@@ -398,6 +402,7 @@ class BrowserSession:
                 raise BrowserUnavailable("a human viewer already controls this browser")
             self.handoff_url = base.rstrip("/") + "/thread/" + quote(self.thread_id, safe="") + "/browser"
             self.human_requested = True
+            self._control_wakeup.set()
             return {"handoff_url": self.handoff_url,
                     "status": "waiting_for_user",
                     "continuation": "The host pauses before the next model step. When execution resumes, the user has returned control; observe the live page before continuing."}
@@ -457,6 +462,7 @@ class BrowserSession:
                     raise BrowserUnavailable(self.viewer_error) from None
                 self.paused = True
             self.human_active = self.human_requested = False
+            self._control_wakeup.clear()
             self.human_client = None
             self.handoff_url = None
             self.viewer_token = uuid4().hex
@@ -529,6 +535,20 @@ class BrowserSession:
             self.paused = True
 
     def command(self, operation: str, **args):
+        """Pre-dispatch pacing waits release host locks; every wake rechecks ownership."""
+        deadline = time.monotonic() + 20
+        while True:
+            response = self._command_once(operation, **args)
+            delay = response.get("action_wait_seconds")
+            if delay is None:
+                return response
+            if not isinstance(delay, (int, float)) or not 0 < delay <= 0.75:
+                raise BrowserUnavailable("invalid browser action deadline")
+            if time.monotonic() + delay > deadline:
+                raise BrowserUnavailable("browser action is busy; wait before trying again")
+            self._control_wakeup.wait(delay)
+
+    def _command_once(self, operation: str, **args):
         with BrowserManager.bounded_thread_gate(self.thread_id), self._lock:
             if self.human_requested or self.human_active:
                 raise BrowserUnavailable("browser control is reserved for its human viewer")
@@ -555,7 +575,20 @@ class BrowserSession:
             elif self.identity is None:
                 raise BrowserUnavailable("open a page first")
             identity = self.identity
+            try:
+                retries = NavigationRetries(os.path.join(
+                    self.threads_root, self.thread_id, "browser-navigation-retries.json"))
+            except (OSError, ValueError) as error:
+                raise BrowserUnavailable("navigation retry memory is unavailable; ask the user") from error
+            if operation == "open":
+                host = _url_target(args["url"])[0].encode("idna").decode("ascii").rstrip(".")
+                blocked = retries.feedback(host)
+                if blocked:
+                    return blocked
             command = json.dumps({"session": self.token, "operation": operation,
+                                  "blocked_hosts": retries.blocked(),
+                                  "retry_hosts": list(retries.sites),
+                                  "retry_full": len(retries.sites) >= 32 or retries.overflow_until > time.time(),
                                   "args": args}, ensure_ascii=False).encode()
             if len(command) > 32768:
                 raise BrowserUnavailable("browser command exceeds limit")
@@ -565,6 +598,14 @@ class BrowserSession:
                     timeout=20, in_sandbox=True))
                 if not isinstance(parsed, dict):
                     raise BrowserUnavailable("browser worker returned invalid data")
+                outcomes = parsed.pop("navigation_results", [])
+                retries.record(outcomes)
+                reported_hosts = dict.fromkeys([*retries.blocked(),
+                    *(host for outcome in outcomes for host in outcome["hosts"])])
+                cooldowns = [feedback for host in reported_hosts
+                             if (feedback := retries.feedback(host))]
+                if cooldowns:
+                    parsed["navigation_cooldowns"] = cooldowns
                 if (operation == "observe" and self.needs_observation
                         and parsed.get("error") == "unknown or closed page ID"):
                     pages = self._handoff_pages()

@@ -323,3 +323,19 @@ def test_continuity_eval_requires_a_successful_review(
             case.test_v1_form_continues_after_fair_yield()
     else:
         case.test_v1_form_continues_after_fair_yield()
+
+
+@pytest.mark.parametrize("scenario", ["static", "v1-auth"])
+def test_browser_fixture_has_empty_private_store_directories(tmp_path, scenario):
+    import json
+    from pathlib import Path
+    from assist.browser.manager import browser_tools
+
+    site = _BrowserSite(scenario, str(tmp_path))
+    listing = next((tool for tool in browser_tools(site)
+                    if getattr(tool, "__name__", "") == "browser_list_secrets"), None)
+    # The live secret-tool composition reads these directories through the real tool.
+    if listing is not None:
+        assert json.loads(listing())["secrets"] == []
+    assert Path(site.work_dir).is_dir()
+    assert (Path(site.threads_root) / site.thread_id).is_dir()

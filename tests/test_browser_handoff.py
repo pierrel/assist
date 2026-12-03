@@ -1246,6 +1246,8 @@ def test_same_page_human_edit_handback_and_competing_run(wired, monkeypatch):
             try:
                 operation=command['operation']
                 return {'result': getattr(worker,operation)(**command.get('args',{}))}
+            except runner.BrowserActionPending as pending:
+                return {'action_wait_seconds': pending.seconds}
             except Exception as error:
                 return {'error':str(error)}
         return json.dumps(executor.submit(execute).result(timeout=15)).encode()
