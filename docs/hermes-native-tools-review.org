@@ -47,7 +47,10 @@ or actual service reachability.
 Native browser/terminal tools read pages. It selects local Chromium and clears
 effective CDP environment overrides after native dotenv loading, preserving
 the profile file. The host search URL is captured before native imports and
-restored afterward so saved dotenv routing cannot replace it. Browser routing
+restored afterward so saved dotenv routing cannot replace it. The same applies
+to both cases of HTTP/HTTPS/ALL/NO_PROXY settings, removing aliases absent from
+the host environment. Chromium arguments use the captured host proxy even when
+native modules were already imported. Browser routing
 configuration is applied only when the request enables the browser group;
 browser-free checks do not require a browser proxy. Native argument normalization is retained before replacing
 proxy-routing arguments. [[file:../dockerfiles/Dockerfile.hermes-runtime][The image]] records its existing Chromium binary
@@ -151,3 +154,15 @@ checker on proxy =6f60592830da= with native runtime =99e4a05c230b=, the
 actual-proxy search/model/control matrix and all 234 related tests (9.59 seconds).
 Focused correctness/security/liveness and separate documentation/simplicity
 review of the exemption and strengthened fixture found no additional defects.
+
+The next external review identified saved proxy exclusions overriding host
+routing and the fixture key's caller-dependent ownership. A profile containing
+stale proxy aliases and wildcard =no_proxy= failed the native search fixture
+before host proxy restoration. The TLS fixture server now runs with the
+caller's UID/GID so it can read the generated owner-only key without broader
+permissions. An isolated ownership probe confirmed mismatch PermissionError
+and success with the caller's identity. The corrected worker image
+=26e45b42f9b5= passes the stale-profile native fixture, the actual-proxy
+sixteen-resource HTTP/HTTPS check and all 234 related tests (9.61 seconds).
+Neither correction changes native prompts, destination policy or the
+native-only throttle exemption.

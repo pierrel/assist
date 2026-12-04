@@ -302,6 +302,8 @@ Snapshot reads and background probes do not clear notifications.
   browser automation, TODOs and session search within this thread's Hermes
   profile. Search uses the configured `ASSIST_SEARCH_URL` SearXNG service;
   the host URL overrides saved profile routing without editing the saved dotenv file.
+  Host proxy and `NO_PROXY` settings also override saved routing, including
+  lowercase aliases, so profile exclusions cannot bypass attributed egress.
   Native external fallback/rescue is disabled. Page reading uses native
   browser/terminal tools; no cloud extraction backend is exposed. Chromium
   runs inside the turn container through its existing egress proxy, with a

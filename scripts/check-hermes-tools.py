@@ -16,7 +16,12 @@ from unittest.mock import patch
 
 root = Path(tempfile.mkdtemp(prefix="hermes-tools-"))
 (root / "config.yaml").write_text('browser:\n  chromium_args: "--lang=en-US\\n--disable-notifications"\n')
-saved_env = "SEARXNG_URL=http://stale.fixture.test:8890\nBROWSER_CDP_URL=http://stale.fixture.test:9222\nBU_CDP_URL=http://stale.fixture.test:9222\n"
+saved_env = ("no_proxy=*\nNO_PROXY=*\n"
+             "http_proxy=http://stale.fixture.test:1\nhttps_proxy=http://stale.fixture.test:1\n"
+             "HTTP_PROXY=http://stale.fixture.test:1\nHTTPS_PROXY=http://stale.fixture.test:1\n"
+             "ALL_PROXY=http://stale.fixture.test:1\nall_proxy=http://stale.fixture.test:1\n"
+             "SEARXNG_URL=http://stale.fixture.test:8890\n"
+             "BROWSER_CDP_URL=http://stale.fixture.test:9222\nBU_CDP_URL=http://stale.fixture.test:9222\n")
 (root / ".env").write_text(saved_env)
 os.environ.update(HERMES_HOME=str(root), HERMES_SESSION_PLATFORM="api_server",
                   TERMINAL_ENV="local", TERMINAL_CWD="/workspace",
@@ -55,6 +60,9 @@ threading.Thread(target=proxy.serve_forever, daemon=True).start()
 os.environ.update(HTTP_PROXY=f"http://127.0.0.1:{proxy.server_port}",
                   HTTPS_PROXY=f"http://127.0.0.1:{proxy.server_port}",
                   SEARXNG_URL="http://search.fixture.test")
+host_proxy_env = {name: os.environ.get(name) for name in (
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy")}
 
 spec = importlib.util.spec_from_file_location("worker", "/opt/assist/hermes_worker.py")
 worker = importlib.util.module_from_spec(spec)
@@ -108,7 +116,9 @@ def conversation(agent, *_args, **_kwargs):
     assert "--lang=en-US" in config["browser"]["chromium_args"]
     assert "--disable-notifications" in config["browser"]["chromium_args"]
     assert os.environ["SEARXNG_URL"] == "http://search.fixture.test"
-    assert "native-search-evidence" in web_search_tool("fixture")
+    search = web_search_tool("fixture")
+    assert "native-search-evidence" in search, search
+    assert {name: os.environ.get(name) for name in host_proxy_env} == host_proxy_env
     failure = web_search_tool("fail")
     assert "error" in failure.lower(), failure
     assert all(url.startswith("http://search.fixture.test/") for url in requests), requests

@@ -7,6 +7,7 @@ ports, external services or inference are used. Bound the invocation with timeou
 import argparse
 import ast
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -106,6 +107,7 @@ try:
         fixture_mount = {str(directory): {"bind": "/fixture", "mode": "ro"}}
         (directory / "server.py").write_text(SERVER_SCRIPT)
         server = start(args.proxy_image, entrypoint="python3", command=["-u", "/fixture/server.py"],
+                       user=f"{os.getuid()}:{os.getgid()}",
                        volumes=fixture_mount)
         server_ip = server.attrs["NetworkSettings"]["Networks"][network.name]["IPAddress"]
         proxy = start(args.proxy_image, environment={

@@ -23,6 +23,9 @@ _MAX_BODY = 2 * 1024 * 1024
 _CONTROL = "/run/assist-hermes/provider.sock"
 # Capture host routing before native imports load the persistent profile .env.
 _HOST_SEARXNG_URL = os.environ.get("SEARXNG_URL", "")
+_HOST_PROXY_ENV = {name: os.environ.get(name) for name in (
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy")}
 
 
 def control(path: str, payload: dict) -> dict:
@@ -275,7 +278,7 @@ def main(request_path: str) -> None:
         browser["chromium_args"] = [
             arg for arg in chromium_args
             if not arg.startswith(("--proxy-server", "--proxy-bypass-list", "--no-proxy-server"))
-        ] + ["--proxy-server=" + os.environ["HTTP_PROXY"], "--proxy-bypass-list=<-loopback>"]
+        ] + ["--proxy-server=" + _HOST_PROXY_ENV["HTTP_PROXY"], "--proxy-bypass-list=<-loopback>"]
         if not any(arg.startswith("--window-size=") for arg in browser["chromium_args"]):
             browser["chromium_args"].append("--window-size=1365,900")
     os.environ["HERMES_SESSION_PLATFORM"] = "api_server"
@@ -307,6 +310,11 @@ def main(request_path: str) -> None:
     # Native startup loads this profile's .env. Keep its saved preferences, but
     # do not let saved routing replace host search or attach a remote browser.
     os.environ["SEARXNG_URL"] = _HOST_SEARXNG_URL
+    for name, value in _HOST_PROXY_ENV.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
     for name in ("BROWSER_CDP_URL", "BU_CDP_URL", "BU_CDP_WS"):
         os.environ[name] = ""
     from hermes_state import SessionDB
