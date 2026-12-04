@@ -1,6 +1,7 @@
 """Synthetic history and receipt contracts, with real SQLite durability."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -113,6 +114,20 @@ def test_nonexistent_dotdot_prefix_cannot_hide_git_ancestor(tmp_path):
     with pytest.raises(ValueError):
         SmsArchive(tmp_path / "missing" / ".." / "repo" / "private", thread_root=tmp_path / "threads")
     assert not (repository / "private").exists()
+
+
+@pytest.mark.parametrize("failure", [ValueError, OSError, sqlite3.Error])
+def test_archive_configuration_failure_does_not_suggest_changing_filters(monkeypatch, failure):
+    def unavailable():
+        raise failure("private synthetic diagnostic SECRET_MARKER")
+
+    monkeypatch.setattr("assist.events.sms_tools.configured_archive", unavailable)
+    search, read = sms_archive_tools()
+    for result in (search(number="+15555550100"), read("receipt_0")):
+        assert "Assist could not open its saved SMS archive" in result
+        assert "This result describes Assist's archive access" in result
+        assert "cannot restore that archive access" in result
+        assert "SECRET_MARKER" not in result
 
 
 def test_incoming_sender_is_exact_untrusted_address_not_outbound_dial_validation(archive):
