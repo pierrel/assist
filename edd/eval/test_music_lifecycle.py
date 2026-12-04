@@ -1,5 +1,6 @@
 """Natural Music supervisor coverage using real private ASGI task tools and Runs.
 
+The supervisor uses production main-guidance skills and skill routes.
 Child research is synthetic. This does not guarantee a fairness interruption;
 the deterministic test_music_completion_lifetime fixture covers that cause.
 """
@@ -17,6 +18,7 @@ from assist.browser import manager as browser
 from assist.model_manager import select_assistant_model
 from assist.spec import AgentSpec
 from assist.thread_queue import ThreadAffinityQueue
+from assist.thread_manager import web_main_skill_sources
 from manage.web import threads
 import manage.web as web
 
@@ -56,8 +58,11 @@ def test_natural_weekly_music_survives_child_completion(monkeypatch, tmp_path):
     monkeypatch.setattr(threads._RESUME_SCHEDULER, "submit",
                         lambda rid, tid, **_k: submitted.append((rid, tid)))
     monkeypatch.setattr(threads, "_dispatch_pending_after", lambda *_a: None)
-    monkeypatch.setattr(threads.MANAGER, "get", lambda *_a, **_k: SimpleNamespace(
-        agent=None, message=lambda _text: FINDINGS, pending_reply=lambda: None))
+    def child_chat(_tid, **kwargs):
+        result = ("\n".join(path.read_text() for path in workspace.iterdir() if path.is_file())
+                  if kwargs["assistant_id"] == "context-agent" else FINDINGS)
+        return SimpleNamespace(agent=None, message=lambda _text: result, pending_reply=lambda: None)
+    monkeypatch.setattr(threads.MANAGER, "get", child_chat)
     threads.MANAGER.reserve("music")
     parent = threads._create_run("music", PROMPT)
     threads._runs().claim("music", parent.id)
@@ -72,7 +77,8 @@ def test_natural_weekly_music_survives_child_completion(monkeypatch, tmp_path):
         (workspace / name).write_text(content)
     configure_async_subagent_app(web._agent_app)
     agent = AgentHarness(create_agent(select_assistant_model(0.1), str(workspace),
-        spec=AgentSpec(async_subagent_tools=async_task_tools, web_main=True)))
+        spec=AgentSpec(async_subagent_tools=async_task_tools, web_main=True,
+                       main_guidance_skills=True, skill_sources=web_main_skill_sources())))
     context = AsyncTaskContext("music", parent.id, parent.work_id)
     with async_task_context(context):
         replies = [agent.message(PROMPT)]
@@ -94,7 +100,8 @@ def test_natural_weekly_music_survives_child_completion(monkeypatch, tmp_path):
                      if run.origin == "task-completion" and run.status == "pending"]
             for wake in wakes:
                 threads._runs().claim("music", wake.id)
-                replies.append(agent.message(wake.text))
+                with async_task_context(AsyncTaskContext("music", wake.id, wake.work_id)):
+                    replies.append(agent.message(wake.text))
                 threads._runs().transition("music", wake.id, "success", result=replies[-1])
     messages = agent.all_messages()
     calls = [call for msg in messages if isinstance(msg, AIMessage)
