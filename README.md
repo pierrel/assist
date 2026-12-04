@@ -304,6 +304,8 @@ Snapshot reads and background probes do not clear notifications.
   the host URL overrides saved profile routing without editing the saved dotenv file.
   Host proxy and `NO_PROXY` settings also override saved routing, including
   lowercase aliases, so profile exclusions cannot bypass attributed egress.
+  Saved Chromium PAC and proxy auto-detection flags yield to the host proxy,
+  alongside other explicit proxy overrides.
   Native external fallback/rescue is disabled. Page reading uses native
   browser/terminal tools; no cloud extraction backend is exposed. Chromium
   runs inside the turn container through its existing egress proxy, with a

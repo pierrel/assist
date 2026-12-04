@@ -166,3 +166,17 @@ and success with the caller's identity. The corrected worker image
 sixteen-resource HTTP/HTTPS check and all 234 related tests (9.61 seconds).
 Neither correction changes native prompts, destination policy or the
 native-only throttle exemption.
+
+Actual native Chromium testing also established that saved PAC and proxy
+auto-detection flags override the explicit host proxy flag. A local DIRECT PAC
+was fetched while the approved page never reached the proxy; auto-detection
+independently produced the same routing failure. Both flags now yield to the
+host route alongside the existing proxy overrides. The native fixture includes
+both saved flags, a local PAC endpoint, successful page interaction and a denied
+destination; it additionally requires that the PAC endpoint was never fetched.
+This is normalization of host routing, not a new browser workflow or constraint
+on destination approvals.
+The corrected image =d2cba3d9ed44= passes that native fixture and the actual-proxy
+sixteen-resource HTTP/HTTPS check; all 234 related tests pass (9.62 seconds).
+Focused correctness/security/liveness and separate documentation/simplicity
+review found no additional defects.

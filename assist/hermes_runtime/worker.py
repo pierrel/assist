@@ -277,7 +277,8 @@ def main(request_path: str) -> None:
         chromium_args = [str(arg).strip() for arg in chromium_args if str(arg).strip()]
         browser["chromium_args"] = [
             arg for arg in chromium_args
-            if not arg.startswith(("--proxy-server", "--proxy-bypass-list", "--no-proxy-server"))
+            if not arg.startswith(("--proxy-server", "--proxy-bypass-list", "--no-proxy-server",
+                                   "--proxy-pac-url", "--proxy-auto-detect"))
         ] + ["--proxy-server=" + _HOST_PROXY_ENV["HTTP_PROXY"], "--proxy-bypass-list=<-loopback>"]
         if not any(arg.startswith("--window-size=") for arg in browser["chromium_args"]):
             browser["chromium_args"].append("--window-size=1365,900")

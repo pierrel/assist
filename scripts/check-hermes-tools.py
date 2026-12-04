@@ -12,6 +12,7 @@ from pathlib import Path
 import tempfile
 import threading
 from unittest.mock import patch
+import hermes_yaml as yaml
 
 
 root = Path(tempfile.mkdtemp(prefix="hermes-tools-"))
@@ -35,7 +36,10 @@ class Proxy(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         requests.append(self.path)
-        if self.path.startswith("http://search.fixture.test/search?"):
+        if self.path == "/proxy.pac":
+            body = b'function FindProxyForURL(url, host) { return "DIRECT"; }'
+            content_type = "application/x-ns-proxy-autoconfig"
+        elif self.path.startswith("http://search.fixture.test/search?"):
             if "fail" in self.path:
                 self.send_error(503)
                 return
@@ -63,6 +67,10 @@ os.environ.update(HTTP_PROXY=f"http://127.0.0.1:{proxy.server_port}",
 host_proxy_env = {name: os.environ.get(name) for name in (
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "http_proxy", "https_proxy", "all_proxy", "no_proxy")}
+saved_config = yaml.safe_load((root / "config.yaml").read_text())
+saved_config["browser"]["chromium_args"] += (
+    f",--proxy-pac-url=http://127.0.0.1:{proxy.server_port}/proxy.pac,--proxy-auto-detect")
+(root / "config.yaml").write_text(yaml.safe_dump(saved_config))
 
 spec = importlib.util.spec_from_file_location("worker", "/opt/assist/hermes_worker.py")
 worker = importlib.util.module_from_spec(spec)
@@ -131,6 +139,7 @@ def conversation(agent, *_args, **_kwargs):
     denied = browser_exec("new_tab('http://denied.fixture.test/')\nwait_for_load()\nprint(js('document.body.textContent'))", timeout_s=30)
     assert "403" in str(denied) or "Forbidden" in str(denied), denied
     assert "http://denied.fixture.test/" in requests
+    assert "/proxy.pac" not in requests
     print(json.dumps({"native_tools": sorted(names), "child_tools": sorted(children),
                       "search_failure": failure, "browser": "JS rendered through proxy",
                       "history": "native-history-evidence recalled", "browser_result": result,
