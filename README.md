@@ -76,7 +76,9 @@ where reliability is harder than with frontier APIs.
   existing egress proxy. The host seals new browser-debugging connections
   before any page command; agent tools cannot use that control channel.
   Approved browser resources can make up to eight parallel connections per
-  shared host backoff window; ordinary shell connections retain their limit.
+  shared host backoff window. Positively attributed Hermes turn containers
+  share that allowance for native Chromium and terminal traffic; other shell
+  clients retain their single-connection limit.
   Browser and shell destinations follow the same
   operator allowlist and exact thread/host/port grants, subject to the permanent
   control-service destination denial; page content
@@ -387,6 +389,8 @@ docker run --init --rm --network none --entrypoint /opt/hermes/.venv/bin/python 
   -v "$PWD/scripts/check-hermes-tools.py:/tmp/check.py:ro" \
   assist-hermes-runtime /tmp/check.py
 python dockerfiles/check-native-model-egress.py --proxy-image assist-egress-proxy
+timeout 150 python scripts/check-hermes-browser-egress.py \
+  --proxy-image assist-egress-proxy --runtime-image assist-hermes-runtime
 docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
   -v "$PWD/scripts/check-hermes-compression.py:/tmp/check.py:ro" \
   assist-hermes-runtime /tmp/check.py

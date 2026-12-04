@@ -152,7 +152,7 @@ def _egress_proxy_config_hash(allowlist_csv: str, approvals_dir: str | None,
     native-model attribution and control-service policies. The
     service UID/GID binds proxy read access to host-only map mounts."""
     return hashlib.sha256(
-        (allowlist_csv + "|v14-native-search:"
+        (allowlist_csv + "|v15-native-browser-burst:"
          + repr(control_config()) + "|" + _native_search_proxy_target() + "|"
          + f"{os.getuid()}:{os.getgid()}|" + (approvals_dir or "")
          + "|" + (map_dir or "") + "|" + network_ref).encode()

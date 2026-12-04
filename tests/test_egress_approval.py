@@ -987,6 +987,37 @@ def test_browser_script_connections_share_a_bounded_parallel_window(proxy_mod):
     assert error.value.retry_after_s == 4
 
 
+@pytest.mark.parametrize("kind,expected", [("hermes", 8), ("sandbox", 1),
+                                           ("pi", 1), (None, 1), ("invalid", 1)])
+@pytest.mark.parametrize("request_line", ["CONNECT pypi.org:443 HTTP/1.1",
+                                         "GET http://pypi.org/resource HTTP/1.1"])
+def test_native_client_reuses_browser_burst_without_widening_other_clients(
+        proxy_mod, tmp_path, monkeypatch, kind, expected, request_line):
+    if kind == "invalid":
+        (tmp_path / "client-map.json").write_text(json.dumps({
+            "172.20.0.9": {"kind": "hermes", "thread_id": "t1"}}))
+    elif kind is not None:
+        record_client(str(tmp_path), "172.20.0.9", ClientRecord("t1", "generation", kind))
+    monkeypatch.setattr(proxy_mod, "HOST_THROTTLE", proxy_mod.HostThrottle(clock=lambda: 100.0))
+    monkeypatch.setattr(proxy_mod, "vet_resolved", lambda *a, **kw: ("93.184.216.34",))
+    dials = []
+
+    def connect(*args, **kwargs):
+        dials.append(args)
+        raise OSError("fixture stops after admission")
+
+    monkeypatch.setattr(socket, "create_connection", connect)
+    for _ in range(9):
+        client, peer = socket.socketpair()
+        try:
+            peer.sendall((request_line + "\r\n\r\n").encode())
+            proxy_mod.handle(client, ("172.20.0.9", 1234))
+        finally:
+            client.close()
+            peer.close()
+    assert len(dials) == expected
+
+
 @pytest.mark.parametrize("kind,browser,request_line", [
     (kind, browser, line)
     for kind, browser in [("sandbox", False), ("hermes", False), ("sandbox", True)]
