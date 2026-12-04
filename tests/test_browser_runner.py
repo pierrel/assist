@@ -60,7 +60,6 @@ class _Link:
 
 def _observed(worker, element):
     worker.pages["page"] = _Page()
-    worker.snapshots["page"] = "snapshot"
     worker.targets["page"] = {"observed": (
         element, *worker._target_state(element, _Page.url))}
 
@@ -452,13 +451,11 @@ def test_six_sequential_visits_reuse_one_page_and_invalidate_old_refs(monkeypatc
         "page_id": page_id, "url": worker.pages[page_id].url})
     first = worker.open("https://one.example/")
     page_id = first["page_id"]
-    worker.snapshots[page_id] = "old"
     worker.targets[page_id] = {"old": object()}
     for index in range(2, 7):
         result = worker.open(f"https://{index}.example/", reuse_page_id=page_id)
         assert result == {"page_id": page_id, "url": f"https://{index}.example/"}
     assert len(worker.pages) == 1
-    assert page_id not in worker.snapshots
     assert page_id not in worker.targets
 
 

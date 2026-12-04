@@ -92,7 +92,6 @@ class BrowserWorker:
         self.pages = {}
         self.page_ids = {}
         self.web_pages = set()
-        self.snapshots = {}
         self.targets = {}
         self.downloads = {}
         self.errors = []
@@ -159,7 +158,6 @@ class BrowserWorker:
                 del self.pages[ident]
                 self.page_ids.pop(page, None)
                 self.web_pages.discard(page)
-                self.snapshots.pop(ident, None)
                 self.targets.pop(ident, None)
                 self.requests.pop(ident, None)
                 self.request_partial.discard(ident)
@@ -354,7 +352,6 @@ class BrowserWorker:
                 break
             kept[target["ref"]] = targets[target["ref"]]
         self._check_page_url(page)
-        self.snapshots[page_id] = snapshot_id
         self.targets[page_id] = kept
         return result
 
@@ -367,7 +364,6 @@ class BrowserWorker:
                 raise BrowserInputError("invalid page ID to reuse")
             page_id = reuse_page_id
             page = self._page(page_id)
-            self.snapshots.pop(page_id, None)
             self.targets.pop(page_id, None)
         else:
             page = self.context.new_page()
@@ -452,7 +448,6 @@ class BrowserWorker:
         else:
             raise BrowserInputError("unsupported viewer action")
         # Human interaction invalidates the agent's old semantic target binding.
-        self.snapshots.pop(page_id, None)
         self.targets.pop(page_id, None)
         return {"applied": True}
 
@@ -675,7 +670,6 @@ class BrowserWorker:
             self.context = self.browser = self.playwright = None
             self.chromium = None
             self.pages.clear()
-            self.snapshots.clear()
         return {"revoked": True}
 
 
