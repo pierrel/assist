@@ -8,6 +8,7 @@ import threading
 import time
 import fcntl
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from assist.egress import runtime_state
@@ -55,6 +56,26 @@ def confirm_generation_stopped(container_id: str) -> None:
 def _rewrite_localhost(value: str) -> str:
     """Replace localhost/127.0.0.1 references with host.docker.internal."""
     return re.sub(r'localhost|127\.0\.0\.1', 'host.docker.internal', value)
+
+
+def _native_search_proxy_target() -> str:
+    """Trusted local search authority, only when distinct from the local model.
+
+    Forward no URL credentials, paths or query parameters to the proxy. Missing
+    or invalid configuration retains the ordinary-only host-gateway policy.
+    """
+    try:
+        search = urlsplit(_rewrite_localhost(os.environ.get("ASSIST_SEARCH_URL", "")))
+        model = urlsplit(_rewrite_localhost(os.environ.get("ASSIST_MODEL_URL", "")))
+        if (search.scheme not in {"http", "https"} or model.scheme not in {"http", "https"}
+                or search.hostname != "host.docker.internal" or model.hostname != search.hostname):
+            return ""
+        search_port = search.port if search.port is not None else (443 if search.scheme == "https" else 80)
+        model_port = model.port if model.port is not None else (443 if model.scheme == "https" else 80)
+        return (f"{search.hostname}:{search_port}"
+                if search_port and model_port and search_port != model_port else "")
+    except ValueError:
+        return ""
 
 
 def _sandbox_timezone(override: str | None = None) -> str:
@@ -125,14 +146,14 @@ def _load_egress_allowlist() -> list[str]:
 def _egress_proxy_config_hash(allowlist_csv: str, approvals_dir: str | None,
                               network_ref: str = "", map_dir: str | None = None) -> str:
     """The proxy's config fingerprint (a container label): allowlist content
-    plus the control-service configuration, approvals-mount schema/path and
+    plus control/search-service configuration, approvals-mount schema/path and
     proxy-policy schema. A change recreates the proxy on the next sandbox start.
     The version marker replaces earlier approval, throttle, browser destination,
     native-model attribution and control-service policies. The
     service UID/GID binds proxy read access to host-only map mounts."""
     return hashlib.sha256(
-        (allowlist_csv + "|v13-control-api:"
-         + repr(control_config()) + "|"
+        (allowlist_csv + "|v14-native-search:"
+         + repr(control_config()) + "|" + _native_search_proxy_target() + "|"
          + f"{os.getuid()}:{os.getgid()}|" + (approvals_dir or "")
          + "|" + (map_dir or "") + "|" + network_ref).encode()
     ).hexdigest()[:16]
@@ -493,6 +514,7 @@ class SandboxManager:
                 "restart_policy": {"Name": "unless-stopped"},
                 "extra_hosts": {"host.docker.internal": "host-gateway"},
                 "environment": {"EGRESS_ALLOWLIST": allowlist_csv,
+                                "EGRESS_NATIVE_SEARCH_TARGET": _native_search_proxy_target(),
                                 "ASSIST_PORT": os.environ.get("ASSIST_PORT", "8000"),
                                 "ASSIST_BASE_URL": os.environ.get("ASSIST_BASE_URL", ""),
                                 "EGRESS_SANDBOX_CIDR": ordinary_cidr,

@@ -7,6 +7,8 @@ to host.docker.internal:8000 (the local model endpoint) both flow
 through the same gate. The local-model host exception requires a valid ordinary
 sandbox attribution record; native Hermes/Pi and unattributed clients cannot
 use it, including legacy deployments without a client map.
+Hermes has a separate exact configured search-authority exception; permanent
+control denial and the ordinary allowlist still apply to that search route.
 
 Why custom Python instead of tinyproxy / squid:
   - The codebase prefers audit-friendly pieces (see the C git shim that
@@ -78,6 +80,7 @@ BROWSER_LISTEN_PORT = 8889
 PIPE_TIMEOUT = 600  # seconds of idle on a tunnel before tearing down
 APPROVALS_DIR = os.environ.get("APPROVALS_DIR", "/approvals")
 CLIENT_MAP_DIR = os.environ.get("CLIENT_MAP_DIR", "/client-map")
+NATIVE_SEARCH_TARGET = os.environ.get("EGRESS_NATIVE_SEARCH_TARGET", "")
 APPROVALS_MAX_BYTES = 65536
 REVOKED_ONLY = "revoked-only"
 # Repeated connections to one host start quickly, then reach the one-minute
@@ -364,9 +367,13 @@ def target_policy(host: str, port: int, client_ip: str,
         record = client_record(client_ip, "hermes")
     # Native model access belongs to the host relay. Requiring positive
     # ordinary attribution also closes this route when the map is absent,
-    # malformed or unreadable. The permanent control-service denial below also
-    # applies to ordinary clients and operator base entries.
-    if host == "host.docker.internal" and (record is None or record["kind"] != "sandbox"):
+    # malformed or unreadable. Hermes may reach only the host-configured search
+    # authority, which SandboxManager proves distinct from the local model.
+    # The allowlist and permanent control-service denial still apply below.
+    native_search = (record is not None and record["kind"] == "hermes"
+                     and f"{host}:{port}" == NATIVE_SEARCH_TARGET)
+    if (host == "host.docker.internal" and (record is None or record["kind"] != "sandbox")
+            and not native_search):
         return None, "host_requires_ordinary_attribution"
     if browser_listener:
         if record is None or record.get("browser_armed") is not True:

@@ -429,6 +429,56 @@ def test_native_runtime_cannot_bypass_model_relay(proxy_mod, tmp_path, kind):
     assert proxy_mod.target_policy("pypi.org", 443, ip) == (("93.184.216.34",), None)
 
 
+def test_native_search_exception_is_exact_and_cannot_be_widened_by_grants(
+        proxy_mod, tmp_path, monkeypatch):
+    monkeypatch.setattr(proxy_mod, "NATIVE_SEARCH_TARGET", "host.docker.internal:8890")
+    _write_approval(tmp_path, host="host.docker.internal", port=8000)
+    ip = "172.20.0.9"
+    record_client(str(tmp_path), ip, ClientRecord("t1", "native-generation", "hermes"))
+    assert proxy_mod.target_policy("host.docker.internal", 8890, ip) == (("172.17.0.1",), None)
+    for port in (8000, 5050, 8891):
+        assert proxy_mod.target_policy("host.docker.internal", port, ip)[1] == "host_requires_ordinary_attribution"
+    (tmp_path / "client-map.json").unlink()
+    assert proxy_mod.target_policy("host.docker.internal", 8890, ip)[1] == "host_requires_ordinary_attribution"
+    record_client(str(tmp_path), ip, ClientRecord("t1", "pi-generation", "pi"))
+    assert proxy_mod.target_policy("host.docker.internal", 8890, ip)[1] == "host_requires_ordinary_attribution"
+
+
+def test_native_search_exception_retains_permanent_control_denial(proxy_mod, tmp_path, monkeypatch):
+    monkeypatch.setattr(proxy_mod, "NATIVE_SEARCH_TARGET", "host.docker.internal:5050")
+    ip = "172.20.0.9"
+    record_client(str(tmp_path), ip, ClientRecord("t1", "native-generation", "hermes"))
+    assert proxy_mod.target_policy("host.docker.internal", 5050, ip)[1] == "assist_control_api"
+
+
+@pytest.mark.parametrize("search,model,expected", [
+    ("http://127.0.0.1:8890", "http://localhost:8000/v1", "host.docker.internal:8890"),
+    ("http://fixture-user:fixture-password@localhost:8890/search?fixture=1", "http://localhost:8000/v1",
+     "host.docker.internal:8890"),
+    ("http://localhost:8000", "http://localhost:8000/v1", ""),
+    ("http://localhost:8890", "", ""),
+    ("http://localhost:bad-port", "http://localhost:8000/v1", ""),
+    ("http://localhost:0", "http://localhost:8000/v1", ""),
+])
+def test_native_search_target_is_trusted_sanitized_and_distinct(monkeypatch, search, model, expected):
+    from assist.sandbox_manager import _native_search_proxy_target
+    monkeypatch.setenv("ASSIST_SEARCH_URL", search)
+    monkeypatch.setenv("ASSIST_MODEL_URL", model)
+    assert _native_search_proxy_target() == expected
+
+
+def test_native_search_target_changes_proxy_fingerprint(monkeypatch):
+    from assist.sandbox_manager import _egress_proxy_config_hash
+    monkeypatch.setenv("ASSIST_MODEL_URL", "http://localhost:8000/v1")
+    monkeypatch.setenv("ASSIST_SEARCH_URL", "http://localhost:8890")
+    first = _egress_proxy_config_hash("host.docker.internal", None)
+    monkeypatch.setenv("ASSIST_SEARCH_URL", "http://localhost:8891")
+    assert _egress_proxy_config_hash("host.docker.internal", None) != first
+    monkeypatch.setenv("ASSIST_SEARCH_URL", "http://localhost:8890")
+    monkeypatch.setenv("ASSIST_MODEL_URL", "http://localhost:8890/v1")
+    assert _egress_proxy_config_hash("host.docker.internal", None) != first
+
+
 @pytest.mark.parametrize("contents", [None, "broken-json", "{}", '{"172.20.0.9":{"kind":"sandbox"}}'])
 def test_model_host_requires_positive_ordinary_attribution(proxy_mod, tmp_path, contents):
     if contents is not None:

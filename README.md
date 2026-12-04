@@ -304,6 +304,10 @@ Snapshot reads and background probes do not clear notifications.
   1365×900 window unless the native profile already selects a window size.
   Native input helpers remain unchanged. The pinned runtime has no native
   minimum action-spacing setting; no pacing guarantee is added.
+  For local SearXNG and model URLs, the proxy admits only the distinct configured
+  search host/port for attributed Hermes clients. Other host-gateway ports and
+  Assist control APIs remain denied. Missing, invalid or overlapping service
+  configuration retains the ordinary-only host-gateway rule.
   When egress
   approvals are configured, native tools can list destinations, request one or
   up to three exact host/port grants, and revoke a thread grant. Requests use the
@@ -334,7 +338,7 @@ Snapshot reads and background probes do not clear notifications.
 
 ### Operating the Hermes preview
 
-Build `make hermes-runtime-build` before enabling the preview. The image includes
+Build `make egress-proxy-build hermes-runtime-build` before enabling the preview. The image includes
 Hermes `ec3249919accf7bc51f780dcff663e8f19a0e176` with its frozen dependencies,
 layered on the ordinary sandbox. `make deploy` also builds this image. Code-only
 updates to the native worker require rebuilding it. The archive checksum is

@@ -22,6 +22,15 @@ search. [[file:../assist/sandbox_manager.py][SandboxManager]] passes only the co
 =SEARXNG_URL=, using its existing localhost rewrite and attributed proxy.
 No generic application environment or host credentials are added.
 
+The first managed check of the actual search service returned HTTP 403:
+the proxy's ordinary-only host-gateway rule also blocked SearXNG. The correction
+derives a credential/path-free authority from trusted local search/model URLs
+only when both name the gateway and their ports differ. The exact authority is
+fingerprinted and sent to the proxy. Only positively attributed Hermes can use
+that exception; allowlist and permanent control-service checks still apply.
+Other ports, Pi/unattributed clients and search/model collisions remain denied.
+This changes the host/proxy route, not the native provider or research workflow.
+
 [[file:../assist/hermes_runtime/worker.py][The worker]] selects native SearXNG and disables keyless fallback/rescue.
 Native browser/terminal tools read pages. It selects local Chromium and clears
 effective CDP environment overrides after native dotenv loading, preserving
@@ -50,7 +59,7 @@ exercise profile compatibility. It uses Docker =network:none=, a local synthetic
 HTTP proxy, temporary profile data and no inference. Container removal is owned
 by =docker run --init --rm=; the outer invocation must have a bounded timeout.
 
-The final affected mocked Hermes and sandbox panel passed 99 tests. The native
+The initial affected mocked Hermes and sandbox panel passed 99 tests. The native
 action check passed against image =8d9b58d060aa=, including recalled history,
 rendered text, entered =Sam=, observed width 1365 and proxy-denied navigation.
 The native skill check passed 13 worker startups covering customizations,
@@ -65,7 +74,19 @@ Independent correctness/security/liveness review found two important defects:
 native string argument handling and a saved CDP environment override bypassing
 the intended local route. Both were corrected, covered by the action fixture
 and passed scoped rereview. A separate documentation/design/simplicity pass
-found no defects. Two rounds ran; no findings were rejected.
+found no defects. The endpoint correction received an additional focused
+security/correctness and separate documentation pass with no findings. Three
+local rounds ran in total; no findings were rejected.
 Real configured SearXNG access, natural model behavior and deployment are not
 established by synthetic checks. The deployment owner verifies the exact live
 composition and configured service route separately.
+
+The search-route correction adds direct policy tests and a private-network proxy
+check with fake model/search/control listeners. It requires Hermes search 200,
+model/control/other-port 403 and missing/Pi attribution 403, while retaining the
+ordinary and external-base-allowlist controls. It does not contact live services.
+The final endpoint-policy plus affected Hermes panel passed 220 tests, and the
+isolated proxy check passed against image =baf8791372bc=. The earlier native
+action fixture used a synthetic proxy without the real host-gateway policy;
+that fixture alone could not establish the configured service route. The new
+check exercises the actual proxy implementation on a disposable internal network.

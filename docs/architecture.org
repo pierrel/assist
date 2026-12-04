@@ -448,6 +448,11 @@ their explicit summary handoff creates an independent Deep Agents thread.
   browser/terminal work. No separate native browser lifecycle or human-control
   adapter is introduced. The default native window is 1365×900; input helpers
   remain native, without a minimum action-spacing guarantee.
+  C10 passes C13 a trusted exact local search authority only when it is distinct
+  from the configured local model authority. This is part of C13's replacement
+  fingerprint. A positive Hermes client record, ordinary allowlist and permanent
+  control-service denial still apply; neither thread grants nor this exception
+  open other host-gateway ports.
   Native SessionDB and preferences persist in C9's isolated =/agent/hermes=.
   Before agent construction, native =sync_skills= seeds the bundled library into
   that profile using Hermes's manifest and preference-preserving update rules.
