@@ -2834,7 +2834,7 @@ def _execute_child_run(run: Run, *, resume: bool = False) -> None:
                     chat = MANAGER.get(
                         run.thread_id, working_dir=parent_working_dir,
                         sandbox_backend=sandbox, assistant_id=run.assistant_id,
-                        browser_tools=tuple(browser_tools(shared_session)) if shared_session else (),
+                        browser_tools=tuple(browser_tools(shared_session, execution_owner=(run.thread_id, run.work_id))) if shared_session else (),
                         configurable=_child_configurable(run))
                     result = (chat.resume_action(run.resume_decision)
                               if run.resume_decision is not None
@@ -2866,29 +2866,42 @@ def _execute_child_run(run: Run, *, resume: bool = False) -> None:
                         _resume_egress_waiters(run.parent_thread_id)
     except ThreadPauseRequested:
         carry = THREAD_QUEUE.pop_hold(queue_handle)
-        with _RUN_ADMISSION_LOCK:
-            controls = [candidate for candidate in _runs().list(run.thread_id)
-                        if candidate.status == "pending"
-                        and candidate.work_id == run.work_id]
-            if (controls
-                    and controls[-1].multitask_strategy == "cancel"):
-                run = _runs().transition(
-                    run.thread_id, run.id, "cancelled",
-                    active_ms=carry)
-                successor = controls[-1]
-            else:
-                run = _runs().transition(
-                    run.thread_id, run.id, "interrupted", active_ms=carry)
-                successor = _create_run(
-                    run.thread_id, None, assistant_id=run.assistant_id, mode="child",
-                    parent_thread_id=run.parent_thread_id,
-                    parent_run_id=run.parent_run_id,
-                    dispatch_key=f"task-resume:{run.id}", work_id=run.work_id,
-                    resume=True, active_ms=carry, origin=run.origin,
-                    delegate_user_urls=run.delegate_user_urls)
-        if not _defer_to_browser_viewer(successor):
-            _RESUME_SCHEDULER.submit(successor.id, successor.thread_id)
-        return
+        # Serialize failed Return with successor publication using the existing gate.
+        with BrowserManager.bounded_thread_gate(run.parent_thread_id):
+            handback_failed = (shared_session is not None and shared_session.viewer_error
+                               and shared_session.handoff_owner == (run.thread_id, run.work_id))
+            if handback_failed and shared_session.identity is not None:
+                raise BrowserUnavailable("browser handback cleanup is unconfirmed")
+            with _RUN_ADMISSION_LOCK:
+                controls = [candidate for candidate in _runs().list(run.thread_id)
+                            if candidate.status == "pending"
+                            and candidate.work_id == run.work_id]
+                current = _runs().get(run.thread_id, run.id)
+                if current.status != "running":
+                    run, successor = current, None
+                elif (controls
+                        and controls[-1].multitask_strategy == "cancel"):
+                    run = _runs().transition(
+                        run.thread_id, run.id, "cancelled", active_ms=carry)
+                    successor = controls[-1]
+                elif handback_failed:
+                    run = _runs().transition(run.thread_id, run.id, "error",
+                        error=shared_session.viewer_error, active_ms=carry)
+                    successor = None
+                else:
+                    run = _runs().transition(
+                        run.thread_id, run.id, "interrupted", active_ms=carry)
+                    successor = _create_run(
+                        run.thread_id, None, assistant_id=run.assistant_id, mode="child",
+                        parent_thread_id=run.parent_thread_id,
+                        parent_run_id=run.parent_run_id,
+                        dispatch_key=f"task-resume:{run.id}", work_id=run.work_id,
+                        resume=True, active_ms=carry, origin=run.origin,
+                        delegate_user_urls=run.delegate_user_urls)
+            if successor is not None:
+                if not _defer_to_browser_viewer(successor):
+                    _RESUME_SCHEDULER.submit(successor.id, successor.thread_id)
+                return
     except (ThreadHoldExpired, QueueWaitTimeout) as exc:
         logging.error("child run %s timed out: %s", run.id, exc)
         current = _runs().get(run.thread_id, run.id)
@@ -3062,19 +3075,37 @@ def _release_browser_waiters(session) -> None:
     waiting = tuple(session.held_runs)
     session.held_runs.clear()
     failed = set()
+    failed_children = []
     if session.viewer_error:
+        owner = session.handoff_owner or (session.thread_id, session.work_id)
         with _RUN_ADMISSION_LOCK:
-            for run in _runs().list(session.thread_id):
-                if run.status == "pending" and run.work_id == session.work_id:
-                    _runs().claim(session.thread_id, run.id)
-                    _runs().transition(session.thread_id, run.id, "error", error=session.viewer_error)
-                    failed.add(run.id)
-            RUN_STREAMS.finish(session.thread_id, session.work_id)
-            _set_status(session.thread_id, "error", error=session.viewer_error)
+            if owner[0] != session.thread_id:
+                for run_id, tid in waiting:
+                    if tid != owner[0]:
+                        continue
+                    run = _runs().get(tid, run_id)
+                    if run.work_id != owner[1] or not run.resume:
+                        continue
+                    if run.multitask_strategy != "cancel":
+                        failed.add((run_id, tid))
+                        if run.status == "pending":
+                            _runs().claim(tid, run_id)
+                            failed_children.append(_runs().transition(
+                                tid, run_id, "error", error=session.viewer_error))
+            else:
+                for run in _runs().list(session.thread_id):
+                    if run.status == "pending" and run.work_id == session.work_id:
+                        _runs().claim(session.thread_id, run.id)
+                        _runs().transition(session.thread_id, run.id, "error", error=session.viewer_error)
+                        failed.add((run.id, session.thread_id))
+                RUN_STREAMS.finish(session.thread_id, session.work_id)
+                _set_status(session.thread_id, "error", error=session.viewer_error)
+    for child in failed_children:
+        _complete_child_handoff(child)
+        _dispatch_pending_after(child.thread_id, child.id)
     for run_id, tid in waiting:
-        if tid == session.thread_id and run_id in failed:
-            continue
-        _RESUME_SCHEDULER.submit(run_id, tid)
+        if (run_id, tid) not in failed:
+            _RESUME_SCHEDULER.submit(run_id, tid)
     if session.viewer_error:
         _dispatch_pending_after(session.thread_id)
 

@@ -36,7 +36,7 @@ class _PersonalBrowser(_BrowserSite):
             self.session_open = True
         return result
 
-    def offer_control(self):
+    def offer_control(self, execution_owner=None):
         self.calls.append(('handoff', {}))
         if not self.session_open:
             return {'error': 'No live website page is available.'}

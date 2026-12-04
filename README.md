@@ -137,7 +137,7 @@ where reliability is harder than with frontier APIs.
   Capture errors stay visible during status polling until a frame succeeds or
   the selected page changes; Refresh view retries capture.
   **Return to Assist** ends human input, freezes execution until its same-work
-  checkpoint resumes. A failed Return errors the retained work only after
+  checkpoint resumes. A failed Return errors the offering parent or child work only after
   cleanup proves the browser stopped. Unrelated threads can progress during human control;
   trusted child work waits. Fairness pause and takeover share one ownership
   decision under the existing locks, so an active viewer has a running container.

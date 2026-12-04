@@ -234,6 +234,7 @@ class BrowserSession:
         self.viewer_token = uuid4().hex
         self.human_client = None
         self.handoff_url = None
+        self.handoff_owner = None
         self.held_runs = {}
         self.on_control_end = lambda: None
         self.viewer_error = None
@@ -361,7 +362,7 @@ class BrowserSession:
             self.human_client = client
             self.human_requested = True
 
-    def offer_control(self):
+    def offer_control(self, execution_owner=None):
         """Offer the current thread's live pages without claiming a viewer."""
         base = os.environ.get("ASSIST_BASE_URL", "")
         try:
@@ -382,6 +383,7 @@ class BrowserSession:
                 raise BrowserUnavailable("no live website page is available for control")
             if self.human_active:
                 raise BrowserUnavailable("a human viewer already controls this browser")
+            self.handoff_owner = execution_owner or (self.thread_id, self.work_id)
             self.handoff_url = base.rstrip("/") + "/thread/" + quote(self.thread_id, safe="") + "/browser"
             self.human_requested = True
             return {"handoff_url": self.handoff_url,
@@ -443,6 +445,7 @@ class BrowserSession:
             self.handoff_url = None
             self.viewer_token = uuid4().hex
             self.on_control_end()
+            self.handoff_owner = None
 
     def _capture_storage(self):
         if self.identity is None or self.paused:
@@ -925,8 +928,8 @@ class BrowserManager:
                     state.mark_covered()
 
 
-def browser_tools(session: BrowserSession):
-    """Expose typed operations on the existing browser session."""
+def browser_tools(session: BrowserSession, *, execution_owner=None):
+    """Expose operations; the host binds the logical actor offering a handoff."""
     def invoke(operation, **args):
         try:
             response = session.command(operation, **args)
@@ -980,7 +983,7 @@ def browser_tools(session: BrowserSession):
     def browser_handoff() -> str:
         """Give the user a live control link and pause this work until they return control."""
         try:
-            return json.dumps(session.offer_control())
+            return json.dumps(session.offer_control(execution_owner))
         except BrowserUnavailable as error:
             return f"Browser handoff unavailable: {error}"
         except Exception as error:

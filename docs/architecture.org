@@ -162,7 +162,7 @@ in both views. An ID shown in only one view keeps that meaning.
   normal browser commands. Cancel, deletion, restart and exact
   generation/authority fences retain their responsibilities. There is no new
   lifecycle store, timer or native-engine browser path.
-  Failed Return before successor publication settles the original Run only
+  Failed Return before successor publication settles the offering parent or child execution only
   after captured-generation cleanup; closed flags or registry absence alone
   never prove stop. Independent accepted followers remain dispatchable afterward.
   Parent and child fairness pause decisions share the takeover thread gate and
@@ -205,8 +205,8 @@ in both views. An ID shown in only one view keeps that meaning.
   session under the browser gate and Run admission lock before retiring it.
   Fresh background work waits behind a retained different-work session; direct
   owner input retains its existing revocation path.
-  An eligible child borrows the same backend after its durable parent work and
-  user event match the owner. Child execution refreezes it before releasing the
+  An eligible child borrows the retained parent backend without a work/event
+  provenance veto. Child execution refreezes it before releasing the
   model/checkout scopes. Parent background processes and page JavaScript run
   during that shared slice; unrelated work keeps them frozen. Child Git
   publication is deferred until the parent stops the writable generation.

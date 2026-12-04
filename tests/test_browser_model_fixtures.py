@@ -356,3 +356,31 @@ def test_music_site_fixture_supports_file_urls_and_link_navigation(monkeypatch):
         assert result.status != 'error'
         assert 'Glass Harbor' in result.content and 'Lantern Hall' in result.content
         messages.extend([AIMessage(content='', tool_calls=[call]), result])
+
+
+@pytest.mark.parametrize('case', ['valid', 'missing_show', 'wrong_date', 'wrong_city', 'duplicate_show', 'duplicate_release', 'wrong_group'])
+def test_music_outcome_checks_complete_records_and_groups(case):
+    from edd.eval.test_music_lifecycle import _assert_music_outcome
+    shows = ('* Tracked shows\n- Aster Choir, Lantern Hall, San Francisco, 2027-01-18\n'
+             '- Beacon Trio, Cedar Room, Oakland, 2027-01-20\n')
+    releases = '* Tracked releases\n- Glass Harbor, Aster Choir, EP, 2026-12-01\n'
+    summary = ('**San Francisco shows**\nAster Choir, Lantern Hall, Jan 18, 2027\n'
+               '**Nearby shows**\nBeacon Trio, Cedar Room, Oakland, Jan 20, 2027\n'
+               '**New releases**\nGlass Harbor, Dec 1, 2026\n')
+    if case == 'missing_show':
+        shows = shows[:shows.index('- Beacon')]
+    elif case == 'wrong_date':
+        shows = shows.replace('2027-01-20', '2027-02-20')
+    elif case == 'wrong_city':
+        shows = shows.replace('Oakland', 'Berkeley')
+    elif case == 'duplicate_show':
+        shows += '- Beacon Trio, Cedar Room, Oakland, 2027-01-20\n'
+    elif case == 'duplicate_release':
+        releases += '- Glass Harbor, Aster Choir, EP, 2026-12-01\n'
+    elif case == 'wrong_group':
+        summary = summary.replace('San Francisco shows', 'temporary').replace('Nearby shows', 'San Francisco shows').replace('temporary', 'Nearby shows')
+    if case == 'valid':
+        _assert_music_outcome(summary, shows, releases)
+    else:
+        with pytest.raises(AssertionError):
+            _assert_music_outcome(summary, shows, releases)

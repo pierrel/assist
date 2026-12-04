@@ -529,11 +529,12 @@ def test_requested_control_has_a_resumable_checkpoint_and_held_followup(handoff_
     assert model_calls==['resumed'] and browser.BrowserManager.current_session(tid) is None
 
 
-def test_delegate_handoff_parks_at_existing_tool_checkpoint(controlled,monkeypatch):
+@pytest.mark.parametrize('case',['success','late_error','early_error','late_cancel','early_cancel','late_unconfirmed','early_unconfirmed'])
+def test_delegate_handoff_checkpoint_return_outcome(controlled,monkeypatch,case):
     from langchain_core.messages import AIMessage, ToolMessage
     from langgraph.graph import StateGraph, MessagesState, START, END
     from langgraph.checkpoint.memory import MemorySaver
-    root,runs,owner,_parent_resume,session,_stopped=controlled
+    root,runs,owner,_parent_resume,session,stopped=controlled
     child_tid='sub-browser-control'
     (root/child_tid).mkdir()
     (root/child_tid/'.subagent').touch()
@@ -545,13 +546,20 @@ def test_delegate_handoff_parks_at_existing_tool_checkpoint(controlled,monkeypat
     session.on_control_end=lambda:threads._release_browser_waiters(session)
     monkeypatch.setenv('ASSIST_BASE_URL','https://assist.example')
     monkeypatch.setattr(session,'_handoff_pages',lambda:[{'page_id':'page'}])
-    monkeypatch.setattr(threads,'_complete_child_handoff',lambda _run:None)
     monkeypatch.setattr(threads,'_dispatch_pending_after',lambda *_a:None)
     scheduled=[]
     monkeypatch.setattr(threads._RESUME_SCHEDULER,'submit',lambda rid,tid,**_k:scheduled.append((rid,tid)))
+    completed=[]
+    original_complete=threads._complete_child_handoff
+    def complete(run):
+        completed.append(run)
+        return original_complete(run)
+    monkeypatch.setattr(threads,'_complete_child_handoff',complete)
+    monkeypatch.setattr(threads,'get_cached_description',lambda _tid:'Synthetic child')
     calls=[]
+    handoff=[]
     def offer(state):
-        result=session.offer_control()
+        result=json.loads(handoff[0]())
         return {'messages':[AIMessage(content='',tool_calls=[{'name':'browser_handoff','args':{},'id':'offer'}]),
                             ToolMessage(content=json.dumps(result),tool_call_id='offer')]}
     def model(state):
@@ -567,20 +575,92 @@ def test_delegate_handoff_parks_at_existing_tool_checkpoint(controlled,monkeypat
     graph=builder.compile(checkpointer=MemorySaver())
     def get(tid,**kwargs):
         assert kwargs['browser_tools']
+        handoff[:]=[tool for tool in kwargs['browser_tools'] if tool.__name__=='browser_handoff']
         config={'configurable':{'thread_id':tid,**kwargs['configurable']}}
         return SimpleNamespace(message=lambda _text:graph.invoke({'messages':[]},config)['messages'][-1].content,
                                resume=lambda:graph.invoke(None,config)['messages'][-1].content)
     monkeypatch.setattr(web.MANAGER,'get',get)
-    threads._execute_child_run(child)
-    assert calls==[] and runs.get(child_tid,child.id).status=='interrupted'
-    successor=next(run for run in runs.list(child_tid) if run.resume)
-    assert (successor.id,child_tid) in session.held_runs
-    assert session.handoff_url=='https://assist.example/thread/t/browser'
-    session.request_human(session.viewer_token,'a'*32)
-    session.return_control(session.viewer_token,'a'*32)
-    assert (successor.id,child_tid) in scheduled
-    threads._execute_child_run(successor,resume=True)
-    assert calls==['continued'] and runs.get(child_tid,successor.id).status=='success'
+    from manage.web.protocol_service import SERVICE
+    early=case.startswith('early')
+    failed=case!='success'
+    cancelled='cancel' in case
+    unconfirmed='unconfirmed' in case
+    other_tid='sub-unrelated'
+    (root/other_tid).mkdir()
+    other=runs.create(other_tid,'delegate-agent','Unrelated child',mode='child',
+        parent_thread_id='t',parent_run_id=owner.id,dispatch_key='unrelated')
+    session.held_runs[(other.id,other_tid)]=None
+    monkeypatch.setattr(threads,'_get_sandbox_backend',lambda *_a,**_k:(_ for _ in ()).throw(
+        AssertionError('fresh backend must not replace failed handoff')))
+    returned=[]
+    cancellation=[]
+    def handback():
+        if cancelled:
+            cancellation.append(SERVICE.cancel_run(child_tid,child.id))
+        session.request_human(session.viewer_token,'a'*32)
+        if failed:
+            monkeypatch.setattr(session,'pause',lambda:(_ for _ in ()).throw(RuntimeError('pause failed')))
+            if unconfirmed:
+                monkeypatch.setattr(browser,'_kill_container_confirmed',lambda _generation:(_ for _ in ()).throw(
+                    browser.BrowserUnavailable('exact stop unconfirmed')))
+            with pytest.raises(browser.BrowserUnavailable):
+                session.return_control(session.viewer_token,'a'*32)
+        else:
+            session.return_control(session.viewer_token,'a'*32)
+        returned.append(True)
+    if early:
+        original_pop=threads.THREAD_QUEUE.pop_hold
+        def pop(handle):
+            if session.human_active and not returned:
+                handback()
+            return original_pop(handle)
+        monkeypatch.setattr(threads.THREAD_QUEUE,'pop_hold',pop)
+    if early and unconfirmed:
+        with pytest.raises(browser.BrowserUnavailable,match='cleanup is unconfirmed'):
+            threads._execute_child_run(child)
+    else:
+        threads._execute_child_run(child)
+    successors=[run for run in runs.list(child_tid) if run.resume]
+    if not early:
+        assert calls==[] and runs.get(child_tid,child.id).status=='interrupted'
+        assert len(successors)==1
+        assert (successors[0].id,child_tid) in session.held_runs
+        handback()
+    assert returned and calls==[]
+    assert runs.get('t',_parent_resume.id).status=='pending'
+    assert runs.get(other_tid,other.id).status=='pending'
+    if unconfirmed:
+        assert session.identity is not None and completed==[]
+        assert (other.id,other_tid) not in scheduled
+        assert runs.get(child_tid,child.id).status==('running' if early else 'interrupted')
+        return
+    assert (other.id,other_tid) in scheduled
+    if cancelled:
+        assert runs.get(child_tid,child.id).status=='cancelled'
+        if early:
+            marker=cancellation[0]
+            threads._execute_child_run(marker)
+            threads._execute_child_run(marker)
+            assert len(completed)==1 and completed[0].status=='cancelled'
+        else:
+            assert completed==[] and all(runs.get(child_tid,run.id).status=='cancelled' for run in successors)
+        return
+    if failed:
+        target=successors[0] if successors else child
+        current=runs.get(child_tid,target.id)
+        assert current.status=='error' and current.error==session.viewer_error
+        assert (target.id,child_tid) not in scheduled
+        assert len(completed)==1 and completed[0].id==target.id
+        assert completed[0].error==session.viewer_error
+        assert len([run for run in runs.list('t') if run.dispatch_key==f'task-completion:{target.id}'])==1
+        threads._execute_child_run(current,resume=True)
+        assert len(completed)==1 and calls==[]
+    else:
+        assert session.handoff_owner is None
+        successor=successors[0]
+        assert (successor.id,child_tid) in scheduled
+        threads._execute_child_run(successor,resume=True)
+        assert calls==['continued'] and runs.get(child_tid,successor.id).status=='success'
 
 
 def test_natural_requested_control_roundtrip(handoff_host, monkeypatch, tmp_path, _scripted_outcome="complete"):
