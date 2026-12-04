@@ -11,7 +11,7 @@ def test_native_expiry_keeps_slot_until_cleanup(timer):
     queue = ThreadAffinityQueue(hold_timeout_s=100)
     stopped = []
     with queue.acquire("native", before_release=lambda: stopped.append(True)) as handle:
-        handle.acquired_at -= 101
+        handle.acquired_monotonic -= 101
         getattr(queue, timer)(handle)
         assert handle.expired
         assert queue.current_handle() is handle
