@@ -108,7 +108,7 @@ def test_fair_successor_reuses_execution_without_git_or_decision_replay(tmp_path
     (False, False, False), (True, False, False), (False, True, False),
     pytest.param(False, True, True, marks=pytest.mark.skipif(
         not os.getenv("ASSIST_BROWSER_FAIRNESS_TEST_IMAGE"), reason="requires explicit isolated Docker image"))])
-def test_child_after_fair_resume_borrows_only_its_own_logical_work(tmp_path, monkeypatch, request, old_child, unpause_failure, real_docker):
+def test_child_after_fair_resume_uses_parent_browser(tmp_path, monkeypatch, request, old_child, unpause_failure, real_docker):
     parent_tid, child_tid = "parent", "sub-child"
     (tmp_path / parent_tid).mkdir()
     (tmp_path / child_tid).mkdir()
@@ -209,7 +209,7 @@ def test_child_after_fair_resume_borrows_only_its_own_logical_work(tmp_path, mon
 
     def get(_tid, **kwargs):
         assert kwargs["sandbox_backend"] is backend
-        assert "browser_tools" not in kwargs
+        assert kwargs["browser_tools"]
         return SimpleNamespace(message=lambda _text: executed.append(True) or "child findings")
 
     monkeypatch.setattr(threads.MANAGER, "get", get)
@@ -223,10 +223,10 @@ def test_child_after_fair_resume_borrows_only_its_own_logical_work(tmp_path, mon
         with authority.fence(str(tmp_path), parent_tid) as state:
             assert state.lease is None
         return
-    assert result.status == ("error" if old_child else "success")
-    assert executed == ([] if old_child else [True])
-    assert controls == ([] if old_child else [
-        ["docker", "unpause", "shared-generation"], ["docker", "pause", "shared-generation"]])
+    assert result.status == "success"
+    assert executed == [True]
+    assert controls == [
+        ["docker", "unpause", "shared-generation"], ["docker", "pause", "shared-generation"]]
     assert session.paused and not session.closed
     assert browser.BrowserManager.current_session(parent_tid) is session
     assert browser.SandboxManager.current_container(work_dir) is backend.container
