@@ -78,11 +78,13 @@ in both views. An ID shown in only one view keeps that meaning.
   handoff, once per outer hold. Caps, fairness and carry use the same monotonic
   elapsed clock. Job-bound expiry is cooperative: the timer marks
   the holder expired, the next model boundary stops it, and cleanup/accounting
-  finishes before releasing the slot. Queue and approval waits consume no budget.
+  finishes before releasing the slot. This sums active elapsed wall durations,
+  not CPU time or absolute job age. Queue, pause and approval waits consume no
+  budget, even when a wait lasts longer than eight hours.
   The separate two-hour per-work cap is unchanged.
   Exhaustion fences new descendant work, cancels only that job's pending tickets,
-  closes its exact retained browser generation unless explicitly human-owned,
-  preserves explicit human pause/control, and uses the existing reasoned
+  closes its exact retained browser generation and container, including human
+  control, and uses the existing reasoned
   notification. Approval records and partial files remain; stopped-job decisions
   and recovery admissions are refused without changing their saved decisions.
   Their existing thread fence remains. Main-agent egress

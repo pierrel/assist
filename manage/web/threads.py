@@ -2129,10 +2129,6 @@ def _notify_turn_observers(tid, stage, origin, reply_text, run_id) -> None:
                           stage, exc_info=True)
 
 
-class _HumanHoldExpired(ThreadHoldExpired):
-    """End model execution while its explicit human browser owner keeps control."""
-
-
 class _SupersedeCapReached(Exception):
     """Internal control-flow signal: the supersede reject-loop hit its cap with the
     graph still interrupted, so the turn ends at a terminal awaiting_approval. Raised
@@ -3186,17 +3182,14 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
             run, JOB_ACTIVE_LIMIT_MS, _JOB_STOP_REASON)
         if root is not None:
             reason = _JOB_STOP_REASON
-            human_paused = False
             try:
                 with BrowserManager.bounded_thread_gate(root.thread_id):
                     session = BrowserManager.current_session(root.thread_id)
                     if session is not None:
                         owner = _runs().get(root.thread_id, session.run_id)
                         if owner.job_root == root.job_root:
-                            human_paused = session.human_requested or session.human_active
-                            if not human_paused:
-                                BrowserManager.cleanup(root.thread_id, session)
-                                SandboxManager.cleanup(session.work_dir, session.sandbox_backend.container)
+                            BrowserManager.cleanup(root.thread_id, session)
+                            SandboxManager.cleanup(session.work_dir, session.sandbox_backend.container)
             except Exception:
                 logging.error("exhausted job execution cleanup unconfirmed", exc_info=True)
                 reason = ("This job hit its active execution limit; new model work is stopped. "
@@ -3213,7 +3206,7 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
                 owns_projection = (projected.job_root == root.job_root if projected is not None
                                    else status.get("stage") != "paused" and latest is not None
                                    and latest.job_root == root.job_root)
-                if owns_projection and not human_paused:
+                if owns_projection:
                     _set_status(root.thread_id, "error", error=reason)
                 for item in runs:
                     if item.job_root == root.job_root and item.status == "cancelled":
@@ -4105,7 +4098,7 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                     raise GitSyncError("Review changed while queued; refresh and re-anchor. "
                                        "Your comments remain in the saved review Run.")
             error_scope.enter_context(git_lifecycle.preserve_on_error(
-                rider.tz if rider else None, control_errors=(_SupersedeCapReached, _HumanHoldExpired)))
+                rider.tz if rider else None, control_errors=(_SupersedeCapReached,)))
             sandbox = None
             sandbox_generation = None
             keep_browser = False
@@ -4303,16 +4296,6 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                     task_message = ((_run.pending_text or _run.text) if _run else None)
                     _bind_task_report(tid, task_message or pending_text or text,
                                       MANAGER.thread_default_working_dir(tid), sandbox)
-            except ThreadHoldExpired as error:
-                if browser_session is not None:
-                    with BrowserManager.bounded_thread_gate(tid), browser_session._lock:
-                        if (BrowserManager.current_session(tid) is browser_session
-                                and not browser_session.closed
-                                and (browser_session.human_requested or browser_session.human_active)):
-                            keep_browser = True
-                            browser_session.human_active = True
-                            raise _HumanHoldExpired(str(error)) from error
-                raise
             except ThreadPauseRequested:
                 keep_browser = browser_session is not None and not browser_session.closed
                 if keep_browser:
@@ -4326,7 +4309,7 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                 raise
             finally:
                 # Ordinary terminal paths capture browser state before teardown.
-                # Explicit human expiry and fairness yields retain their generation. Failed teardown
+                # Cooperative pause yields retain their generation. Failed teardown
                 # retains tracked generations for shutdown proof and leaves
                 # bound Git workspaces fenced against later admission.
                 try:
@@ -4671,14 +4654,7 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
         logging.error("Message processing failed for thread %s: %s", tid, e, exc_info=True)
         _cancelled = _cancel_this_turns_continuations(tid, _pre_turn_conts)
         _rejournaled = _rejournal_claimed_interjections(tid, rider)
-        if isinstance(e, _HumanHoldExpired):
-            if _run is not None:
-                with _RUN_ADMISSION_LOCK:
-                    current = _runs().get(tid, _run.id)
-                    if current.status == "running":
-                        _runs().transition(tid, current.id, "error", error=str(e))
-            _set_status(tid, "paused", **pending_kwargs)
-        elif origin == "continuation":
+        if origin == "continuation":
             # Origin-aware failure (US-3: silence is not an outcome): the generic
             # banner would misattribute ("Couldn't process your message" — the
             # user's message WAS processed; the promised follow-up died), and an

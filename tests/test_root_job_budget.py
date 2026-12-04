@@ -98,7 +98,7 @@ def test_nested_holds_and_fairness_resumes_charge_only_active_time(monkeypatch, 
             with queue.acquire('parent'):
                 clock[0] += .03
         # This simulates arbitrary queued/approval time outside the actual hold.
-        clock[0] += 1000
+        clock[0] += 9 * 60 * 60
         store.claim('parent', root.id)
         store.transition('parent', root.id, 'interrupted')
         successor = threads._create_run('parent', None, resume=True, work_id=root.work_id)
@@ -472,35 +472,6 @@ def test_budget_stop_preserves_other_or_unattributed_pause(monkeypatch, wired, f
     assert submitted == []
 
 
-def test_budget_stop_preserves_same_job_explicit_human_pause(monkeypatch, wired):
-    from types import SimpleNamespace
-    from assist.browser.manager import BrowserManager, BrowserSession
-    tid, _calls = wired
-    root = threads._create_run(tid, 'research', origin='system')
-    threads._execute_run(root.id, tid)
-    unrelated = threads._create_run(tid, 'independent scheduled request', origin='system')
-    session = BrowserSession(tid, root.id, threads.MANAGER.thread_default_working_dir(tid),
-                             threads.MANAGER.root_dir, None, work_id=root.work_id,
-                             sandbox_generation='retained-human',
-                             sandbox_backend=SimpleNamespace(container=SimpleNamespace(id='retained-human')),
-                             run_service=threads._runs())
-    session.paused = True
-    monkeypatch.setattr(BrowserManager, '_sessions', {tid: session})
-    def finish(run, **kwargs):
-        threads._runs().charge_job(run, threads.JOB_ACTIVE_LIMIT_MS)
-        # Explicit takeover arrives as the active call reaches its boundary.
-        session.human_requested = session.human_active = True
-    monkeypatch.setattr(threads, '_execute_deep_run', finish)
-    submitted = []
-    monkeypatch.setattr(threads._RESUME_SCHEDULER, 'submit', lambda rid, tid, **kw: submitted.append(rid))
-    threads._execute_run(root.id, tid)
-    assert not session.closed
-    assert BrowserManager.current_session(tid) is session
-    assert session.human_requested and session.human_active
-    assert threads._get_status(tid)['stage'] == 'paused'
-    assert threads._runs().get(tid, unrelated.id).status == 'pending'
-    assert submitted == []
-
 
 def test_child_admission_cannot_follow_completed_cancellation_sweep(monkeypatch, tmp_path):
     import threading
@@ -555,7 +526,7 @@ def test_exhausted_counter_refuses_approval_before_stop_flag(monkeypatch, tmp_pa
     assert store.approval('parent', card.id).decision is None
 
 
-def test_parent_expiry_preserves_takeover_through_real_process_message(monkeypatch, handoff_host):
+def test_parent_expiry_closes_owned_resources_through_real_process_message(monkeypatch, handoff_host):
     from types import SimpleNamespace
     from assist.browser.manager import BrowserManager, SandboxManager
     from assist.middleware.thread_queue_middleware import ThreadQueueMiddleware
@@ -580,11 +551,52 @@ def test_parent_expiry_preserves_takeover_through_real_process_message(monkeypat
     threads._execute_run(root.id, tid)
     assert len(held) == 1
     session = held[0]
-    assert not session.closed
-    assert BrowserManager.current_session(tid) is session
-    assert session.human_requested and session.human_active
-    assert str(rootdir / tid) in SandboxManager._containers
-    assert stopped == {}
-    assert threads._get_status(tid)['stage'] == 'paused'
+    assert session.closed
+    assert BrowserManager.current_session(tid) is None
+    assert str(rootdir / tid) not in SandboxManager._containers
+    assert stopped
+    assert threads._get_status(tid)['stage'] == 'error'
     assert store.get(tid, root.id).status in {'error', 'timeout'}
     assert store.get(tid, root.id).job_stopped
+
+
+@pytest.mark.parametrize('trigger', ['parent', 'child'])
+def test_expiry_ends_actual_viewer_and_preserves_files(monkeypatch, handoff_host, trigger):
+    from types import SimpleNamespace
+    from assist.browser.manager import BrowserManager, BrowserUnavailable, SandboxManager
+    from assist.thread_queue import ThreadPauseRequested
+    from manage.web.browser_viewer import _control
+    tid, rootdir, scheduler, stopped, notifications, faults = handoff_host
+    partial = rootdir / tid / 'partial.txt'
+    partial.write_text('Verified findings')
+    if trigger == 'parent':
+        test_parent_expiry_closes_owned_resources_through_real_process_message(monkeypatch, handoff_host)
+    else:
+        root = threads._create_run(tid, 'Synthetic research', user_origin=True)
+        child = threads._create_run('sub-viewer', 'research', mode='child',
+                                    parent_thread_id=tid, parent_run_id=root.id,
+                                    dispatch_key='viewer-child')
+        def pause(text):
+            BrowserManager.current_session(tid)._start()
+            raise ThreadPauseRequested('fairness')
+        monkeypatch.setattr(threads.MANAGER, 'get', lambda *a, **kw: SimpleNamespace(message=pause, pending_reply=lambda: None))
+        threads._execute_run(root.id, tid)
+        session = BrowserManager.current_session(tid)
+        assert session is not None and not session.closed
+        def finish(text):
+            session.request_human(session.viewer_token, 'a' * 32)
+            threads._runs().charge_job(root, threads.JOB_ACTIVE_LIMIT_MS)
+            return 'partial findings'
+        monkeypatch.setattr(threads.MANAGER, 'get', lambda *a, **kw: SimpleNamespace(message=finish))
+        threads._execute_run(child.id, child.thread_id)
+        assert threads._runs().get(tid, root.id).job_stopped
+        assert session.closed
+        assert threads._runs().get(child.thread_id, child.id).status == 'success'
+    assert BrowserManager.current_session(tid) is None
+    assert str(rootdir / tid) not in SandboxManager._containers
+    assert stopped
+    assert partial.read_text() == 'Verified findings'
+    assert threads._runs().list(tid)
+    for action in ('status', 'key', 'return'):
+        with pytest.raises(BrowserUnavailable, match='No live browser'):
+            _control(tid, 'retired-token', {'action': action, 'client': 'a' * 32})

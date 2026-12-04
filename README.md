@@ -227,15 +227,16 @@ where reliability is harder than with frontier APIs.
   a new turn resets it. Each invocation retains LangGraph's existing budget
   semantics, including a fresh budget when resuming a checkpoint.
   New Deep Agents web jobs also share an eight-hour cumulative active queue
-  allowance across the original request, asynchronous children and their
+  allowance, measured as the sum of monotonic elapsed wall time in exclusive
+  execution holds, across the original request, asynchronous children and their
   completion follow-ups. Fresh Runs cannot reset that original-job allowance;
   the separate two-hour per-work cap remains.
   Queued, fairness-paused and approval waiting time is excluded. At expiry,
   the current call finishes its safe boundary before cleanup and slot handoff;
   execution stops at the next model-node boundary. Pending work for that job is
-  cancelled and a reasoned notification explains the stop. Explicit human browser
-  control remains paused and intact; returning control does not renew an exhausted
-  agent budget. Automatic fairness pauses clear only for the stopped job’s status.
+  cancelled and a reasoned notification explains the stop. All job-owned browser
+  and container resources end, including human browser control; unsent browser
+  form text can be lost. Only the stopped job’s status projection clears.
   Partial files, history and approval
   records remain; saved approvals cannot execute after that job stops. An
   unanswered approval keeps its existing thread fence, so use a new thread to
