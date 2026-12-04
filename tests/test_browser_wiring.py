@@ -1,4 +1,4 @@
-"""The typed browser surface belongs only to the visible web main agent."""
+"""Browser tools follow the existing shared execution."""
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -32,7 +32,7 @@ def test_failed_browser_navigation_does_not_register_attempted_url(tmp_path):
     assert "source_id" not in observed["result"]
 
 
-def test_browser_tools_and_skill_route_are_web_main_only(tmp_path):
+def test_browser_tools_and_skill_route_are_shared_with_delegates(tmp_path):
     manager = ThreadManager(str(tmp_path))
     manager._model = object()
     (tmp_path / "thread" / "domain").mkdir(parents=True)
@@ -52,8 +52,8 @@ def test_browser_tools_and_skill_route_are_web_main_only(tmp_path):
     assert "/browser-skill/" in main.skill_sources
     assert browser_open not in triage.tools
     assert "/browser-skill/" not in triage.skill_sources
-    assert browser_open not in delegate.tools
-    assert "/browser-skill/" not in delegate.skill_sources
+    assert browser_open in delegate.tools
+    assert "/browser-skill/" in delegate.skill_sources
 
 
 def test_managed_execution_binds_authority_and_persistent_agent_mount(tmp_path, monkeypatch):

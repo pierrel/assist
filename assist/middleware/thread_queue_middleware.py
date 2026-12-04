@@ -39,6 +39,15 @@ class ThreadQueueMiddleware(AgentMiddleware):
             return None
         from assist.browser.manager import BrowserManager
         session = BrowserManager.current_session(handle.thread_id)
+        if session is None:
+            from langgraph.config import get_config
+            from assist.egress.tools import EGRESS_ORIGIN_THREAD_ID
+            try:
+                parent = (get_config().get("configurable") or {}).get(EGRESS_ORIGIN_THREAD_ID)
+            except RuntimeError:
+                parent = None
+            if parent:
+                session = BrowserManager.current_session(parent)
         if session is not None and session.handoff_url and session.human_requested:
             if handle.expired:
                 raise ThreadHoldExpired("thread exceeded its active model hold cap")
@@ -51,10 +60,6 @@ class ThreadQueueMiddleware(AgentMiddleware):
         handle = active_handle()
         if handle is None:
             return None
-        from assist.browser.manager import BrowserManager
-        session = BrowserManager.current_session(handle.thread_id)
-        if session is not None:
-            session.model_boundary()
         if handle.expired:
             logger.info("thread-queue: yielding %s — hold cap hit (kill)", handle.thread_id)
             raise ThreadHoldExpired(

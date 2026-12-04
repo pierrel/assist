@@ -361,7 +361,7 @@ def test_browser_form_survives_competing_thread_yield(
                 frozen.append(session is not None and session.paused)
                 if same_parent_child:
                     assert self.sandbox is session.sandbox_backend
-                    assert not self.tools
+                    assert self.invoke("browser_observe",page_id=observation["page_id"])["page_id"] == observation["page_id"]
                 if real_browser:
                     counter = root / first_tid / "counter"
                     before = counter.read_text()

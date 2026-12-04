@@ -168,10 +168,6 @@ class BrowserWorker:
         self._prune_pages()
         if page in self.page_ids:
             return self.page_ids[page]
-        if len(self.pages) >= 5:
-            page.close()
-            self._error("<popup>", "document", "page_limit")
-            return None
         page_id = f"{self.page_namespace}-{uuid4().hex[:12]}"
         self.pages[page_id] = page
         self.page_ids[page] = page_id
@@ -374,8 +370,6 @@ class BrowserWorker:
             self.snapshots.pop(page_id, None)
             self.targets.pop(page_id, None)
         else:
-            if len(self.pages) >= 5:
-                raise BrowserInputError("browser page limit reached")
             page = self.context.new_page()
             page_id = self._register_page(page)
         try:
@@ -464,8 +458,6 @@ class BrowserWorker:
 
     def act(self, page_id, snapshot_id, action, target):
         page = self._page(page_id)
-        if self.snapshots.get(page_id) != snapshot_id:
-            raise BrowserInputError("stale page observation")
         if action not in {"click", "fill"} or not isinstance(target, dict):
             raise BrowserInputError("unsupported browser action")
         ref, href = target.get("ref"), target.get("href")

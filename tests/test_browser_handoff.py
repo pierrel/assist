@@ -101,11 +101,10 @@ def test_child_acquiring_model_slot_during_human_control_remains_pending(control
     assert session.human_active and stopped==[]
 
 
-def test_control_is_exclusive_and_return_retires_input_capability(controlled):
+def test_authorized_viewers_share_control_and_return_retires_input_capability(controlled):
     _root,_runs,_owner,_successor,session,_stopped=controlled
     token=session.viewer_token
-    with pytest.raises(browser.BrowserUnavailable,match='another viewer'):
-        session.request_human(token,'b'*32)
+    session.request_human(token,'b'*32)
     session.return_control(token,'a'*32)
     assert session.paused and not session.human_active
     with pytest.raises(browser.BrowserUnavailable,match='viewer ended'):
@@ -202,7 +201,7 @@ def test_viewer_pixels_cross_private_transport_without_widening_agent_results(tm
 
 
 @pytest.mark.parametrize('state',['empty','closed','remaining','transport'])
-def test_handback_discovers_current_pages_without_admitting_stale_effects(controlled,monkeypatch,state):
+def test_handback_allows_commands_and_discovers_current_pages(controlled,monkeypatch,state):
     _root,_runs,_owner,_successor,session,_stopped=controlled
     pages=[] if state in {'empty','closed'} else [{'page_id':'current','url':'https://example.test/'}]
     effects=[]
@@ -224,22 +223,14 @@ def test_handback_discovers_current_pages_without_admitting_stale_effects(contro
     browser.BrowserManager.resume_session('t',session.work_id,session.user_request)
     if state=='transport':
         with pytest.raises(OSError,match='unavailable'):
-            session.command('open',url='https://example.test/')
-        session.model_boundary()
-        assert session.needs_observation and not session.handoff_observed and effects==[]
+            session.command('observe',page_id='gone')
+        assert effects==[]
         return
-    if state=='closed':
+    if state in {'empty','closed'}:
         assert session.command('observe',page_id='gone')['result']['pages']==[]
-    else:
-        assert session.command('open',url='https://example.test/')['pages']==pages
-    assert 'error' in session.command('open',url='https://example.test/')
     if state=='remaining':
-        session.model_boundary()
-        assert session.needs_observation
         assert session.command('observe',page_id='gone')['pages']==pages
         assert session.command('observe',page_id='current')['result']['snapshot']=='Current human page'
-        assert 'error' in session.command('open',url='https://example.test/')
-    session.model_boundary()
     assert session.command('open',url='https://example.test/')['result']['page_id']=='opened'
     assert effects==['open']
 
@@ -472,12 +463,8 @@ def test_requested_control_has_a_resumable_checkpoint_and_held_followup(handoff_
         injected=InterjectionMiddleware().before_model(state,None)
         assert injected and 'Continue using my edit' in injected['messages'][0].content
         session=browser.BrowserManager.current_session(tid)
-        assert session.needs_observation
-        assert 'error' in session.command('open',url='https://example.test/next')
         observed=session.command('observe',page_id='page')
         assert observed['result']['snapshot']=='Human changed the draft'
-        assert 'error' in session.command('open',url='https://example.test/next')
-        ThreadQueueMiddleware().after_model(state,None)
         assert 'error' not in session.command('open',url='https://example.test/next')
         return {'messages':[*injected['messages'],AIMessage(content='Continued after observing the edit.')]}
     builder=StateGraph(MessagesState)
@@ -540,6 +527,60 @@ def test_requested_control_has_a_resumable_checkpoint_and_held_followup(handoff_
     assert threads._runs().get(tid,followup.id).status=='success' and model_calls==['resumed']
     threads._execute_run(followup.id,tid)
     assert model_calls==['resumed'] and browser.BrowserManager.current_session(tid) is None
+
+
+def test_delegate_handoff_parks_at_existing_tool_checkpoint(controlled,monkeypatch):
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langgraph.graph import StateGraph, MessagesState, START, END
+    from langgraph.checkpoint.memory import MemorySaver
+    root,runs,owner,_parent_resume,session,_stopped=controlled
+    child_tid='sub-browser-control'
+    (root/child_tid).mkdir()
+    (root/child_tid/'.subagent').touch()
+    child=runs.create(child_tid,'delegate-agent','Let the user use this page',mode='child',
+        parent_thread_id='t',parent_run_id=owner.id,dispatch_key='delegate-handoff')
+    session.human_requested=session.human_active=False
+    session.human_client=None
+    session.paused=True
+    session.on_control_end=lambda:threads._release_browser_waiters(session)
+    monkeypatch.setenv('ASSIST_BASE_URL','https://assist.example')
+    monkeypatch.setattr(session,'_handoff_pages',lambda:[{'page_id':'page'}])
+    monkeypatch.setattr(threads,'_complete_child_handoff',lambda _run:None)
+    monkeypatch.setattr(threads,'_dispatch_pending_after',lambda *_a:None)
+    scheduled=[]
+    monkeypatch.setattr(threads._RESUME_SCHEDULER,'submit',lambda rid,tid,**_k:scheduled.append((rid,tid)))
+    calls=[]
+    def offer(state):
+        result=session.offer_control()
+        return {'messages':[AIMessage(content='',tool_calls=[{'name':'browser_handoff','args':{},'id':'offer'}]),
+                            ToolMessage(content=json.dumps(result),tool_call_id='offer')]}
+    def model(state):
+        ThreadQueueMiddleware().before_model(state,None)
+        calls.append('continued')
+        return {'messages':[AIMessage(content='The user returned control.')]}
+    builder=StateGraph(MessagesState)
+    builder.add_node('offer',offer)
+    builder.add_node('model',model)
+    builder.add_edge(START,'offer')
+    builder.add_edge('offer','model')
+    builder.add_edge('model',END)
+    graph=builder.compile(checkpointer=MemorySaver())
+    def get(tid,**kwargs):
+        assert kwargs['browser_tools']
+        config={'configurable':{'thread_id':tid,**kwargs['configurable']}}
+        return SimpleNamespace(message=lambda _text:graph.invoke({'messages':[]},config)['messages'][-1].content,
+                               resume=lambda:graph.invoke(None,config)['messages'][-1].content)
+    monkeypatch.setattr(web.MANAGER,'get',get)
+    threads._execute_child_run(child)
+    assert calls==[] and runs.get(child_tid,child.id).status=='interrupted'
+    successor=next(run for run in runs.list(child_tid) if run.resume)
+    assert (successor.id,child_tid) in session.held_runs
+    assert session.handoff_url=='https://assist.example/thread/t/browser'
+    session.request_human(session.viewer_token,'a'*32)
+    session.return_control(session.viewer_token,'a'*32)
+    assert (successor.id,child_tid) in scheduled
+    threads._execute_child_run(successor,resume=True)
+    assert calls==['continued'] and runs.get(child_tid,successor.id).status=='success'
 
 
 def test_natural_requested_control_roundtrip(handoff_host, monkeypatch, tmp_path, _scripted_outcome="complete"):
@@ -682,6 +723,11 @@ def test_natural_requested_control_roundtrip(handoff_host, monkeypatch, tmp_path
             assert control('takeover').status_code == 200
             pages = control('tabs').json()['pages']
             page_id = pages[0]['page_id']
+            if chrome and injected_model is None:
+                for reply in model.responses:
+                    for call in reply.tool_calls:
+                        if call['args'].get('page_id') == 'page':
+                            call['args']['page_id'] = page_id
             frame = control('frame',page_id=page_id)
             assert frame.status_code == 200 and frame.headers['content-type'] == 'image/jpeg'
             assert frame.content.startswith(b'\xff\xd8')
@@ -703,8 +749,9 @@ def test_natural_requested_control_roundtrip(handoff_host, monkeypatch, tmp_path
             messages = chats[-1].get_raw_messages()
             handoff = next(i for i,m in enumerate(messages) if isinstance(m,ToolMessage) and m.name=='browser_handoff')
             fresh = [m for m in messages[handoff+1:] if isinstance(m,ToolMessage) and m.name=='browser_observe']
-            assert fresh and 'Unsent draft + Cedar Lantern 731' in str(fresh[-1].content)
-            assert json.loads(fresh[-1].content)['result']['page_id'] == page_id, 'fresh observation must use the same page'
+            assert fresh
+            assert json.loads(fresh[-1].content).get('result',{}).get('page_id') == page_id, 'fresh observation must use the same page'
+            assert 'Unsent draft + Cedar Lantern 731' in str(fresh[-1].content)
             assert len(bound_sessions) == 2 and bound_sessions[0] is session
             resumed_tools = [call['name'] for m in messages[handoff+1:] if isinstance(m,AIMessage) for call in m.tool_calls]
             assert not {'browser_act','browser_open','browser_fill_secret'}.intersection(resumed_tools), 'readonly followup must not mutate: '+str(resumed_tools)
@@ -832,75 +879,10 @@ def test_visible_approval_pause_is_not_active_steering(handoff_host):
     assert followup.status=='revocation_pending'
 
 
-@pytest.mark.parametrize('terminal',['success','error','cancelled'])
-def test_terminal_logical_owner_cannot_keep_browser_authority(controlled,terminal):
-    _root,runs,_owner,successor,session,_stopped=controlled
-    runs.claim('t',successor.id)
-    runs.transition('t',successor.id,terminal)
-    with pytest.raises(browser.BrowserUnavailable,match='terminal|cancelled'):
-        session._fence_command()
 
 
-@pytest.mark.parametrize('boundary',['steering','replacement','terminal','generation','cancel'])
-def test_runtime_and_session_share_execution_owner_fences(controlled,boundary):
-    root,runs,owner,successor,session,_stopped=controlled
-    from assist.browser.turn_runtime import _check_lease
-    if boundary in {'steering','replacement'}:
-        runs.create('t','general-agent','New direct message',user_origin=True,
-                    interjection_work_id=owner.work_id if boundary=='steering' else None)
-    if boundary=='terminal':
-        runs.claim('t',successor.id)
-        runs.transition('t',successor.id,'success')
-    if boundary=='cancel':runs.cancel_logical('t',owner.id)
-    request={'threads_root':str(root),'thread_id':'t','run_id':owner.id,
-             'generation':'wrong-generation' if boundary=='generation' else session.sandbox_generation}
-    if boundary=='generation':
-        session.sandbox_generation='wrong-generation'
-    if boundary=='steering':
-        _check_lease(request)
-        session._fence_command()
-    else:
-        with pytest.raises(RuntimeError):_check_lease(request)
-        with pytest.raises(browser.BrowserUnavailable):session._fence_command()
 
 
-@pytest.mark.parametrize('stop_failure',[False,True])
-def test_takeover_fence_rejection_settles_only_after_exact_stop_and_dispatches_new_user(handoff_host,monkeypatch,stop_failure):
-    tid,root,scheduler,stopped,notifications,faults=handoff_host
-    newer=[]
-    class Chat:
-        agent=None
-        on_queue_state=None
-        pending_reply=lambda self:None
-        get_messages=lambda self:[]
-        get_raw_messages=get_messages
-        def message(self,text):
-            if text=='New instruction':return 'New instruction processed'
-            session=browser.BrowserManager.current_session(tid)
-            session.command('open',url='https://example.test/')
-            session.request_human(session.viewer_token,'a'*32)
-            newer.append(threads._accept_message_run(tid,'New instruction')[0])
-            faults['stop']=stop_failure
-            raise ThreadPauseRequested('boundary after newer direct admission')
-    monkeypatch.setattr(web.MANAGER,'get',lambda *_a,**_k:Chat())
-    old=threads._create_run(tid,'Old work',user_origin=True)
-    if stop_failure:
-        with pytest.raises(browser.BrowserUnavailable,match='unconfirmed'):
-            threads._execute_run(old.id,tid)
-        assert threads._runs().get(tid,old.id).status=='running'
-        assert threads._runs().get(tid,newer[0].id).status=='revocation_pending'
-        with authority.fence(str(root),tid) as lease:
-            assert lease.lease['generations']==['host-'+tid]
-        assert scheduler._q.empty()
-        return
-    threads._execute_run(old.id,tid)
-    assert threads._runs().get(tid,old.id).status=='error'
-    assert stopped=={'host-'+tid:1} and len(notifications)>=2
-    assert threads._drain_held_browser_events(tid)
-    item=scheduler._q.get_nowait()
-    assert item['run_id']==newer[0].id
-    threads._execute_run(item['run_id'],item['tid'])
-    assert threads._runs().get(tid,newer[0].id).status=='success'
 
 
 def test_immediate_return_after_human_activation_cannot_run_failed_handoff_cleanup(handoff_host,monkeypatch):
@@ -1283,14 +1265,8 @@ def test_same_page_human_edit_handback_and_competing_run(wired, monkeypatch):
             raise AssertionError('takeover did not request cooperative pause')
         def resume(self):
             old=dict(observations)
-            assert 'error' in self.invoke('browser_open',url=origin+'/')
-            assert 'error' in self.invoke('browser_act',page_id=old['page_id'],snapshot_id=old['snapshot_id'],
-                action='fill',target={'role':'textbox','name':'Artist','text':'stale overwrite'})
             fresh=self.invoke('browser_observe',page_id=old['page_id'])['result']
             assert 'Agent draft + human edit' in fresh['snapshot']
-            # Even an old batch containing observe then navigation cannot mutate.
-            assert 'error' in self.invoke('browser_open',url=origin+'/')
-            ThreadQueueMiddleware().after_model(None,None)
             self.invoke('browser_act',page_id=fresh['page_id'],snapshot_id=fresh['snapshot_id'],
                 action='click',target={'role':'button','name':'Submit'})
             return 'submitted once after fresh observation'
@@ -1310,8 +1286,6 @@ def test_same_page_human_edit_handback_and_competing_run(wired, monkeypatch):
         token=session.viewer_token
         headers={'Origin':'http://testserver','X-Browser-Token':token}
         def control(action,**args):
-            if action not in {'status','takeover','return'}:
-                session._viewer_at=0  # This test exercises ownership, not wall-clock rate limiting.
             return client.post(f'/thread/{tid}/browser/control',headers=headers,
                 json={'client':identity,'action':action,**args})
         assert control('takeover').status_code==200

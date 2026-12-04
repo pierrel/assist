@@ -64,9 +64,10 @@ def _check_lease(request):
                 or request["generation"] not in lease["generations"]):
             raise RuntimeError("browser turn lease changed")
         runs = RunService(request["threads_root"]).list(request["thread_id"])
-        latest = authority.execution_sequence(runs, request["run_id"])
-        if latest != lease["sequence"]:
-            raise RuntimeError("newer user message revoked browser startup")
+        owner = next((run for run in runs if run.id == request["run_id"]), None)
+        if owner is not None and any(run.cancel_cleanup is not None
+                                    and run.work_id == owner.work_id for run in runs):
+            raise RuntimeError("browser work was cancelled")
 
 
 def launch(request):

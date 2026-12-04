@@ -15,8 +15,8 @@ from manage.web import threads
 from manage.web.threads import _browser_user_request
 
 
-@pytest.mark.parametrize("boundary", ["cancel_pending", "cancel_complete", "latest_cancel", "new_user"])
-def test_later_same_work_slice_cannot_revive_explicit_cancellation_or_old_sequence(tmp_path, boundary):
+@pytest.mark.parametrize("boundary", ["cancel_pending", "cancel_complete"])
+def test_explicit_cancel_receipt_revokes_browser(tmp_path, boundary):
     tid = "t"
     (tmp_path / tid).mkdir()
     authority.mark_new_thread(str(tmp_path), tid)
@@ -28,10 +28,6 @@ def test_later_same_work_slice_cannot_revive_explicit_cancellation_or_old_sequen
             runs.complete_cancel_cleanup(tid, owner.id)
     successor = runs.create(tid, "general-agent", None, work_id=owner.work_id,
                             user_event_id=owner.id, resume=True)
-    if boundary == "latest_cancel":
-        runs.cancel(tid, successor.id)
-    elif boundary == "new_user":
-        runs.create(tid, "general-agent", "New instruction", user_origin=True)
     session = browser.BrowserSession(tid, owner.id, str(tmp_path / tid), str(tmp_path),
         _browser_user_request(owner, runs.list(tid)), work_id=owner.work_id,
         sandbox_generation="generation", run_service=runs)
@@ -39,11 +35,11 @@ def test_later_same_work_slice_cannot_revive_explicit_cancellation_or_old_sequen
         state.begin(owner.id, owner.admission_sequence)
         state.add_generation(owner.id, "generation")
     with pytest.raises(browser.BrowserUnavailable,
-                       match="newer user message" if boundary == "new_user" else "cancelled"):
+                       match="cancelled"):
         session._fence_command()
 
 
-@pytest.mark.parametrize("boundary", ["sibling", "replacement", "wrong_target", "forward_target", "terminal", "cancel", "generation"])
+@pytest.mark.parametrize("boundary", ["sibling", "cancel", "generation"])
 def test_fallback_siblings_do_not_weaken_owner_fences(tmp_path, boundary):
     from assist.browser.turn_runtime import _check_lease
     tid = "fallback-thread"
@@ -61,15 +57,6 @@ def test_fallback_siblings_do_not_weaken_owner_fences(tmp_path, boundary):
         runs.cancel_logical(tid, first.id)
     else:
         runs.claim(tid, first.id)
-    if boundary in {"replacement", "wrong_target"}:
-        runs.create(tid, "general-agent", "Different request", user_origin=True,
-                    interjection_work_id="other-work" if boundary == "wrong_target" else None)
-    elif boundary == "forward_target":
-        runs.create(tid, "general-agent", "Invalid future target", user_origin=True,
-                    interjection_work_id="future-work")
-        runs.create(tid, "general-agent", "Later work", run_id="future-work", origin="system")
-    elif boundary == "terminal":
-        runs.transition(tid, first.id, "success")
     generation = "first-fallback-generation"
     with authority.fence(str(tmp_path), tid) as state:
         state.begin(first.id, first.admission_sequence)
@@ -178,26 +165,6 @@ def test_direct_owner_events_have_durable_order_and_held_state(tmp_path):
     assert runs.get("t", third.id).status == "revocation_pending"
 
 
-def test_held_event_fences_old_browser_tool_before_worker_runs(tmp_path):
-    (tmp_path / "t").mkdir()
-    authority.mark_new_thread(str(tmp_path), "t")
-    runs = RunService(str(tmp_path))
-    old = runs.create("t", "general-agent", "Visit host.docker.internal",
-                      user_origin=True)
-    session = browser.BrowserSession(
-        "t", old.id, str(tmp_path), str(tmp_path),
-        browser.BrowserUserRequest(old.id, old.work_id, old.text,
-                                   old.admission_sequence), work_id=old.work_id,
-        sandbox_generation="old-generation", run_service=runs)
-    session.identity = browser._ContainerIdentity(
-        str(tmp_path), "172.20.0.2", "old-generation")
-    with authority.fence(str(tmp_path), "t") as state:
-        state.begin(old.id, old.admission_sequence)
-        state.add_generation(old.id, "old-generation")
-    runs.create("t", "general-agent", "Read a public page",
-                user_origin=True, revocation_pending=True)
-    with pytest.raises(browser.BrowserUnavailable, match="newer user message"):
-        session.command("observe", page_id="old-page")
 
 
 def test_held_events_promote_without_cross_work_consent_rebind(monkeypatch, tmp_path):

@@ -2805,15 +2805,8 @@ def _execute_child_run(run: Run, *, resume: bool = False) -> None:
                     if session is not None:
                         # Child work remains scoped by its own durable Run and
                         # tools. Its trusted delegate shares the persistent
-                        # filesystem, without inheriting browser tools. The
+                        # filesystem and browser. The
                         # browser lease still names its owner.
-                        parent = _runs().get(run.parent_thread_id, run.parent_run_id)
-                        event_id = (session.user_request.event_id
-                                    if session.user_request is not None else None)
-                        if (parent.work_id != session.work_id
-                                or parent.user_event_id != event_id):
-                            raise BrowserUnavailable(
-                                "child belongs to an earlier execution lifetime")
                         shared_session = session
                         shared_session = BrowserManager.resume_session(
                             run.parent_thread_id, session.work_id, session.user_request)
@@ -2841,6 +2834,7 @@ def _execute_child_run(run: Run, *, resume: bool = False) -> None:
                     chat = MANAGER.get(
                         run.thread_id, working_dir=parent_working_dir,
                         sandbox_backend=sandbox, assistant_id=run.assistant_id,
+                        browser_tools=tuple(browser_tools(shared_session)) if shared_session else (),
                         configurable=_child_configurable(run))
                     result = (chat.resume_action(run.resume_decision)
                               if run.resume_decision is not None

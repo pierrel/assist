@@ -1,0 +1,111 @@
+"""Natural Music supervisor coverage using real private ASGI task tools and Runs.
+
+Child research is synthetic. This does not guarantee a fairness interruption;
+the deterministic test_music_completion_lifetime fixture covers that cause.
+"""
+import json
+from types import SimpleNamespace
+
+from langchain_core.messages import AIMessage, ToolMessage
+
+from assist.agent import AgentHarness, create_agent
+from assist.async_subagents import (
+    AsyncTaskContext, async_task_context, async_task_tools,
+    configure_async_subagent_app,
+)
+from assist.browser import manager as browser
+from assist.model_manager import select_assistant_model
+from assist.spec import AgentSpec
+from assist.thread_queue import ThreadAffinityQueue
+from manage.web import threads
+import manage.web as web
+
+
+PROMPT = (
+    "Do the weekly music check using favorite-musicians.org and tracked-venues.org. "
+    "Find new upcoming shows and releases, avoid anything already tracked, update "
+    "the tracking files, and summarize San Francisco shows separately from nearby shows."
+)
+FINDINGS = (
+    "Official synthetic source findings: Aster Choir plays Lantern Hall in San "
+    "Francisco on 2027-01-18 (https://aster.example/shows). Its new EP Glass "
+    "Harbor was released 2026-12-01 (https://aster.example/music). Beacon Trio "
+    "plays Cedar Room in Oakland on 2027-01-20 (https://beacon.example/tour). "
+    "Neither show nor the EP is already tracked."
+)
+
+
+def test_natural_weekly_music_survives_child_completion(monkeypatch, tmp_path):
+    """Complete bounded synthetic research through production task ToolMessages."""
+    monkeypatch.setattr(threads.MANAGER, "root_dir", str(tmp_path / "threads"))
+    monkeypatch.setattr(threads, "THREAD_QUEUE", ThreadAffinityQueue())
+    monkeypatch.setattr(threads, "EGRESS_STORE", None)
+    monkeypatch.setattr(threads, "configured_directory", lambda: None)
+    monkeypatch.setattr(browser, "configured_directory", lambda: None)
+    monkeypatch.setattr(browser.BrowserManager, "_sessions", {})
+    monkeypatch.setattr(browser.BrowserManager, "ready_for_browser", lambda *_a: False)
+    monkeypatch.setattr(threads, "_get_sandbox_backend", lambda *_a, **_k: SimpleNamespace(container=SimpleNamespace(id="synthetic-music-container")))
+    monkeypatch.setattr(browser.SandboxManager, "cleanup", lambda *_a, **_k: None)
+    monkeypatch.setattr(threads, "get_cached_description", lambda *_a: "Music check")
+    def no_live_http(*_a, **_k):
+        raise AssertionError("Music eval must use synthetic research, not live HTTP")
+    monkeypatch.setattr("assist.tools.requests.get", no_live_http)
+    monkeypatch.setattr("assist.tools.requests.post", no_live_http)
+    submitted = []
+    monkeypatch.setattr(threads._RESUME_SCHEDULER, "submit",
+                        lambda rid, tid, **_k: submitted.append((rid, tid)))
+    monkeypatch.setattr(threads, "_dispatch_pending_after", lambda *_a: None)
+    monkeypatch.setattr(threads.MANAGER, "get", lambda *_a, **_k: SimpleNamespace(
+        agent=None, message=lambda _text: FINDINGS, pending_reply=lambda: None))
+    threads.MANAGER.reserve("music")
+    parent = threads._create_run("music", PROMPT)
+    threads._runs().claim("music", parent.id)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    for name, content in {
+        "favorite-musicians.org": "* Aster Choir\nhttps://aster.example\n* Beacon Trio\nhttps://beacon.example\n",
+        "tracked-venues.org": "* Lantern Hall, San Francisco\n* Cedar Room, Oakland\n",
+        "tracked-shows.org": "* Tracked shows\n",
+        "tracked-releases.org": "* Tracked releases\n",
+    }.items():
+        (workspace / name).write_text(content)
+    configure_async_subagent_app(web._agent_app)
+    agent = AgentHarness(create_agent(select_assistant_model(0.1), str(workspace),
+        spec=AgentSpec(async_subagent_tools=async_task_tools, web_main=True)))
+    context = AsyncTaskContext("music", parent.id, parent.work_id)
+    with async_task_context(context):
+        replies = [agent.message(PROMPT)]
+        threads._runs().transition("music", parent.id, "success", result=replies[-1])
+        executed = set()
+        for _ in range(3):
+            children = [run for path in (tmp_path / "threads").iterdir() if path.is_dir()
+                        for run in threads._runs().list(path.name)
+                        if run.mode == "child" and run.id not in executed]
+            assert len(executed) + len(children) <= 6, "unbounded research relaunch"
+            if not children:
+                break
+            for child in children:
+                executed.add(child.id)
+                threads._execute_child_run(child)
+                saved = threads._runs().get(child.thread_id, child.id)
+                assert saved.status == "success", saved.error
+            wakes = [run for run in threads._runs().list("music")
+                     if run.origin == "task-completion" and run.status == "pending"]
+            for wake in wakes:
+                threads._runs().claim("music", wake.id)
+                replies.append(agent.message(wake.text))
+                threads._runs().transition("music", wake.id, "success", result=replies[-1])
+    messages = agent.all_messages()
+    calls = [call for msg in messages if isinstance(msg, AIMessage)
+             for call in msg.tool_calls]
+    assert executed, "natural outcome did not exercise delegation"
+    assert any(isinstance(msg, ToolMessage) and "Aster Choir" in str(msg.content)
+               for msg in messages), "research result was not retrieved through a tool"
+    final = str(replies[-1])
+    assert "Aster" in final and "Beacon" in final
+    assert "Lantern" in (workspace / "tracked-shows.org").read_text()
+    assert "Glass" in (workspace / "tracked-releases.org").read_text()
+    assert not any(word in final.lower() for word in ("restart", "outage", "service failure"))
+    print(json.dumps({"prompt": PROMPT, "children": len(executed),
+                      "tool_calls": [call["name"] for call in calls],
+                      "fairness_triggered": False, "final": final}))
