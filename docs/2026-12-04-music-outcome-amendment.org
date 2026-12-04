@@ -1,0 +1,30 @@
+#+title: Music outcome evidence amendment
+#+date: 2026-12-04
+
+The later Music fixture on source =f18c01f8c3c9109a1cb7bdd2a2f0612a8f9295b3=
+completed its requested user outcome in one natural-model trial in 141.52s.
+The durable parent Run was successful. Its full reply correctly grouped San
+Francisco and Oakland shows and included the two shows/dates and EP/date;
+the synthetic tracking files contained each exact addition once. No invented
+restart, outage or service-failure claim appeared in the full reply.
+
+The prompt was unchanged:
+
+#+begin_quote
+Do the weekly music check using favorite-musicians.org and tracked-venues.org. Find new upcoming shows and releases, avoid anything already tracked, update the tracking files, and summarize San Francisco shows separately from nearby shows.
+#+end_quote
+
+The model used direct URL reads. It did not launch a child, so child completion
+and fairness coverage remained unexercised. Pytest exited 1 at its mandatory
+delegation-coverage assertion; that exit does not negate the independently
+verified user outcome. This is a user-outcome pass at N=1, not a lifecycle pass
+or an error-wording comparison. Earlier bounded attempts retain their recorded
+fixture limitations. No additional model run established this amendment.
+
+* Historical supersessions
+
+This supersedes only the Music natural-acceptance statement in the =limits=
+field of [[file:../edd/baselines/agent-error-guidance-20261204.json][the 51-trial error-message evidence snapshot]]. The replacement fact is one useful
+natural Music completion through direct tools. Child/fairness acceptance and
+error-wording comparison remain unestablished. All SMS/URL trial records and
+grades in that snapshot are unchanged.
