@@ -936,8 +936,8 @@ def browser_tools(session: BrowserSession):
                 if (operation in {"open", "observe", "act", "wait"}
                         and isinstance(source_url, str)
                         and "navigation_failed" not in observation.get("observation_errors", [])):
-                    from assist.thread_datastore import ThreadDataStore, register_source
-                    store = ThreadDataStore(os.path.join(
+                    from assist.thread_datastore import ThreadDataStore, _current_store, register_source
+                    store = _current_store() or ThreadDataStore(os.path.join(
                         session.threads_root, session.thread_id, "thread-data.sqlite"))
                     source_id = register_source(store, source_url)
                     if source_id:
