@@ -37,6 +37,7 @@ FINDINGS = (
 
 def test_natural_weekly_music_survives_child_completion(monkeypatch, tmp_path):
     """Complete bounded synthetic research through production task ToolMessages."""
+    (tmp_path / "threads").mkdir()
     monkeypatch.setattr(threads.MANAGER, "root_dir", str(tmp_path / "threads"))
     monkeypatch.setattr(threads, "THREAD_QUEUE", ThreadAffinityQueue())
     monkeypatch.setattr(threads, "EGRESS_STORE", None)
