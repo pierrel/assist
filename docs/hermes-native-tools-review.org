@@ -30,11 +30,18 @@ fingerprinted and sent to the proxy. Only positively attributed Hermes can use
 that exception; allowlist and permanent control-service checks still apply.
 Other ports, Pi/unattributed clients and search/model collisions remain denied.
 This changes the host/proxy route, not the native provider or research workflow.
+The actual service was also published only on host loopback, which the proxy
+cannot reach through the bridge gateway. Deployment therefore requires a
+private bridge-gateway listener in addition to loopback, without a LAN/public
+bind. The policy check does not establish that this listener is available.
 
 [[file:../assist/hermes_runtime/worker.py][The worker]] selects native SearXNG and disables keyless fallback/rescue.
 Native browser/terminal tools read pages. It selects local Chromium and clears
 effective CDP environment overrides after native dotenv loading, preserving
-the profile file. Native argument normalization is retained before replacing
+the profile file. The host search URL is captured before native imports and
+restored afterward so saved dotenv routing cannot replace it. Browser routing
+configuration is applied only when the request enables the browser group;
+browser-free checks do not require a browser proxy. Native argument normalization is retained before replacing
 proxy-routing arguments. [[file:../dockerfiles/Dockerfile.hermes-runtime][The image]] records its existing Chromium binary
 at Hermes's supported baked-executable path; no browser download is needed.
 All processes remain inside the existing turn container and its exact teardown.
@@ -54,7 +61,7 @@ The existing headless mode and native session continuity remain intact.
 constructor with metadata-only model responses. It checks native tool visibility
 and inherited child tools, recalled fixture history, SearXNG success and 503
 without external rescue, actual Chromium JavaScript and input, viewport and
-proxy denial. A synthetic stale CDP setting and string-form Chromium arguments
+proxy denial. Synthetic stale search/CDP settings and string-form Chromium arguments
 exercise profile compatibility. It uses Docker =network:none=, a local synthetic
 HTTP proxy, temporary profile data and no inference. Container removal is owned
 by =docker run --init --rm=; the outer invocation must have a bounded timeout.
@@ -90,3 +97,18 @@ isolated proxy check passed against image =baf8791372bc=. The earlier native
 action fixture used a synthetic proxy without the real host-gateway policy;
 that fixture alone could not establish the configured service route. The new
 check exercises the actual proxy implementation on a disposable internal network.
+
+The first external review found two additional runtime defects: browser-free
+requests unnecessarily required =HTTP_PROXY=, and a saved profile search URL
+could replace the host route. The browser-group guard and post-import host URL
+restoration correct them. The stale-profile native action fixture passed, as
+did the browser-free native compression/rotation check and 99 affected mocked
+tests. The compression fixture's obsolete zero-argument hook stub was also
+aligned with the worker's existing egress-schema argument. Focused correctness,
+security/liveness and separate documentation/simplicity review found no further
+defects in these changes.
+
+Natural model discovery, source reading and adjacent file/delegation behavior
+remain unmeasured for this expanded tool surface. Scripted capability checks
+do not substitute for that behavioral comparison. Model work requires normal
+production-priority admission; no such run is claimed here.

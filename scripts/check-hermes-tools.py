@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 root = Path(tempfile.mkdtemp(prefix="hermes-tools-"))
 (root / "config.yaml").write_text('browser:\n  chromium_args: "--lang=en-US\\n--disable-notifications"\n')
-saved_env = "BROWSER_CDP_URL=http://stale.fixture.test:9222\nBU_CDP_URL=http://stale.fixture.test:9222\n"
+saved_env = "SEARXNG_URL=http://stale.fixture.test:8890\nBROWSER_CDP_URL=http://stale.fixture.test:9222\nBU_CDP_URL=http://stale.fixture.test:9222\n"
 (root / ".env").write_text(saved_env)
 os.environ.update(HERMES_HOME=str(root), HERMES_SESSION_PLATFORM="api_server",
                   TERMINAL_ENV="local", TERMINAL_CWD="/workspace",
@@ -107,6 +107,7 @@ def conversation(agent, *_args, **_kwargs):
     assert config["web"]["keyless_fallback"] is False and config["web"]["keyless_rescue"] is False
     assert "--lang=en-US" in config["browser"]["chromium_args"]
     assert "--disable-notifications" in config["browser"]["chromium_args"]
+    assert os.environ["SEARXNG_URL"] == "http://search.fixture.test"
     assert "native-search-evidence" in web_search_tool("fixture")
     failure = web_search_tool("fail")
     assert "error" in failure.lower(), failure

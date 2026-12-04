@@ -298,7 +298,8 @@ Snapshot reads and background probes do not clear notifications.
   Native tools include files, terminal, skills, memory, helpers, search,
   browser automation, TODOs and session search within this thread's Hermes
   profile. Search uses the configured `ASSIST_SEARCH_URL` SearXNG service;
-  native external fallback/rescue is disabled. Page reading uses native
+  the host URL overrides saved profile routing without editing the saved dotenv file.
+  Native external fallback/rescue is disabled. Page reading uses native
   browser/terminal tools; no cloud extraction backend is exposed. Chromium
   runs inside the turn container through its existing egress proxy, with a
   1365×900 window unless the native profile already selects a window size.
@@ -308,6 +309,10 @@ Snapshot reads and background probes do not clear notifications.
   search host/port for attributed Hermes clients. Other host-gateway ports and
   Assist control APIs remain denied. Missing, invalid or overlapping service
   configuration retains the ordinary-only host-gateway rule.
+  The search service must also listen on an address reachable from the proxy.
+  A host-loopback-only Docker publish is insufficient for the host-gateway
+  route; use a private Docker bridge listener while retaining loopback access,
+  without binding search on LAN or public interfaces.
   When egress
   approvals are configured, native tools can list destinations, request one or
   up to three exact host/port grants, and revoke a thread grant. Requests use the

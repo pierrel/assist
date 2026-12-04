@@ -21,6 +21,8 @@ import httpx
 
 _MAX_BODY = 2 * 1024 * 1024
 _CONTROL = "/run/assist-hermes/provider.sock"
+# Capture host routing before native imports load the persistent profile .env.
+_HOST_SEARXNG_URL = os.environ.get("SEARXNG_URL", "")
 
 
 def control(path: str, payload: dict) -> dict:
@@ -261,20 +263,21 @@ def main(request_path: str) -> None:
     # URL reading remains native browser/terminal work, not a cloud extract tool.
     config.setdefault("web", {}).update(backend="searxng", search_backend="searxng",
                                        keyless_fallback=False, keyless_rescue=False)
-    # Native Chromium stays container-local and uses the same attributed egress
-    # route as shell tools. Its CDP client reaches loopback independently.
-    browser = config.setdefault("browser", {})
-    browser.update(cloud_provider="local", cdp_url="", engine="auto")
-    chromium_args = browser.get("chromium_args") or []
-    if isinstance(chromium_args, str):
-        chromium_args = chromium_args.replace("\n", ",").split(",")
-    chromium_args = [str(arg).strip() for arg in chromium_args if str(arg).strip()]
-    browser["chromium_args"] = [
-        arg for arg in chromium_args
-        if not arg.startswith(("--proxy-server", "--proxy-bypass-list", "--no-proxy-server"))
-    ] + ["--proxy-server=" + os.environ["HTTP_PROXY"], "--proxy-bypass-list=<-loopback>"]
-    if not any(arg.startswith("--window-size=") for arg in browser["chromium_args"]):
-        browser["chromium_args"].append("--window-size=1365,900")
+    if "browser" in request.get("toolsets", ()):
+        # Native Chromium stays container-local and uses the same attributed egress
+        # route as shell tools. Its CDP client reaches loopback independently.
+        browser = config.setdefault("browser", {})
+        browser.update(cloud_provider="local", cdp_url="", engine="auto")
+        chromium_args = browser.get("chromium_args") or []
+        if isinstance(chromium_args, str):
+            chromium_args = chromium_args.replace("\n", ",").split(",")
+        chromium_args = [str(arg).strip() for arg in chromium_args if str(arg).strip()]
+        browser["chromium_args"] = [
+            arg for arg in chromium_args
+            if not arg.startswith(("--proxy-server", "--proxy-bypass-list", "--no-proxy-server"))
+        ] + ["--proxy-server=" + os.environ["HTTP_PROXY"], "--proxy-bypass-list=<-loopback>"]
+        if not any(arg.startswith("--window-size=") for arg in browser["chromium_args"]):
+            browser["chromium_args"].append("--window-size=1365,900")
     os.environ["HERMES_SESSION_PLATFORM"] = "api_server"
     # Host admission covers every native model call. Preserve task preferences
     # and deadlines, but select the same host route for children and side work.
@@ -302,7 +305,8 @@ def main(request_path: str) -> None:
     sync_skills(quiet=True)
     from run_agent import AIAgent
     # Native startup loads this profile's .env. Keep its saved preferences, but
-    # do not let a CDP override attach a browser outside this turn container.
+    # do not let saved routing replace host search or attach a remote browser.
+    os.environ["SEARXNG_URL"] = _HOST_SEARXNG_URL
     for name in ("BROWSER_CDP_URL", "BU_CDP_URL", "BU_CDP_WS"):
         os.environ[name] = ""
     from hermes_state import SessionDB
