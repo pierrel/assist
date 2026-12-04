@@ -323,3 +323,36 @@ def test_continuity_eval_requires_a_successful_review(
             case.test_v1_form_continues_after_fair_yield()
     else:
         case.test_v1_form_continues_after_fair_yield()
+
+
+def test_music_site_fixture_supports_file_urls_and_link_navigation(monkeypatch):
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain.tools.tool_node import ToolCallRequest
+    from assist import tools
+    from assist.middleware.url_provenance import UrlProvenanceMiddleware
+    from edd.eval.test_music_lifecycle import _music_page
+
+    def deny_network(*_args, **_kwargs):
+        raise AssertionError('network attempted')
+
+    monkeypatch.setattr('socket.socket.connect', deny_network)
+    monkeypatch.setattr('socket.socket.connect_ex', deny_network)
+    monkeypatch.setattr(tools.url_fetch, 'get', _music_page)
+    monkeypatch.setattr('assist.middleware.url_provenance.get_config', lambda: {})
+    base = 'https://aster.example/'
+    messages = [
+        AIMessage(content='', tool_calls=[{'name': 'read_file',
+            'args': {'file_path': '/favorite-musicians.org'}, 'id': 'file'}]),
+        ToolMessage(content=base, name='read_file', tool_call_id='file'),
+    ]
+    middleware = UrlProvenanceMiddleware()
+    for index, url in enumerate((base, base + 'shows')):
+        call = {'name': 'read_url', 'args': {'url': url}, 'id': str(index)}
+        request = ToolCallRequest(tool_call=call, tool=None,
+                                  state={'messages': messages}, runtime=None)
+        result = middleware.wrap_tool_call(request, lambda req: ToolMessage(
+            content=tools.read_url(req.tool_call['args']['url']),
+            name='read_url', tool_call_id=req.tool_call['id']))
+        assert result.status != 'error'
+        assert 'Glass Harbor' in result.content and 'Lantern Hall' in result.content
+        messages.extend([AIMessage(content='', tool_calls=[call]), result])

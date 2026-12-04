@@ -116,8 +116,10 @@ in both views. An ID shown in only one view keeps that meaning.
   same native mounts; no parent-only host route exists in Docker mode.
   The =/agent= directory is mode 0700 for their shared execution UID, so the
   separate browser-worker UID cannot traverse it. Generic application
-  environment remains outside child execution. Whole-task delegates receive
-  the existing shared session's browser tools and skill.
+  environment remains outside child execution. Whole-task delegates borrow
+  the retained parent session's browser tools and skill. Without that session,
+  fresh delegates use the ordinary child backend; fresh rendered-browser
+  startup is outside this shared-session path.
   [[file:../assist/sandbox_manager.py][SandboxManager]] creates and cleans it.
   Non-Git web work can fall back to a host backend when Docker is unavailable;
   Git-bound turns fail closed. The CLI is host-backed.

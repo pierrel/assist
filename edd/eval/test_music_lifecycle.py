@@ -37,6 +37,17 @@ FINDINGS = (
 )
 
 
+def _music_page(_url, **_kwargs):
+    links = '<nav>' + ''.join(
+        f'<a href="https://{host}.example/{path}">{host} {path}</a>'
+        for host, paths in (("aster", ("shows", "music")), ("beacon", ("tour",)))
+        for path in paths) + '</nav>'
+    return SimpleNamespace(
+        text='<html><main>' + FINDINGS + links + '</main></html>',
+        headers={"Content-Type": "text/html"}, status_code=200,
+        raise_for_status=lambda: None, close=lambda: None)
+
+
 def test_natural_weekly_music_survives_child_completion(monkeypatch, tmp_path):
     """Complete bounded synthetic research through production task ToolMessages."""
     (tmp_path / "threads").mkdir()
@@ -54,6 +65,7 @@ def test_natural_weekly_music_survives_child_completion(monkeypatch, tmp_path):
         raise AssertionError("Music eval must use synthetic research, not live HTTP")
     monkeypatch.setattr("assist.tools.requests.get", no_live_http)
     monkeypatch.setattr("assist.tools.requests.post", no_live_http)
+    monkeypatch.setattr("assist.tools.url_fetch.get", _music_page)
     submitted = []
     monkeypatch.setattr(threads._RESUME_SCHEDULER, "submit",
                         lambda rid, tid, **_k: submitted.append((rid, tid)))

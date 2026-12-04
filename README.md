@@ -61,7 +61,9 @@ where reliability is harder than with frontier APIs.
   Fresh scheduled/background work on that thread waits for the retained logical
   turn to finish. A duplicate resume timeout cannot retire another dispatcher's
   ticket or the generation currently borrowed by a child.
-  Whole-task delegates use the same browser tools and live pages as their parent.
+  Whole-task delegates borrow browser tools and live pages while their parent
+  retains a session. After parent cleanup, a fresh delegate uses the ordinary
+  child backend and receives no rendered-browser tools through this path.
   Trusted children share persistent `/agent` files; the separate browser-worker
   UID cannot traverse that directory. Ordinary owner follow-ups reach an active
   DeepAgents turn at its next model boundary after the current tool finishes,
