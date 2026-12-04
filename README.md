@@ -311,8 +311,10 @@ Snapshot reads and background probes do not clear notifications.
   configuration retains the ordinary-only host-gateway rule.
   The search service must also listen on an address reachable from the proxy.
   A host-loopback-only Docker publish is insufficient for the host-gateway
-  route; use a private Docker bridge listener while retaining loopback access,
-  without binding search on LAN or public interfaces.
+  route. `scripts/searxng.sh up` (also used by `make deploy-searxng`) discovers
+  the existing default bridge gateway and publishes there alongside loopback,
+  without binding search on LAN or public interfaces. Discovery failure stops
+  before removal of the current container.
   When egress
   approvals are configured, native tools can list destinations, request one or
   up to three exact host/port grants, and revoke a thread grant. Requests use the

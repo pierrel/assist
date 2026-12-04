@@ -33,7 +33,15 @@ This changes the host/proxy route, not the native provider or research workflow.
 The actual service was also published only on host loopback, which the proxy
 cannot reach through the bridge gateway. Deployment therefore requires a
 private bridge-gateway listener in addition to loopback, without a LAN/public
-bind. The policy check does not establish that this listener is available.
+bind. The existing SearXNG launcher now discovers that gateway and publishes
+both bindings; discovery must succeed before container removal. The policy
+check alone does not establish that this listener is available.
+Four real-launcher fixture cases verify exact loopback/bridge publish arguments
+and failure before container removal for empty/missing gateway data or failed
+Docker inspection. They run a recording Docker executable, without a service
+restart. Focused correctness/security and separate documentation review found
+no defects. These checks establish bind configuration, not host firewall policy
+or actual service reachability.
 
 [[file:../assist/hermes_runtime/worker.py][The worker]] selects native SearXNG and disables keyless fallback/rescue.
 Native browser/terminal tools read pages. It selects local Chromium and clears

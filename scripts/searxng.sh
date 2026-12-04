@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Manage the self-hosted SearXNG metasearch container for assist.
 #
-# Runs the official searxng/searxng image as a long-lived, localhost-only
-# service (127.0.0.1 only — never exposed off-box) with assist's settings
+# Runs the official searxng/searxng image on host loopback and the private
+# default Docker bridge gateway, without a LAN/public bind, with assist's settings
 # mounted.  `--restart unless-stopped` keeps it alive across reboots (as long
 # as the docker daemon is enabled).  assist's search_internet talks to it via
 # ASSIST_SEARCH_URL — there is NO fallback, so if this is down search fails
@@ -24,6 +24,15 @@ RUNTIME_DIR="${SEARXNG_RUNTIME_DIR:-$REPO_DIR/.searxng}"
 SECRET_FILE="$RUNTIME_DIR/secret"
 
 up() {
+  # The egress proxy reaches the host gateway, not host loopback. Discover the
+  # existing bridge before removing a running service; never widen the bind.
+  local gateway
+  if ! gateway=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}') ||
+      [[ ! "$gateway" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+      [[ "$gateway" == 0.* || "$gateway" == 127.* ]]; then
+    echo "ERROR: Docker bridge IPv4 gateway unavailable; keeping existing SearXNG container." >&2
+    exit 1
+  fi
   mkdir -p "$RUNTIME_DIR"
   if [ ! -s "$SECRET_FILE" ]; then
     openssl rand -hex 32 > "$SECRET_FILE"
@@ -48,6 +57,7 @@ up() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker run -d --name "$NAME" --restart unless-stopped \
     -p "127.0.0.1:${PORT}:8080" \
+    -p "${gateway}:${PORT}:8080" \
     -v "$RUNTIME_DIR/settings.yml:/etc/searxng/settings.yml:ro" \
     "$IMAGE" >/dev/null
   echo "SearXNG up on http://127.0.0.1:${PORT} (set ASSIST_SEARCH_URL to this)"
