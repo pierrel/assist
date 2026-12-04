@@ -50,10 +50,11 @@ User-approved grants (docs/2026-07-21-egress-approval-hitl.org):
 Host throttling:
   Every allowed remote hostname receives new connections on a fixed 2s, 4s,
   8s, 16s, then 60s backoff across all sandbox turns. Excess requests receive
-  a local HTTP 429 before reaching the host. The browser listener and positively attributed Hermes clients allow up
+  a local HTTP 429 before reaching the host. The browser listener allows up
   to eight connections per such window so approved parallel scripts can load;
   that allowance is shared per hostname across turns, not per page or tool.
-  Hermes terminal traffic shares the same allowance as native Chromium.
+  Positively attributed Hermes clients are exempt from this connection throttle:
+  native Chromium and terminal traffic still require destination authorization.
   The local model bridge
   ``host.docker.internal`` is excluded: it is not remote egress and normal
   model execution opens many connections through that name.  CONNECT remains
@@ -135,7 +136,7 @@ def log(msg: str) -> None:
 
 
 class HostThrottle:
-    """Admit a bounded host window; browser and native callers may share a small burst."""
+    """Admit a bounded host window; browser callers may share a small burst."""
 
     def __init__(self, intervals_s=HOST_BACKOFF_INTERVALS_S,
                  clock=time.monotonic) -> None:
@@ -181,9 +182,9 @@ class HostThrottleBusy(Exception):
 HOST_THROTTLE = HostThrottle()
 
 
-def admit_host(host: str, *, browser_burst: bool = False) -> None:
+def admit_host(host: str, *, browser_burst: bool = False, native_client: bool = False) -> None:
     """Apply the shared remote-host admission boundary before connect."""
-    if host in _UNTHROTTLED_HOSTS:
+    if native_client or host in _UNTHROTTLED_HOSTS:
         return
     if browser_burst:
         HOST_THROTTLE.admit(host, burst=8)
@@ -193,9 +194,9 @@ def admit_host(host: str, *, browser_burst: bool = False) -> None:
 
 def connect_upstream(host: str, port: int,
                      dial_addresses: tuple[str, ...], *,
-                     browser_burst: bool = False) -> socket.socket:
+                     browser_burst: bool = False, native_client: bool = False) -> socket.socket:
     """Admit once, then try vetted numeric addresses without resolving again."""
-    admit_host(host, browser_burst=browser_burst)
+    admit_host(host, browser_burst=browser_burst, native_client=native_client)
     for address in dial_addresses:
         try:
             return socket.create_connection((address, port), timeout=10)
@@ -449,9 +450,9 @@ def handle(client: socket.socket, addr, browser_listener: bool = False) -> None:
             deny(client, "<malformed>", "bad_request")
             return
         method, target, _ = parts
-        # Native Chromium shares the turn container with terminal tools. Reuse
-        # the existing browser allowance only for a valid host-owned Hermes row.
-        browser_burst = browser_listener or client_record(addr[0], "hermes") is not None
+        # Native Chromium shares the turn container with terminal tools. Exempt
+        # only a valid host-owned Hermes row from the connection throttle.
+        native_client = client_record(addr[0], "hermes") is not None
 
         if method in {"CONNECT", "POLICY"}:
             if method == "POLICY" and not browser_listener:
@@ -486,7 +487,7 @@ def handle(client: socket.socket, addr, browser_listener: bool = False) -> None:
                 return
             try:
                 upstream = connect_upstream(host, port, dial_addresses,
-                                            browser_burst=browser_burst)
+                                            browser_burst=browser_listener, native_client=native_client)
             except HostThrottleBusy as e:
                 throttle(client, addr[0], host, e.retry_after_s, correlation)
                 return
@@ -547,7 +548,7 @@ def handle(client: socket.socket, addr, browser_listener: bool = False) -> None:
         new_request += "\r\n"
         try:
             upstream = connect_upstream(host, port, dial_addresses,
-                                            browser_burst=browser_burst)
+                                            browser_burst=browser_listener, native_client=native_client)
         except HostThrottleBusy as e:
             throttle(client, addr[0], host, e.retry_after_s, correlation)
             return

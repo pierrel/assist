@@ -25,13 +25,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
-        if self.path == "/app.js":
+        if self.path.startswith("/app.js"):
             body, kind = b"window.fixtureScript=true", "application/javascript"
-        elif self.path == "/style.css":
+        elif self.path.startswith("/style.css"):
             body, kind = b"body{color:rgb(12,34,56)}", "text/css"
         else:
-            body = (b'<html><head><link rel="stylesheet" href="/style.css">'
-                    b'<script src="/app.js"></script></head><body>fixture</body></html>')
+            body = ("<html><head>" + "".join(
+                f'<link rel="stylesheet" href="/style.css?i={i}">'
+                f'<script src="/app.js?i={i}"></script>' for i in range(8))
+                + "</head><body>fixture</body></html>").encode()
             kind = "text/html"
         self.send_response(200)
         self.send_header("Content-Type", kind)
@@ -133,7 +135,8 @@ try:
             assert page["url"] == row["url"] and page["script"] is True, page
             assert page["color"] == "rgb(12, 34, 56)", page
             resources = {item["name"].rsplit("/", 1)[-1]: item["status"] for item in page["resources"]}
-            assert resources.get("app.js") == 200 and resources.get("style.css") == 200, page
+            expected = {f"{name}?i={i}" for name in ("app.js", "style.css") for i in range(8)}
+            assert all(resources.get(name) == 200 for name in expected), page
         denied = [row for row in outcomes if "denied" in row]
         assert len(denied) == 1 and "403" in denied[0]["denied"], outcomes
         proxy_log = proxy.logs().decode()

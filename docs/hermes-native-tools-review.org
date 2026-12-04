@@ -123,25 +123,31 @@ production-priority admission; no such run is claimed here.
 
 Actual-proxy testing subsequently found that the ordinary single-connection
 budget caused HTTP script/style429 responses and an HTTPS HTTP/1.1 second
-CONNECT failure. Native Hermes turn containers now reuse the existing browser
-eight-connection allowance on the current listener when their host-owned
-attribution row is valid. This includes native terminal connections because
-they share the container. The shared host windows, destination approvals and
-model/control denials remain unchanged; no new route or browser framework is
+CONNECT failure. Reusing the existing eight-connection allowance corrected the small fixture,
+but a sixteen-resource HTTP page still lost scripts to429 responses. Native
+Hermes turn containers therefore bypass the connection throttle on the current
+listener when their host-owned attribution row is valid. This includes native terminal connections because
+they share the container. Destination approvals and model/control denials remain unchanged; other
+clients retain their existing shared host windows; no new route or browser framework is
 introduced. Missing, malformed, ordinary and Pi attribution do not receive the
-native allowance. The proxy fingerprint changes with this policy.
+native exemption. The proxy fingerprint changes with this policy.
 
 [[file:../scripts/check-hermes-browser-egress.py][The actual-proxy browser check]] creates a disposable internal Docker network,
-serves HTTP and HTTPS HTTP/1.1 pages with external same-host script/stylesheet
-resources, and runs native Chromium. It requires script/CSS effects, resource
+serves HTTP and HTTPS HTTP/1.1 pages with sixteen external same-host
+script/stylesheet resources, and runs native Chromium. It requires script/CSS effects, resource
 200 responses and a denied destination403. The known fixture certificate is
 allowed only in its temporary profile, never in product configuration. This is
 mechanism coverage with no model inference or public service access; it does
 not establish universal website compatibility. Ten additional socket-level
-cases prove the native eight versus other-client one connection allowance for
+cases admit twelve native connections versus one for each other client type for
 both HTTP and CONNECT.
-The actual-browser checker fails on the prior proxy and passes on corrected
-proxy =4b811bd66904= with native runtime =99e4a05c230b=. The actual-proxy
-search/model/control matrix also passes, and the expanded related panel passes
-234 tests. Focused correctness/security/liveness and separate documentation/
-simplicity review found no additional defects.
+The initial two-resource actual-browser checker failed on the original proxy
+and passed on intermediate proxy =4b811bd66904= with native runtime
+=99e4a05c230b=. The strengthened sixteen-resource checker also detects that
+intermediate proxy's remaining HTTP limitation. The actual-proxy search/model/
+control matrix and expanded 234-test related panel passed for that intermediate
+change. The final native-only exemption passes the strengthened HTTP/HTTPS
+checker on proxy =6f60592830da= with native runtime =99e4a05c230b=, the
+actual-proxy search/model/control matrix and all 234 related tests (9.59 seconds).
+Focused correctness/security/liveness and separate documentation/simplicity
+review of the exemption and strengthened fixture found no additional defects.

@@ -77,8 +77,9 @@ where reliability is harder than with frontier APIs.
   before any page command; agent tools cannot use that control channel.
   Approved browser resources can make up to eight parallel connections per
   shared host backoff window. Positively attributed Hermes turn containers
-  share that allowance for native Chromium and terminal traffic; other shell
-  clients retain their single-connection limit.
+  bypass this connection throttle for native Chromium and terminal traffic;
+  other shell clients retain their single-connection limit. Destination
+  approvals and model/control denials still apply to every native connection.
   Browser and shell destinations follow the same
   operator allowlist and exact thread/host/port grants, subject to the permanent
   control-service destination denial; page content

@@ -987,11 +987,11 @@ def test_browser_script_connections_share_a_bounded_parallel_window(proxy_mod):
     assert error.value.retry_after_s == 4
 
 
-@pytest.mark.parametrize("kind,expected", [("hermes", 8), ("sandbox", 1),
+@pytest.mark.parametrize("kind,expected", [("hermes", 12), ("sandbox", 1),
                                            ("pi", 1), (None, 1), ("invalid", 1)])
 @pytest.mark.parametrize("request_line", ["CONNECT pypi.org:443 HTTP/1.1",
                                          "GET http://pypi.org/resource HTTP/1.1"])
-def test_native_client_reuses_browser_burst_without_widening_other_clients(
+def test_native_client_bypasses_throttle_without_widening_other_clients(
         proxy_mod, tmp_path, monkeypatch, kind, expected, request_line):
     if kind == "invalid":
         (tmp_path / "client-map.json").write_text(json.dumps({
@@ -1007,7 +1007,7 @@ def test_native_client_reuses_browser_burst_without_widening_other_clients(
         raise OSError("fixture stops after admission")
 
     monkeypatch.setattr(socket, "create_connection", connect)
-    for _ in range(9):
+    for _ in range(12):
         client, peer = socket.socketpair()
         try:
             peer.sendall((request_line + "\r\n\r\n").encode())

@@ -231,9 +231,9 @@ in both views. An ID shown in only one view keeps that meaning.
   operator-controlled migration after their attached generations stop. The
   [[file:browser-site-compatibility.org][browser view]] describes this branch's
   bounded browser connection burst and the retained destination policy.
-  Positively attributed native Hermes turn containers reuse the same eight
-  connections per shared host window on the existing listener, covering native
-  Chromium and terminal traffic. Other shell clients retain their existing
+  Positively attributed native Hermes turn containers bypass connection
+  throttling on the existing listener, covering native Chromium and terminal
+  traffic. Other shell clients retain their existing
   single-connection allowance; destination authorization remains unchanged.
 - *C14 Domain Git remote.* [[file:../assist/thread_git.py][ThreadGit]] and
   [[file:../assist/git_sync.py][git_sync.py]] prepare and verify publication of
