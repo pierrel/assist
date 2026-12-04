@@ -1071,6 +1071,37 @@ class TestSandboxManager(TestCase):
         self.assertTrue(kwargs["browser_capable"])
 
     @patch('assist.sandbox.DockerSandboxBackend')
+    def test_native_search_receives_only_its_selected_host_key(self, _backend):
+        from assist.browser import authority
+        from assist.browser.manager import BrowserManager
+        from assist.run_service import RunService
+        tid = "native-search"
+        work = os.path.join(self.temp_dir, tid, "domain")
+        os.makedirs(work)
+        authority.mark_new_thread(self.temp_dir, tid)
+        run = RunService(self.temp_dir).create(tid, "hermes", "fixture")
+        client = MagicMock()
+        container = MagicMock(id="native-generation", status="running")
+        container.logs.return_value = (b"egress-proxy: listening on 0.0.0.0:8888\n"
+                                       b"egress-proxy: listening on 0.0.0.0:8889\n")
+        self._attached_proxy(container, client)
+        client.containers.run.return_value = container
+        with patch.dict(os.environ, {"TAVILY_API_KEY": "fixture-key",
+                                    "TAVILY_BASE_URL": "https://unselected.example.test",
+                                    "EMAIL_API_KEY": "unrelated-fixture-key"}), \
+             patch.object(SandboxManager, '_get_docker_client', return_value=client), \
+             patch.object(BrowserManager, 'reconcile_startup', return_value=True), \
+             patch.object(BrowserManager, 'confirm_owner_stopped', return_value=True):
+            SandboxManager.get_hermes_sandbox_backend(
+                work, agent_dir=os.path.join(self.temp_dir, tid, "agent"),
+                control_dir=os.path.join(self.temp_dir, "control"),
+                thread_scope=(self.temp_dir, tid), owner_run_id=run.id)
+        env = client.containers.run.call_args.kwargs["environment"]
+        self.assertEqual(env["TAVILY_API_KEY"], "fixture-key")
+        self.assertNotIn("TAVILY_BASE_URL", env)
+        self.assertNotIn("EMAIL_API_KEY", env)
+
+    @patch('assist.sandbox.DockerSandboxBackend')
     def test_get_sandbox_backend_does_not_forward_host_only_configuration(self, mock_backend_cls):
         test_path = os.path.join(self.temp_dir, "domain")
         os.makedirs(test_path)

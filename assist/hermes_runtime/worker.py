@@ -23,6 +23,7 @@ _MAX_BODY = 2 * 1024 * 1024
 _CONTROL = "/run/assist-hermes/provider.sock"
 # Capture host routing before native imports load the persistent profile .env.
 _HOST_SEARXNG_URL = os.environ.get("SEARXNG_URL", "")
+_HOST_TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "")
 _HOST_PROXY_ENV = {name: os.environ.get(name) for name in (
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "http_proxy", "https_proxy", "all_proxy", "no_proxy")}
@@ -262,10 +263,14 @@ def main(request_path: str) -> None:
     # unattended denial policy instead of waiting on an invisible stdin prompt.
     config.setdefault("approvals", {}).update(mode="manual", unattended_mode="deny")
     config["command_allowlist"] = []
-    # Use the host's existing search service without native multi-vendor rescue.
-    # URL reading remains native browser/terminal work, not a cloud extract tool.
-    config.setdefault("web", {}).update(backend="searxng", search_backend="searxng",
+    # Tavily is temporary: SearXNG's upstream engines returned rate limits and
+    # CAPTCHAs. Prefer a proven reliable replacement; track the exit in roadmap.org.
+    # Use the native keyed provider without multi-vendor or keyless rescue.
+    # Native extraction and browser/terminal reading keep their upstream workflows.
+    config.setdefault("web", {}).update(backend="tavily", search_backend="tavily",
+                                       extract_backend="tavily",
                                        keyless_fallback=False, keyless_rescue=False)
+    config["web"].setdefault("provider_tier", {})["tavily"] = "paid"
     if "browser" in request.get("toolsets", ()):
         # Native Chromium stays container-local and uses the same attributed egress
         # route as shell tools. Its CDP client reaches loopback independently.
@@ -311,6 +316,8 @@ def main(request_path: str) -> None:
     # Native startup loads this profile's .env. Keep its saved preferences, but
     # do not let saved routing replace host search or attach a remote browser.
     os.environ["SEARXNG_URL"] = _HOST_SEARXNG_URL
+    os.environ["TAVILY_API_KEY"] = _HOST_TAVILY_API_KEY
+    os.environ["TAVILY_BASE_URL"] = "https://api.tavily.com"
     for name, value in _HOST_PROXY_ENV.items():
         if value is None:
             os.environ.pop(name, None)

@@ -2,25 +2,31 @@
 
 * Outcome
 
-The native preview selects search, browser, TODO and session-search groups in
+The native preview selects web (search/extract), browser, TODO and session-search groups in
 addition to its existing file, terminal, skill, memory and delegation groups.
 It retains the pinned Hermes prompts, bundled research skills, native tool
 descriptions, availability checks, deferred discovery and inline children.
 
 This implements the research/browser subset proposed in
 [[file:2026-12-03-hermes-capability-audit.org][the historical audit]]. The audit remains unchanged. No upstream upgrade,
-new extraction vendor, account transport, autonomous scheduler or interactive
-approval adapter is introduced. Native =execute_code= proved unavailable under
+autonomous scheduler or interactive approval adapter is introduced. Tavily is
+now an explicitly temporary native search/extract provider; ordinary live
+SearXNG queries returned no results under upstream rate limits/CAPTCHAs. Native =execute_code= proved unavailable under
 the existing unattended-deny policy, so it is excluded; terminal Python remains
 available through its existing native command checks.
 
 * Ownership and configuration
 
-[[file:../assist/hermes_runtime.py][The host request]] selects native groups rather than =hermes-api-server=,
-because that composite cannot exclude =web_extract= without also removing
-search. [[file:../assist/sandbox_manager.py][SandboxManager]] passes only the configured search URL as
-=SEARXNG_URL=, using its existing localhost rewrite and attributed proxy.
-No generic application environment or host credentials are added.
+[[file:../assist/hermes_runtime.py][The host request]] selects supported native groups rather than the full
+=hermes-api-server= composite. The original =search= group deliberately excluded
+=web_extract= because SearXNG has no extraction backend. Native Tavily supplies
+both transports, so =web= now restores the stock research source-reading path.
+[[file:../assist/sandbox_manager.py][SandboxManager]] passes only =TAVILY_API_KEY= as the native search credential;
+there is no broad application environment or credentials mount. The worker
+restores the host key after dotenv loading, pins the official Tavily endpoint
+and selects the native keyed tier. Only =api.tavily.com= is added to the existing
+egress allowlist. Prefer replacing this temporary dependency when the
+observable search/extraction exit criteria in [[file:../roadmap.org][the roadmap]] pass.
 
 The first managed check of the actual search service returned HTTP 403:
 the proxy's ordinary-only host-gateway rule also blocked SearXNG. The correction
@@ -43,8 +49,8 @@ restart. Focused correctness/security and separate documentation review found
 no defects. These checks establish bind configuration, not host firewall policy
 or actual service reachability.
 
-[[file:../assist/hermes_runtime/worker.py][The worker]] selects native SearXNG and disables keyless fallback/rescue.
-Native browser/terminal tools read pages. It selects local Chromium and clears
+[[file:../assist/hermes_runtime/worker.py][The worker]] selects native keyed Tavily and disables keyless fallback/rescue.
+Native extraction and browser/terminal tools read pages. It selects local Chromium and clears
 effective CDP environment overrides after native dotenv loading, preserving
 the profile file. The host search URL is captured before native imports and
 restored afterward so saved dotenv routing cannot replace it. The same applies
@@ -70,11 +76,15 @@ The existing headless mode and native session continuity remain intact.
 
 [[file:../scripts/check-hermes-tools.py][The isolated native check]] runs the actual worker configuration and
 constructor with metadata-only model responses. It checks native tool visibility
-and inherited child tools, recalled fixture history, SearXNG success and 503
-without external rescue, actual Chromium JavaScript and input, viewport and
+and inherited child tools, recalled fixture history, native Tavily success and
+503 without external rescue, native extraction, actual Chromium JavaScript and input, viewport and
 proxy denial. Synthetic stale search/CDP settings and string-form Chromium arguments
 exercise profile compatibility. It uses Docker =network:none=, a local synthetic
-HTTP proxy, temporary profile data and no inference. Container removal is owned
+HTTP proxy, temporary profile data and no inference. Tavily transport and the
+fixture extraction URL's DNS safety result are synthetic, so this never uses a
+paid account. It checks the native request endpoint/keyed mode and host-key
+precedence; actual paid search/extract through the managed generation is a
+separate deployment acceptance check. Container removal is owned
 by =docker run --init --rm=; the outer invocation must have a bounded timeout.
 
 The initial affected mocked Hermes and sandbox panel passed 99 tests. The native
@@ -180,3 +190,13 @@ The corrected image =d2cba3d9ed44= passes that native fixture and the actual-pro
 sixteen-resource HTTP/HTTPS check; all 234 related tests pass (9.62 seconds).
 Focused correctness/security/liveness and separate documentation/simplicity
 review found no additional defects.
+
+The temporary Tavily follow-up passes 310 related mocked tests (9.78 seconds),
+including native credential scoping. Image =b4bec7da6eee= passes the native
+constructor/provider fixture and actual-proxy sixteen-resource HTTP/HTTPS
+check. The fixture covers saved extraction-backend/free-tier conflicts,
+host-key precedence, keyed search/extraction, backend failure and missing-key
+refusal without anonymous requests. Local review corrected one important
+saved-extraction override and two stale descriptions; affected rereview is
+clear. Real paid search/extraction and deployment qualification remain separate
+deployment-owner work; no model or paid account call was made for these tests.

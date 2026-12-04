@@ -779,6 +779,7 @@ class SandboxManager:
             if hermes_control_dir is not None:
                 sandbox_env.update({"HERMES_HOME": "/agent/hermes",
                                     "SEARXNG_URL": _rewrite_localhost(os.environ.get("ASSIST_SEARCH_URL", "")),
+                                    "TAVILY_API_KEY": os.environ.get("TAVILY_API_KEY", ""),
                                     "HERMES_DISABLE_LAZY_INSTALLS": "1",
                                     "PYTHONDONTWRITEBYTECODE": "1",
                                     "TERMINAL_ENV": "local", "TERMINAL_CWD": "/workspace",

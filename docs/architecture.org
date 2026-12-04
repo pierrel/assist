@@ -445,11 +445,13 @@ their explicit summary handoff creates an independent Deep Agents thread.
 - *C26 Pinned native Hermes.* [[file:../assist/hermes_runtime/worker.py][The worker]]
   runs the complete pinned upstream runtime inside C10, with native prompts,
   file/terminal tools, skills, memory, compression and joined delegation.
-  Native search, Chromium browsing, TODOs and same-profile session search are
+  Native web search/extraction, Chromium browsing, TODOs and same-profile session search are
   selected through native toolsets and retain native availability/deferral.
-  C10 supplies the configured SearXNG URL and proxy; C26 selects SearXNG without
-  external rescue and routes Chromium through C13. URL extraction uses native
-  browser/terminal work. No separate native browser lifecycle or human-control
+  C10 supplies only the selected Tavily key as a search credential and the
+  attributed proxy. C26 temporarily selects native keyed Tavily search/extract
+  without keyless fallback/rescue; current SearXNG upstream rate limits and
+  CAPTCHAs motivate this temporary dependency (exit criteria in roadmap.org).
+  Native Chromium and browser/terminal reading remain available through C13. No separate native browser lifecycle or human-control
   adapter is introduced. The default native window is 1365×900; input helpers
   remain native, without a minimum action-spacing guarantee.
   C10 passes C13 a trusted exact local search authority only when it is distinct

@@ -298,16 +298,20 @@ Snapshot reads and background probes do not clear notifications.
   A first-turn cleanup failure does not discard accepted
   follow-up messages. Git diffs and Merge remain available;
   the Deep Agents Review action is not offered for native threads.
-  Native tools include files, terminal, skills, memory, helpers, search,
+  Native tools include files, terminal, skills, memory, helpers, native web search/extraction,
   browser automation, TODOs and session search within this thread's Hermes
-  profile. Search uses the configured `ASSIST_SEARCH_URL` SearXNG service;
-  the host URL overrides saved profile routing without editing the saved dotenv file.
+  profile. Native search and extraction temporarily use keyed Tavily because
+  live SearXNG queries returned no results under upstream rate limits/CAPTCHAs.
+  Prefer a proven reliable replacement; the exit criteria are in `roadmap.org`.
+  Only `TAVILY_API_KEY` is passed as a native search credential. The official
+  Tavily endpoint and host key override saved provider routing without editing
+  the saved dotenv file; missing keys do not select anonymous/keyless service.
   Host proxy and `NO_PROXY` settings also override saved routing, including
   lowercase aliases, so profile exclusions cannot bypass attributed egress.
   Saved Chromium PAC and proxy auto-detection flags yield to the host proxy,
   alongside other explicit proxy overrides.
-  Native external fallback/rescue is disabled. Page reading uses native
-  browser/terminal tools; no cloud extraction backend is exposed. Chromium
+  Native external fallback/rescue is disabled. Page reading can use native
+  Tavily extraction or browser/terminal tools. Chromium
   runs inside the turn container through its existing egress proxy, with a
   1365×900 window unless the native profile already selects a window size.
   Native input helpers remain unchanged. The pinned runtime has no native

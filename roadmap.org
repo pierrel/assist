@@ -1505,6 +1505,16 @@ server round-trip (no fetch/endpoint). Purely in-browser filter of the loaded
 list against the query.
 
 * Search
+** TODO Replace temporary Tavily dependency for native Hermes when reliable
+Tavily is a temporary native provider because ordinary SearXNG queries reached
+the service but returned no results under upstream rate limits and CAPTCHAs.
+Prefer getting off Tavily when an alternative is proven, without replacing
+Hermes's native research skills or adding silent provider fallback.
+Exit acceptance: through the actual managed native container and attributed
+proxy, representative ordinary queries return relevant nonempty results and
+official source bodies can be read reliably across repeated bursts. Verify
+honest backend failures, existing destination/model/control denials and no
+hidden vendor/keyless rescue before removing the Tavily key/allowlist dependency.
 ** TODO Specific search types (science, weather, ...) — agent routes by question intent
 Today =search_internet= is one generic web search. Add MORE SPECIFIC search types the agent
 picks based on the question, instead of mixing everything into the general web search:

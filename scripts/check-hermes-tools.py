@@ -1,27 +1,31 @@
 """Exercise native tools and Chromium in a network:none container, without inference.
 
-Mount this script and the candidate worker into the pinned Hermes image. All
-search/page traffic uses a local synthetic proxy; no provider or account is used.
+Mount this script and the candidate worker into the pinned Hermes image. Native
+search/extraction use a synthetic transport; browser pages use a local proxy.
+No real provider account or model is used.
 The actual worker config and native constructor run before the scripted checks.
 """
 import http.server
+import httpx
+import asyncio
 import importlib.util
 import json
 import os
 from pathlib import Path
 import tempfile
 import threading
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import hermes_yaml as yaml
 
 
 root = Path(tempfile.mkdtemp(prefix="hermes-tools-"))
-(root / "config.yaml").write_text('browser:\n  chromium_args: "--lang=en-US\\n--disable-notifications"\n')
+(root / "config.yaml").write_text('web:\n  extract_backend: searxng\n  provider_tier:\n    tavily: free\nbrowser:\n  chromium_args: "--lang=en-US\\n--disable-notifications"\n')
 saved_env = ("no_proxy=*\nNO_PROXY=*\n"
              "http_proxy=http://stale.fixture.test:1\nhttps_proxy=http://stale.fixture.test:1\n"
              "HTTP_PROXY=http://stale.fixture.test:1\nHTTPS_PROXY=http://stale.fixture.test:1\n"
              "ALL_PROXY=http://stale.fixture.test:1\nall_proxy=http://stale.fixture.test:1\n"
              "SEARXNG_URL=http://stale.fixture.test:8890\n"
+             "TAVILY_API_KEY=stale-fixture-key\nTAVILY_BASE_URL=http://stale.fixture.test\n"
              "BROWSER_CDP_URL=http://stale.fixture.test:9222\nBU_CDP_URL=http://stale.fixture.test:9222\n")
 (root / ".env").write_text(saved_env)
 os.environ.update(HERMES_HOME=str(root), HERMES_SESSION_PLATFORM="api_server",
@@ -39,13 +43,6 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         if self.path == "/proxy.pac":
             body = b'function FindProxyForURL(url, host) { return "DIRECT"; }'
             content_type = "application/x-ns-proxy-autoconfig"
-        elif self.path.startswith("http://search.fixture.test/search?"):
-            if "fail" in self.path:
-                self.send_error(503)
-                return
-            body = json.dumps({"results": [{"url": "http://page.fixture.test/",
-                "title": "Synthetic source", "content": "native-search-evidence", "score": 1}]}).encode()
-            content_type = "application/json"
         elif self.path == "http://page.fixture.test/":
             body = b"<body><input id='name'><script>document.body.append(['native','browser','evidence'].join('-'))</script></body>"
             content_type = "text/html"
@@ -63,7 +60,7 @@ proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
 threading.Thread(target=proxy.serve_forever, daemon=True).start()
 os.environ.update(HTTP_PROXY=f"http://127.0.0.1:{proxy.server_port}",
                   HTTPS_PROXY=f"http://127.0.0.1:{proxy.server_port}",
-                  SEARXNG_URL="http://search.fixture.test")
+                  SEARXNG_URL="http://search.fixture.test", TAVILY_API_KEY="host-fixture-key")
 host_proxy_env = {name: os.environ.get(name) for name in (
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "http_proxy", "https_proxy", "all_proxy", "no_proxy")}
@@ -95,7 +92,7 @@ from run_agent import AIAgent
 
 
 def conversation(agent, *_args, **_kwargs):
-    from tools.web_tools import web_search_tool
+    from tools.web_tools import web_search_tool, web_extract_tool
     from tools.browser_use_cli import browser_exec
     from tools.delegate_tool_toolsets import _resolve_child_toolsets
     import model_tools
@@ -104,15 +101,15 @@ def conversation(agent, *_args, **_kwargs):
     names = {t["function"]["name"] for t in model_tools.get_tool_definitions(
         enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets,
         quiet_mode=True, skip_tool_search_assembly=True)}
-    required = {"web_search", "browser_exec", "todo_list", "session_search",
+    required = {"web_search", "web_extract", "browser_exec", "todo_list", "session_search",
                 "read_file", "terminal", "skill_view", "memory", "delegate_task"}
     assert required <= names, required - names
-    assert not names & {"web_extract", "execute_code", "cronjob_manage", "clarify", "manage_connections", "vision_analyze"}
+    assert not names & {"execute_code", "cronjob_manage", "clarify", "manage_connections", "vision_analyze"}
     child_enabled, child_disabled = _resolve_child_toolsets(agent, None, "leaf")
     children = {t["function"]["name"] for t in model_tools.get_tool_definitions(
         enabled_toolsets=child_enabled, disabled_toolsets=child_disabled,
         quiet_mode=True, skip_tool_search_assembly=True)}
-    assert {"web_search", "browser_exec", "todo_list", "session_search"} <= children
+    assert {"web_search", "web_extract", "browser_exec", "todo_list", "session_search"} <= children
     agent._session_db.create_session("saved-note", "api_server")
     agent._session_db.append_message("saved-note", "user", "native-history-evidence")
     from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
@@ -124,12 +121,44 @@ def conversation(agent, *_args, **_kwargs):
     assert "--lang=en-US" in config["browser"]["chromium_args"]
     assert "--disable-notifications" in config["browser"]["chromium_args"]
     assert os.environ["SEARXNG_URL"] == "http://search.fixture.test"
-    search = web_search_tool("fixture")
-    assert "native-search-evidence" in search, search
-    assert {name: os.environ.get(name) for name in host_proxy_env} == host_proxy_env
-    failure = web_search_tool("fail")
+    assert config["web"]["search_backend"] == "tavily"
+    assert config["web"]["extract_backend"] == "tavily"
+    assert config["web"]["provider_tier"]["tavily"] == "paid"
+    calls = []
+
+    def tavily_post(url, *, json, timeout, headers):
+        assert headers.get("Authorization") == "Bearer host-fixture-key"
+        assert "X-Tavily-Access-Mode" not in headers
+        if url == "https://api.tavily.com/extract":
+            calls.append("extract")
+            return httpx.Response(200, json={"results": [{"url": json["urls"][0],
+                "raw_content": "native-extract-evidence"}]})
+        assert url == "https://api.tavily.com/search"
+        calls.append(json["query"])
+        if json["query"] == "fail":
+            return httpx.Response(503, json={"detail": "fixture service unavailable"})
+        return httpx.Response(200, json={"results": [
+            {"title": "Synthetic source", "url": "http://page.fixture.test/",
+             "content": "native-search-evidence"}]})
+
+    # Exercise the pinned provider/parser with a synthetic transport, never a paid call.
+    with patch("httpx.post", side_effect=tavily_post) as transport:
+        search = web_search_tool("fixture")
+        assert "native-search-evidence" in search, search
+        failure = web_search_tool("fail")
+        # DNS safety is separately tested; keep this synthetic provider fixture offline.
+        with patch("tools.web_tools.async_is_safe_url", new=AsyncMock(return_value=True)):
+            extracted = asyncio.run(web_extract_tool(
+                ["https://docs.python.org/3/library/unittest.html"], char_limit=1000))
+        assert "native-extract-evidence" in extracted, extracted
+        with patch.dict(os.environ, {"TAVILY_API_KEY": ""}):
+            missing = json.loads(web_search_tool("missing-key"))
+        assert missing.get("success") is False, missing
+        assert transport.call_count == 3
     assert "error" in failure.lower(), failure
-    assert all(url.startswith("http://search.fixture.test/") for url in requests), requests
+    assert calls == ["fixture", "fail", "extract"], calls
+    assert {name: os.environ.get(name) for name in host_proxy_env} == host_proxy_env
+    assert requests == [], requests
     # Run model-written code through the actual native browser-harness and JS engine.
     result = browser_exec("new_tab('http://page.fixture.test/')\nwait_for_load()\nfill_input('#name', 'Sam')\nprint(js('({text:document.body.innerText,value:document.querySelector(\"#name\").value,width:innerWidth,height:innerHeight})'))", timeout_s=30)
     assert "native-browser-evidence" in str(result), result
@@ -149,7 +178,7 @@ def conversation(agent, *_args, **_kwargs):
 
 request = root / "request.json"
 request.write_text(json.dumps({"model": "fixture", "session_id": "native-tool-check", "prompt": "fixture",
-    "toolsets": ["file", "terminal", "skills", "memory", "delegation", "search", "browser", "todo",
+    "toolsets": ["file", "terminal", "skills", "memory", "delegation", "web", "browser", "todo",
                  "session_search"]}))
 try:
     with patch.object(AIAgent, "run_conversation", conversation):
