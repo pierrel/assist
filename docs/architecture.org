@@ -441,6 +441,13 @@ their explicit summary handoff creates an independent Deep Agents thread.
 - *C26 Pinned native Hermes.* [[file:../assist/hermes_runtime/worker.py][The worker]]
   runs the complete pinned upstream runtime inside C10, with native prompts,
   file/terminal tools, skills, memory, compression and joined delegation.
+  Native search, Chromium browsing, TODOs and same-profile session search are
+  selected through native toolsets and retain native availability/deferral.
+  C10 supplies the configured SearXNG URL and proxy; C26 selects SearXNG without
+  external rescue and routes Chromium through C13. URL extraction uses native
+  browser/terminal work. No separate native browser lifecycle or human-control
+  adapter is introduced. The default native window is 1365×900; input helpers
+  remain native, without a minimum action-spacing guarantee.
   Native SessionDB and preferences persist in C9's isolated =/agent/hermes=.
   Before agent construction, native =sync_skills= seeds the bundled library into
   that profile using Hermes's manifest and preference-preserving update rules.
@@ -464,8 +471,8 @@ their explicit summary handoff creates an independent Deep Agents thread.
   separate queue, receipt store or native model loop is introduced.
   No native worker starts another Run. Resolved egress cards may enqueue one
   host-owned native follow-up through C4; native helpers share the parent thread's
-  cards and do not use Deep Agents checkpoints. Browser/search/interactive command approval
-  transports are not enabled; native unattended command approval denies a
+  cards and do not use Deep Agents checkpoints. Interactive command approval
+  transport and =execute_code= are not enabled; native unattended command approval denies a
   gated operation instead of waiting on an invisible prompt.
 
 The native image is built with [[file:../dockerfiles/Dockerfile.hermes-runtime][Dockerfile.hermes-runtime]].

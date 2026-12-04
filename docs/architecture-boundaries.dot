@@ -34,6 +34,7 @@ digraph Boundaries {
   C25 -> C8 [label="existing lifecycle authority"];
   C25 -> C26 [label="start / model drain / resume / verified stop"];
   C26 -> C24 [label="model + bound egress requests"];
+  C26 -> C13 [label="native search + Chromium HTTP proxy"];
   C24 -> C8 [label="existing egress approval authority"];
   C24 -> C12 [label="admitted exact generation only"];
   C26 -> C9 [label="native history + workspace", style=dashed];

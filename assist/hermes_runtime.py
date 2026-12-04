@@ -84,7 +84,10 @@ class HermesRuntimeManager:
                 "work_id": run.work_id,
                 "system_message": os.environ.get("ASSIST_HERMES_SYSTEM_MESSAGE", ""),
                 "egress_tools": schemas,
-                "toolsets": ["file", "terminal", "skills", "memory", "delegation"]
+                # Native groups keep availability checks and child inheritance.
+                # Search-only avoids advertising an unconfigured extract provider.
+                "toolsets": ["file", "terminal", "skills", "memory", "delegation",
+                             "search", "browser", "todo", "session_search"]
                             + (["assist_egress"] if schemas else [])}))
             relay.start()
             turn.backend = self.sandboxes.get_hermes_sandbox_backend(

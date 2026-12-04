@@ -295,7 +295,16 @@ Snapshot reads and background probes do not clear notifications.
   A first-turn cleanup failure does not discard accepted
   follow-up messages. Git diffs and Merge remain available;
   the Deep Agents Review action is not offered for native threads.
-  Available tools are files, terminal, skills, memory and helpers. When egress
+  Native tools include files, terminal, skills, memory, helpers, search,
+  browser automation, TODOs and session search within this thread's Hermes
+  profile. Search uses the configured `ASSIST_SEARCH_URL` SearXNG service;
+  native external fallback/rescue is disabled. Page reading uses native
+  browser/terminal tools; no cloud extraction backend is exposed. Chromium
+  runs inside the turn container through its existing egress proxy, with a
+  1365×900 window unless the native profile already selects a window size.
+  Native input helpers remain unchanged. The pinned runtime has no native
+  minimum action-spacing setting; no pacing guarantee is added.
+  When egress
   approvals are configured, native tools can list destinations, request one or
   up to three exact host/port grants, and revoke a thread grant. Requests use the
   existing browser and phone-API approval cards. **Deployment of native egress
@@ -314,8 +323,8 @@ Snapshot reads and background probes do not clear notifications.
   carries the recorded task and decisions. Native helpers share their parent
   thread's cards; they finish rather than waiting on a Deep Agents checkpoint.
   Grants are thread scoped and may be used by later turns of that thread.
-  Internal host-model access remains unavailable. Native browser, web search and
-  interactive command approvals are unavailable; commands requiring approval
+  Internal host-model access remains unavailable. Native interactive command
+  approvals and `execute_code` are unavailable; commands requiring approval
   are denied. Turn completion and accepted cancellation stop the entire sandbox before Git
   publication, including still-running background jobs marked `persist_on_release`.
   Those jobs can survive native agent cleanup, but cannot outlive this preview's
@@ -362,6 +371,9 @@ Repeat the deterministic capability checks with the project Python environment:
 python scripts/check-hermes-native.py
 docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
   -v "$PWD/scripts/check-hermes-skills.py:/tmp/check.py:ro" \
+  assist-hermes-runtime /tmp/check.py
+docker run --init --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
+  -v "$PWD/scripts/check-hermes-tools.py:/tmp/check.py:ro" \
   assist-hermes-runtime /tmp/check.py
 python dockerfiles/check-native-model-egress.py --proxy-image assist-egress-proxy
 docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python \

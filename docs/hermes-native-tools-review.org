@@ -1,0 +1,71 @@
+#+title: Native Hermes tools: implementation and review
+
+* Outcome
+
+The native preview selects search, browser, TODO and session-search groups in
+addition to its existing file, terminal, skill, memory and delegation groups.
+It retains the pinned Hermes prompts, bundled research skills, native tool
+descriptions, availability checks, deferred discovery and inline children.
+
+This implements the research/browser subset proposed in
+[[file:2026-12-03-hermes-capability-audit.org][the historical audit]]. The audit remains unchanged. No upstream upgrade,
+new extraction vendor, account transport, autonomous scheduler or interactive
+approval adapter is introduced. Native =execute_code= proved unavailable under
+the existing unattended-deny policy, so it is excluded; terminal Python remains
+available through its existing native command checks.
+
+* Ownership and configuration
+
+[[file:../assist/hermes_runtime.py][The host request]] selects native groups rather than =hermes-api-server=,
+because that composite cannot exclude =web_extract= without also removing
+search. [[file:../assist/sandbox_manager.py][SandboxManager]] passes only the configured search URL as
+=SEARXNG_URL=, using its existing localhost rewrite and attributed proxy.
+No generic application environment or host credentials are added.
+
+[[file:../assist/hermes_runtime/worker.py][The worker]] selects native SearXNG and disables keyless fallback/rescue.
+Native browser/terminal tools read pages. It selects local Chromium and clears
+effective CDP environment overrides after native dotenv loading, preserving
+the profile file. Native argument normalization is retained before replacing
+proxy-routing arguments. [[file:../dockerfiles/Dockerfile.hermes-runtime][The image]] records its existing Chromium binary
+at Hermes's supported baked-executable path; no browser download is needed.
+All processes remain inside the existing turn container and its exact teardown.
+
+The native Chromium argument interface supplies an ordinary 1365×900 window
+unless the profile already chooses a size. Native =fill_input= uses keyboard
+events with its existing framework compatibility events. No native action
+interval/slow-motion setting was found in the pin or browser-harness 0.1.13.
+The similarly named =human_delay= setting concerns messaging delivery, not
+browser actions. There is no minimum site-observable interval guarantee,
+fingerprint spoofing, challenge solver or custom retry/pacing layer here.
+The existing headless mode and native session continuity remain intact.
+
+* Verification
+
+[[file:../scripts/check-hermes-tools.py][The isolated native check]] runs the actual worker configuration and
+constructor with metadata-only model responses. It checks native tool visibility
+and inherited child tools, recalled fixture history, SearXNG success and 503
+without external rescue, actual Chromium JavaScript and input, viewport and
+proxy denial. A synthetic stale CDP setting and string-form Chromium arguments
+exercise profile compatibility. It uses Docker =network:none=, a local synthetic
+HTTP proxy, temporary profile data and no inference. Container removal is owned
+by =docker run --init --rm=; the outer invocation must have a bounded timeout.
+
+The final affected mocked Hermes and sandbox panel passed 99 tests. The native
+action check passed against image =8d9b58d060aa=, including recalled history,
+rendered text, entered =Sam=, observed width 1365 and proxy-denied navigation.
+The native skill check passed 13 worker startups covering customizations,
+deletions, opt-out, filters and trust. The existing native lifecycle check passed
+with scripted providers, including two fairness parks, retained child/parent
+continuity, steering, command denial and verified generation cleanup.
+The lifecycle run emitted existing dependency finalization warnings after its
+PASS result; its exit status was 0. Mypy is configured but not installed in the
+available project environment; no type-check success is claimed.
+
+Independent correctness/security/liveness review found two important defects:
+native string argument handling and a saved CDP environment override bypassing
+the intended local route. Both were corrected, covered by the action fixture
+and passed scoped rereview. A separate documentation/design/simplicity pass
+found no defects. Two rounds ran; no findings were rejected.
+Real configured SearXNG access, natural model behavior and deployment are not
+established by synthetic checks. The deployment owner verifies the exact live
+composition and configured service route separately.

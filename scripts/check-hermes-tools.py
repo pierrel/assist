@@ -1,0 +1,140 @@
+"""Exercise native tools and Chromium in a network:none container, without inference.
+
+Mount this script and the candidate worker into the pinned Hermes image. All
+search/page traffic uses a local synthetic proxy; no provider or account is used.
+The actual worker config and native constructor run before the scripted checks.
+"""
+import http.server
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+from unittest.mock import patch
+
+
+root = Path(tempfile.mkdtemp(prefix="hermes-tools-"))
+(root / "config.yaml").write_text('browser:\n  chromium_args: "--lang=en-US\\n--disable-notifications"\n')
+saved_env = "BROWSER_CDP_URL=http://stale.fixture.test:9222\nBU_CDP_URL=http://stale.fixture.test:9222\n"
+(root / ".env").write_text(saved_env)
+os.environ.update(HERMES_HOME=str(root), HERMES_SESSION_PLATFORM="api_server",
+                  TERMINAL_ENV="local", TERMINAL_CWD="/workspace",
+                  NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
+requests = []
+
+
+class Proxy(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        requests.append(self.path)
+        if self.path.startswith("http://search.fixture.test/search?"):
+            if "fail" in self.path:
+                self.send_error(503)
+                return
+            body = json.dumps({"results": [{"url": "http://page.fixture.test/",
+                "title": "Synthetic source", "content": "native-search-evidence", "score": 1}]}).encode()
+            content_type = "application/json"
+        elif self.path == "http://page.fixture.test/":
+            body = b"<body><input id='name'><script>document.body.append(['native','browser','evidence'].join('-'))</script></body>"
+            content_type = "text/html"
+        else:
+            self.send_error(403)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+threading.Thread(target=proxy.serve_forever, daemon=True).start()
+os.environ.update(HTTP_PROXY=f"http://127.0.0.1:{proxy.server_port}",
+                  HTTPS_PROXY=f"http://127.0.0.1:{proxy.server_port}",
+                  SEARXNG_URL="http://search.fixture.test")
+
+spec = importlib.util.spec_from_file_location("worker", "/opt/assist/hermes_worker.py")
+worker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(worker)
+worker._register_boundaries = lambda *_args: None
+results = []
+worker.control = lambda path, payload: results.append((path, payload))
+
+
+def metadata_only(self):
+    assert self.command == "GET", "Inference is forbidden in this check"
+    body = json.dumps({"data": [{"id": "fixture", "context_length": 131072}]}).encode()
+    self.send_response(200 if self.path.endswith("models") else 404)
+    self.send_header("Content-Type", "application/json")
+    self.send_header("Content-Length", str(len(body)))
+    self.end_headers()
+    self.wfile.write(body)
+
+
+worker._ProviderBridge._forward = metadata_only
+from run_agent import AIAgent
+
+
+def conversation(agent, *_args, **_kwargs):
+    from tools.web_tools import web_search_tool
+    from tools.browser_use_cli import browser_exec
+    from tools.delegate_tool_toolsets import _resolve_child_toolsets
+    import model_tools
+    import hermes_yaml as yaml
+
+    names = {t["function"]["name"] for t in model_tools.get_tool_definitions(
+        enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets,
+        quiet_mode=True, skip_tool_search_assembly=True)}
+    required = {"web_search", "browser_exec", "todo_list", "session_search",
+                "read_file", "terminal", "skill_view", "memory", "delegate_task"}
+    assert required <= names, required - names
+    assert not names & {"web_extract", "execute_code", "cronjob_manage", "clarify", "manage_connections", "vision_analyze"}
+    child_enabled, child_disabled = _resolve_child_toolsets(agent, None, "leaf")
+    children = {t["function"]["name"] for t in model_tools.get_tool_definitions(
+        enabled_toolsets=child_enabled, disabled_toolsets=child_disabled,
+        quiet_mode=True, skip_tool_search_assembly=True)}
+    assert {"web_search", "browser_exec", "todo_list", "session_search"} <= children
+    agent._session_db.create_session("saved-note", "api_server")
+    agent._session_db.append_message("saved-note", "user", "native-history-evidence")
+    from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+    context = InlineToolContext(effective_task_id=agent.session_id, tool_call_id="fixture", messages=[])
+    history = INLINE_TOOL_EXECUTORS["session_search"](agent, {"query": "native-history-evidence"}, context)
+    assert "native-history-evidence" in history, history
+    config = yaml.safe_load((root / "config.yaml").read_text())
+    assert config["web"]["keyless_fallback"] is False and config["web"]["keyless_rescue"] is False
+    assert "--lang=en-US" in config["browser"]["chromium_args"]
+    assert "--disable-notifications" in config["browser"]["chromium_args"]
+    assert "native-search-evidence" in web_search_tool("fixture")
+    failure = web_search_tool("fail")
+    assert "error" in failure.lower(), failure
+    assert all(url.startswith("http://search.fixture.test/") for url in requests), requests
+    # Run model-written code through the actual native browser-harness and JS engine.
+    result = browser_exec("new_tab('http://page.fixture.test/')\nwait_for_load()\nfill_input('#name', 'Sam')\nprint(js('({text:document.body.innerText,value:document.querySelector(\"#name\").value,width:innerWidth,height:innerHeight})'))", timeout_s=30)
+    assert "native-browser-evidence" in str(result), result
+    assert "Sam" in str(result), result
+    assert "1365" in str(result), result
+    assert (root / ".env").read_text() == saved_env
+    denied = browser_exec("new_tab('http://denied.fixture.test/')\nwait_for_load()\nprint(js('document.body.textContent'))", timeout_s=30)
+    assert "403" in str(denied) or "Forbidden" in str(denied), denied
+    assert "http://denied.fixture.test/" in requests
+    print(json.dumps({"native_tools": sorted(names), "child_tools": sorted(children),
+                      "search_failure": failure, "browser": "JS rendered through proxy",
+                      "history": "native-history-evidence recalled", "browser_result": result,
+                      "denied": "proxy rejected", "proxy_requests": requests}))
+    return {"final_response": "native checks passed"}
+
+
+request = root / "request.json"
+request.write_text(json.dumps({"model": "fixture", "session_id": "native-tool-check", "prompt": "fixture",
+    "toolsets": ["file", "terminal", "skills", "memory", "delegation", "search", "browser", "todo",
+                 "session_search"]}))
+try:
+    with patch.object(AIAgent, "run_conversation", conversation):
+        worker.main(str(request))
+    assert results[-1] == ("/result", {"failed": False, "reply": "native checks passed"})
+finally:
+    proxy.shutdown()
+    proxy.server_close()
