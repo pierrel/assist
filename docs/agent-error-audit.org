@@ -198,9 +198,13 @@ natural prompt. It completed and retrieved two context children, reached 17
 main-model calls, and timed out without useful final summary or tracking-file
 updates. Two provenance denials and an unintended DNS lookup through an
 unintercepted request path showed incomplete synthetic website/provenance setup.
-This is neither a behavioral pass nor a valid error-wording comparison. Natural
-Music acceptance remains open. This audit does not claim its unavailable-archive
-trials reproduce Music's lifecycle.
+This earlier attempt is neither a behavioral pass nor a valid error-wording
+comparison. A later =f18c01f8= trial completed the natural user outcome through
+direct tools in 141.52s, with verified tracking-file additions and no invented
+outage/restart. Child/fairness coverage remained unexercised. See
+[[file:2026-12-04-music-outcome-amendment.org][the dated outcome amendment]] for the exact distinction and narrow historical
+supersession. This audit does not claim its unavailable-archive trials reproduce
+Music's lifecycle or establish a Music error-format winner.
 
 * Architecture alignment
 
