@@ -429,6 +429,56 @@ def test_native_runtime_cannot_bypass_model_relay(proxy_mod, tmp_path, kind):
     assert proxy_mod.target_policy("pypi.org", 443, ip) == (("93.184.216.34",), None)
 
 
+def test_native_search_exception_is_exact_and_cannot_be_widened_by_grants(
+        proxy_mod, tmp_path, monkeypatch):
+    monkeypatch.setattr(proxy_mod, "NATIVE_SEARCH_TARGET", "host.docker.internal:8890")
+    _write_approval(tmp_path, host="host.docker.internal", port=8000)
+    ip = "172.20.0.9"
+    record_client(str(tmp_path), ip, ClientRecord("t1", "native-generation", "hermes"))
+    assert proxy_mod.target_policy("host.docker.internal", 8890, ip) == (("172.17.0.1",), None)
+    for port in (8000, 5050, 8891):
+        assert proxy_mod.target_policy("host.docker.internal", port, ip)[1] == "host_requires_ordinary_attribution"
+    (tmp_path / "client-map.json").unlink()
+    assert proxy_mod.target_policy("host.docker.internal", 8890, ip)[1] == "host_requires_ordinary_attribution"
+    record_client(str(tmp_path), ip, ClientRecord("t1", "pi-generation", "pi"))
+    assert proxy_mod.target_policy("host.docker.internal", 8890, ip)[1] == "host_requires_ordinary_attribution"
+
+
+def test_native_search_exception_retains_permanent_control_denial(proxy_mod, tmp_path, monkeypatch):
+    monkeypatch.setattr(proxy_mod, "NATIVE_SEARCH_TARGET", "host.docker.internal:5050")
+    ip = "172.20.0.9"
+    record_client(str(tmp_path), ip, ClientRecord("t1", "native-generation", "hermes"))
+    assert proxy_mod.target_policy("host.docker.internal", 5050, ip)[1] == "assist_control_api"
+
+
+@pytest.mark.parametrize("search,model,expected", [
+    ("http://127.0.0.1:8890", "http://localhost:8000/v1", "host.docker.internal:8890"),
+    ("http://fixture-user:fixture-password@localhost:8890/search?fixture=1", "http://localhost:8000/v1",
+     "host.docker.internal:8890"),
+    ("http://localhost:8000", "http://localhost:8000/v1", ""),
+    ("http://localhost:8890", "", ""),
+    ("http://localhost:bad-port", "http://localhost:8000/v1", ""),
+    ("http://localhost:0", "http://localhost:8000/v1", ""),
+])
+def test_native_search_target_is_trusted_sanitized_and_distinct(monkeypatch, search, model, expected):
+    from assist.sandbox_manager import _native_search_proxy_target
+    monkeypatch.setenv("ASSIST_SEARCH_URL", search)
+    monkeypatch.setenv("ASSIST_MODEL_URL", model)
+    assert _native_search_proxy_target() == expected
+
+
+def test_native_search_target_changes_proxy_fingerprint(monkeypatch):
+    from assist.sandbox_manager import _egress_proxy_config_hash
+    monkeypatch.setenv("ASSIST_MODEL_URL", "http://localhost:8000/v1")
+    monkeypatch.setenv("ASSIST_SEARCH_URL", "http://localhost:8890")
+    first = _egress_proxy_config_hash("host.docker.internal", None)
+    monkeypatch.setenv("ASSIST_SEARCH_URL", "http://localhost:8891")
+    assert _egress_proxy_config_hash("host.docker.internal", None) != first
+    monkeypatch.setenv("ASSIST_SEARCH_URL", "http://localhost:8890")
+    monkeypatch.setenv("ASSIST_MODEL_URL", "http://localhost:8890/v1")
+    assert _egress_proxy_config_hash("host.docker.internal", None) != first
+
+
 @pytest.mark.parametrize("contents", [None, "broken-json", "{}", '{"172.20.0.9":{"kind":"sandbox"}}'])
 def test_model_host_requires_positive_ordinary_attribution(proxy_mod, tmp_path, contents):
     if contents is not None:
@@ -935,6 +985,37 @@ def test_browser_script_connections_share_a_bounded_parallel_window(proxy_mod):
     with pytest.raises(proxy_mod.HostThrottleBusy) as error:
         throttle.admit("scripts.example", burst=8)
     assert error.value.retry_after_s == 4
+
+
+@pytest.mark.parametrize("kind,expected", [("hermes", 12), ("sandbox", 1),
+                                           ("pi", 1), (None, 1), ("invalid", 1)])
+@pytest.mark.parametrize("request_line", ["CONNECT pypi.org:443 HTTP/1.1",
+                                         "GET http://pypi.org/resource HTTP/1.1"])
+def test_native_client_bypasses_throttle_without_widening_other_clients(
+        proxy_mod, tmp_path, monkeypatch, kind, expected, request_line):
+    if kind == "invalid":
+        (tmp_path / "client-map.json").write_text(json.dumps({
+            "172.20.0.9": {"kind": "hermes", "thread_id": "t1"}}))
+    elif kind is not None:
+        record_client(str(tmp_path), "172.20.0.9", ClientRecord("t1", "generation", kind))
+    monkeypatch.setattr(proxy_mod, "HOST_THROTTLE", proxy_mod.HostThrottle(clock=lambda: 100.0))
+    monkeypatch.setattr(proxy_mod, "vet_resolved", lambda *a, **kw: ("93.184.216.34",))
+    dials = []
+
+    def connect(*args, **kwargs):
+        dials.append(args)
+        raise OSError("fixture stops after admission")
+
+    monkeypatch.setattr(socket, "create_connection", connect)
+    for _ in range(12):
+        client, peer = socket.socketpair()
+        try:
+            peer.sendall((request_line + "\r\n\r\n").encode())
+            proxy_mod.handle(client, ("172.20.0.9", 1234))
+        finally:
+            client.close()
+            peer.close()
+    assert len(dials) == expected
 
 
 @pytest.mark.parametrize("kind,browser,request_line", [

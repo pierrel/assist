@@ -1,0 +1,245 @@
+#+title: Hermes inside Assist: native capability audit
+#+date: 2026-12-03
+#+options: toc:2
+
+* Finding and purpose
+
+Hermes already has native web search, page extraction, browser automation and
+research support. Assist's preview explicitly selects only file, terminal,
+skills, memory and delegation toolsets, plus conditional host egress tools.
+The first useful change would be to supply access and enable native tools,
+while leaving Hermes's own prompts, skills and research decisions intact.
+Copying Assist's research agent would obscure what we want to learn.
+
+The current preview is a restricted embedded Hermes, not a stock baseline.
+Some differences enforce Assist's model authority and sandbox lifetime; others
+remove ordinary native capabilities or change workflows. This report separates
+them. Recommendations are proposals only. No integration, deployment, live
+configuration change, account access or model experiment was performed.
+
+* Evidence and limits
+
+The audit inspected the exact deployed runtime image identified locally as
+=40ca0d70=, containing upstream Hermes
+=ec3249919accf7bc51f780dcff663e8f19a0e176= and the existing skill-sync patch.
+Source was copied from a stopped container that was never started. The image
+build pins both the source archive and checksum in
+[[file:../dockerfiles/Dockerfile.hermes-runtime][Dockerfile.hermes-runtime]]. Relevant deployed host runtime, worker and
+sandbox-manager files are byte-identical to this report's source base,
+=9a21cee1cd34740b74586077ebaf24872dabfef7=. The deployed web dispatcher and
+tool-composition files have small unrelated differences; the inspected Hermes
+dispatch and web-tool compositions agree.
+
+This is source/configuration evidence, not a live capability test. Existing
+thread profiles, secrets, disabled-skill preferences and actual network grants
+were not opened. Therefore “selected” means the host requests the toolset;
+native availability checks and profile filters can still remove a tool or
+skill. Installed Python/browser binaries were not executed. Current public
+documentation was orientation only; pinned source controls the conclusions.
+For example, the pinned Chromium resolver uses system PATH fallback only on
+targets for which Hermes's package manager has no Chromium build, narrower
+than a casual reading of current browser documentation suggests.
+
+The host's selection is in [[file:../assist/hermes_runtime.py][hermes_runtime.py, _start]]. Native registration,
+configuration and construction are in [[file:../assist/hermes_runtime/worker.py][worker.py, main and _register_boundaries]].
+The native inventory is [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/toolsets.py][pinned toolsets.py]]. Assist's ordinary web capability
+composition is [[file:../manage/web/state.py][state.py, set_web_tools]] and [[file:../assist/agent.py][agent.py, create_agent]].
+
+* Capability matrix
+
+“Absent” below means the specific Assist contract is not supplied by this
+integration. It does not mean Hermes cannot accomplish a similar outcome by
+another route. Native skills are retained where present, even when their
+network, dependency or account prerequisites are unavailable.
+
+** Research, files and reasoning
+
+| Outcome | Native capability in the pin | Embedded status and missing prerequisite | Smallest native-preserving direction |
+|---------+------------------------------+-----------------------------------------+--------------------------------------|
+| Find current web information | =web_search= in =web/search=; native provider selection, caching and fallback | Excluded by host list; no search provider passed by host | Enable native =web= with explicit provider and reachable approved destinations |
+| Read URLs and long pages | =web_extract=, truncation plus full-text storage and paginated reread | Excluded; search-only SearXNG does not supply extraction | Configure a native extract provider separately; keep native result handling |
+| Research and cite a report | Bundled =grounded-citations= and stdlib =sources.py= ledger/evidence checks | Bundled sync retained; terminal selected; retrieval missing | Restore retrieval and leave this skill and scripts unchanged |
+| Read blocked pages | Bundled =blocked-page-recovery= with archive/Jina routes | Skill retained subject to filters; destinations need access, Jina needs its own key | Retain native recovery; authorize only desired destinations/providers |
+| Academic and video sources | Bundled =arxiv= script and =youtube-content= transcript support | Skills retained; network/dependencies still required | Supply prerequisites rather than replace their workflows |
+| RSS, Reddit, specialist research | Native optional =rss-feeds=, =reddit-reading=, =parallel-cli= and other skills | Optional skills are not seeded as bundled defaults; profile installation unknown | Consider native optional installs separately from the initial baseline |
+| Parallel research/context work | =delegate_task=, native child contexts and inherited tool access | Selected, but host forces inline joining; children inherit the restricted toolsets | Keep native task selection and child prompts; adding native web also benefits children |
+| Task planning | =todo_list= in =todo= | Excluded | Enable native =todo=; no Assist planning prompt needed |
+| Programmatic tool batching | =execute_code= in =code_execution= | Excluded; terminal Python remains available but is a different route | Assess native tool execution under the same host boundaries, then enable |
+| Calculate, transform, plot, code | Native terminal/process/file tools and bundled development/creative skills | Selected; libraries/binaries and egress can limit tasks | Install concrete missing dependencies in image; retain native workflows |
+| Read/edit/search user files | =read_file/write_file/patch/search_files= | Selected; =/workspace= and persistent scratch available | Already native; verify user-visible behavior later |
+| PDF/Office/document reading | Native =read_file= extraction plus bundled =pdf= and =microsoft-office= skills | File tools selected; optional/runtime dependency and scanned-page limits apply | Check packaged dependencies; preserve native extraction and PDF procedures |
+| Org editing, regexp, project instructions | General native file/terminal abilities and project-context discovery | Tools selected; no automatic injection of Assist's org/regexp/edit skills | Start native; add user/project guidance only for an observed unmet contract |
+| Author and retain skills | =skills_list/skill_view/skill_manage=, native bundled sync and linked assets | Selected; customizations/deletions/opt-out preserved by existing patched sync | Already native; do not copy Assist's skill catalog wholesale |
+| Memory/context compression | Native memory, SessionDB and compressor | Selected; profile lives inside this Assist thread's =/agent/hermes= | Retain native mechanisms; label the thread-local profile boundary |
+| Search earlier conversations | Native =session_search= over its own profile DB | Toolset excluded; profile contains this thread, not other Assist threads | Enable native search if useful; cross-thread access is a separate privacy/product choice |
+
+** Browser, application services and delivery
+
+| Outcome | Native capability in the pin | Embedded status and missing prerequisite | Smallest native-preserving direction |
+|---------+------------------------------+-----------------------------------------+--------------------------------------|
+| Render/interact with JS websites | =browser_exec= using browser-harness and local/cloud CDP; native companion tools | =browser= excluded; executable selection and proxy routing not configured by worker | Enable native browser after container-local Chromium and enforced proxy route are verified |
+| Human browser takeover and handback | Native ecosystem has its own browser/UI facilities | Assist's viewer, =browser_handoff=, sealed targets and stored-login recovery are Deep Agents paths | Initially accept no Assist takeover; later design a narrow native-session adapter if required |
+| Clarification question UI | Native =clarify= and platform callbacks | Excluded; direct worker installs no interactive input transport | Normal text questions work; structured UI requires a small client/host callback adapter |
+| Dangerous-command approval UI | Native approval policies and callbacks | Explicit manual + unattended deny, no command allowlist or interactive callback | Keep denial until an exact native approval request can reach the existing decision surface |
+| Schedules and autonomous work | Native =cronjob_manage= and scheduler/gateway lifecycle | Excluded and native cron readiness markers absent; host accepts manual/egress turns only | Separate lifecycle integration, not one toolset toggle; preserve one host model authority |
+| Incoming SMS/subscriptions and approved outgoing SMS | Hermes has other messaging/platform routes; no native implementation of Assist's phone journal protocol identified | Assist SMS archive, subscriptions, staging and physical approval tools not passed | Later expose minimal host action tools if parity is wanted; do not mount modem secrets |
+| Read email, send/archive/Trash with Assist approvals | Native =himalaya= and =google-workspace= skills offer alternate routes | Skills may be discoverable, but no accounts/config supplied; Assist mailbox/effect tools absent | Choose native account integration or thin host tools explicitly; neither is mere search setup |
+| Geocode/nearby/road directions | Bundled =maps= uses public Nominatim, Overpass, OSRM and TimeAPI | Skill retained; public network access needed | Test native maps first, with explicit external-data choice |
+| Transit, self-hosted routing, geo downloads | Native maps is not Assist's MOTIS/511/region provisioning contract | Assist =travel/directions/map_data= and geo approval tools absent | Adapter needed only for these specific services; do not replace native maps for generic tasks |
+| Phone location and attention | No equivalent binding to Assist's =get_location/notify= phone state identified | Host tools absent | Small host tools if required; native tools cannot infer this trusted state |
+| Quiet results, thread title, frequency control | Native titles/settings exist but are different state owners | Assist =quiet=, thread-description and frequency tools absent | Keep Assist UI metadata separate; adapt exact host actions only if needed |
+| Thread records and captured source IDs | Native citation ledger and session DB serve related purposes | Assist =get/list/search_thread_data= and automatic opaque source capture absent | Preserve native citations for baseline; provenance bridge is optional additional host behavior |
+| Render documents/charts/maps in Assist UI | Native can write files and ordinary text links | File effects reach workspace; no Assist rendering skill injected; native session links differ | Verify existing renderer with native-generated artifacts before adding an adapter |
+| Git branches, diff, publish and explicit Merge | Native file/terminal work; host owns Git lifecycle | Existing Assist branch isolation/publication retained; Deep Agents Review unavailable | Keep host publication boundary; native Git skill is not merge authorization |
+| Voice calls, inbound events, CLI/Emacs execution | Hermes upstream has voice/platform capabilities | This preview admits new manual browser/phone-API threads; no native voice-call/event runtime wiring | Treat as separate host entry-path integrations, outside first research/browser baseline |
+| Vision, image/audio/video generation, computer use | Native toolsets exist with provider/binary requirements | Excluded; no providers supplied | Record as optional native capabilities; honor the separate vision deferral, do not enable now |
+| Third-party service/MCP integrations | Native plugin/MCP/connector support | Extra runtime plugins are outside preview's validated configuration; account setup absent | Review concrete native integration and authority needs individually |
+
+* Preserve the native research stack
+
+The important bundled skill is [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/skills/research/grounded-citations/SKILL.md][grounded-citations v1.2.0]]. It covers chat and
+documents, source numbering, multi-platform research, evidence quotes and draft
+verification. Its [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/skills/research/grounded-citations/scripts/sources.py][sources.py]] is stdlib-only. The native procedure chooses
+retrieval from web tools, browser or terminal, registers URLs, generates a
+Sources block and verifies the draft. This is not a missing research agent that
+needs an Assist prompt transplant.
+
+A synthetic, offline check ran the copied script with an explicit temporary
+ledger inside the research checkout. Re-adding the same URL retained =[1]=;
+an invented quote was rejected (exit 1); an exact fixture quote was accepted;
+=render --replace-in= followed by =verify --evidence --strict= passed (exit 0);
+changing a citation to =[99]= failed (exit 1). No model, network or real profile
+was used. This proves those deterministic supporting functions, not research
+quality or automatic skill use.
+
+The ledger accepts a supplied URL and local evidence file. It does not prove
+that the URL was fetched, that the file came from that URL, or that a quote
+supports a particular claim. It is useful native guidance plus verification,
+not the same trust contract as Assist's host-captured source IDs. Keep that
+distinction visible rather than silently rewriting Hermes to imitate Assist.
+
+Also retain [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/skills/web/blocked-page-recovery/SKILL.md][blocked-page-recovery]], [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/skills/research/arxiv/SKILL.md][arxiv]] and the native linked scripts.
+The pin's [[https://github.com/NousResearch/hermes-agent/tree/ec3249919accf7bc51f780dcff663e8f19a0e176/optional-skills/research][optional research catalog]] is a separate install surface. Its existence
+does not establish installation in a user's current profile.
+
+* Host deviations that affect a fair baseline
+
+| Current deviation | Evidence/impact | Boundary or reconsiderable choice |
+|-------------------+-----------------+----------------------------------|
+| Explicit five-toolset selection | Host =_start= omits native web/browser/todo/code/session search | Capability restriction; reconsider for baseline |
+| Direct =AIAgent= on =api_server= | Bypasses native CLI/gateway UI, slash-command dispatch and scheduler lifecycle | Embedding choice; document surface limits |
+| All parent/child/auxiliary calls forced to one private custom chat-completions relay; fallbacks cleared | Worker rewrites delegation and auxiliary routes | Necessary single model authority here; changes native model diversity/fallbacks |
+| Hook callback timeout =0=; compression context timeout =0=; child timeout =None= | Worker overrides native defaults; host queue/Run bounds own cancellation | Liveness integration choice; keep until an equivalent parked-time-safe bound is designed |
+| Background review =defer: never=; completion/title threads joined | Native review mechanism retained but its timing/lifetime changes | Turn-container delivery choice; do not call background behavior stock |
+| Forced =gateway_delegation_inline_scope(True)= | Parent waits for helpers and schema omits detached live controls | Present host has no native completion-delivery adapter; reconsider only with that adapter |
+| Manual approval + unattended deny; empty command allowlist | Worker protects invisible approval requests from executing | Necessary while no native interactive transport exists |
+| Startup =sync_skills= plus local alias-preservation patch | Direct constructor otherwise misses CLI startup seeding | Native startup restoration with one compatibility patch, not unmodified upstream |
+| Private steering wrappers on drain/flush and callbacks | Host attaches Run ticket receipts to native persistence | Existing follow-up authority/receipt integration; pinned private API dependency |
+| Per-thread =HERMES_HOME= | Skills, memory, caches and session search persist per Assist thread | Privacy/isolation choice; differs from shared CLI profile learning |
+| Local terminal inside Assist sandbox; lazy installs disabled; only proxy/TZ/native environment supplied | No generic host application environment or direct model route | Necessary isolation plus build-time prerequisite choice |
+| Optional =ASSIST_HERMES_SYSTEM_MESSAGE= | Extra system block possible, empty by default; actual value not inspected | Keep empty for baseline and record any intentional addition |
+
+The stock learning target should be native prompts, discovery, tool choice,
+delegation decisions, memory and research procedures under documented external
+constraints. It cannot mean removing model admission, thread isolation, network
+authorization or exact sandbox teardown. Current forced joining and unavailable
+tools mean current preview observations cannot fairly characterize all Hermes
+workflows.
+
+* Minimal proposed next steps
+
+1. *Make native research usable first.* Enable =web=, =todo= and, after checking
+   its execution boundary, =code_execution= and =session_search=. Leave Hermes
+   prompts, skill bodies, tool descriptions, delegation task selection and
+   compression strategy native. Tool selection is a behavioral-surface change;
+   provider URLs, proxy configuration and packaged dependencies are infrastructure.
+   For the broader baseline, prefer the pinned native =hermes-api-server= bundle
+   with documented necessary exclusions and native availability checks, rather
+   than maintaining an increasingly customized imitation of its default tools.
+   That bundle alone does not supply missing approval, cron or completion
+   transports, and is not a recommendation to enable every provider or account.
+2. *Choose the native search/extract path explicitly.* The pin has a native
+   [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/plugins/web/searxng/provider.py][SearXNG provider]] using =SEARXNG_URL= and JSON results. Reuse the existing
+   self-hosted service through approved proxy access if desired; it is search-only.
+   Native extraction needs its own backend. Options are self-hosted Firecrawl,
+   a chosen external native provider, or native browser/terminal reading with
+   reduced =web_extract= coverage. The pin's native keyless fallback can contact
+   multiple external vendors, so do not treat “no key” as “local/private”.
+   Explicit SearXNG selection alone does not prevent this: native keyless rescue
+   can send a failed SearXNG query to the external ring. Setting
+   =web.keyless_fallback: false= also disables that rescue; the separate
+   =web.keyless_rescue= setting can disable rescue while retaining the tier.
+   Select desired native settings, including whether =web.keyless_fallback=
+   remains enabled, and disclose this baseline constraint. No provider selected
+   or contacted in this audit.
+3. *Add the native browser after infrastructure proof.* The image already derives
+   from a sandbox installing Chromium; the pin's resolver may still require
+   =browser.executable_path= to identify it. =browser-harness= is a core dependency
+   with Python-version markers. Supply the native executable/config route and
+   force Chromium through the existing attributed proxy using supported launch
+   configuration. Native launcher code appends =browser.chromium_args=; it does
+   not establish an Assist browser proxy from the shell's HTTP proxy variables.
+   Verify actual launch and denied/allowed traffic before enabling. Preserve
+   native =browser_exec= rather than substituting Assist browser tools.
+4. *Separate application parity from the learning baseline.* Keep email/SMS/phone
+   state and effect approvals, transit/download services and detached scheduling
+   out of the first comparison. If wanted later, expose exact host capabilities
+   through minimal native plugin tools/callbacks. Do not add competing research
+   prompts or require the model to navigate host internals through shell commands.
+5. *Evaluate only after separate authorization.* First use synthetic deterministic
+   checks for tool visibility, provider failure, proxy denial, browser teardown
+   and child inheritance. Then natural tasks such as “Compare these options and
+   save a sourced recommendation” can measure native behavior. Record model,
+   toolsets, profile, backend and host overrides. No such model panel ran here.
+
+The browser deserves a specific boundary check: native CDP permits model-written
+Python/JavaScript and the local browser shares its execution user's file access.
+It does not automatically inherit Assist's separate browser UID, sealed CDP or
+human-takeover fences. An external cloud extraction/browser provider also fetches
+URLs from its own network; the local proxy only controls the request to that
+provider. Neither route should be presented as enforcing Assist's exact target
+host authorization without additional evidence. Preserve current network/model
+denials; do not relax them to make a capability demo pass.
+
+* Choices left open
+
+- Search/extract backend and external-data policy. Recommended: native SearXNG
+  search first; explicitly choose the extraction route instead of inheriting an
+  unnoticed multi-vendor fallback.
+- Baseline profile scope. Recommended: retain per-thread isolation initially and
+  state it in observations; sharing native skills/memory across Assist threads
+  requires a deliberate privacy decision.
+- Detached delegation/scheduling and native approval transport. Recommended:
+  leave current denial/joining in place for the first research/browser milestone;
+  clearly exclude those workflows from claims about stock Hermes.
+- Which Assist-specific services merit later host adapters. Native similarity
+  alone does not establish equivalent approval, delivery or source-trust behavior.
+
+* Verification and review
+
+Source audit and offline citation-script smoke completed. No service, browser,
+provider, account, model or GPU acceptance run was performed. Python/product
+tests, lint and type checks are not applicable to this report-only change.
+One independent factual/security pass found no blockers or important defects
+and requested the concrete SearXNG rescue clarification, now included. A separate
+documentation-alignment pass found one stale factory name, corrected to
+=create_agent=; all eight local file links resolve. No findings were rejected.
+Both reviewers passed scoped rereview of the corrections and native API-bundle
+recommendation with no new findings. Pinned upstream link targets were also
+checked through the public repository connector; no private account data was read.
+The existing architecture map is unchanged because this document proposes
+options and changes no implemented architecture.
+
+* Historical supersessions
+
+None. This is a new point-in-time audit. It does not rewrite prior Hermes design
+or acceptance records, assert that held work is deployed, or resume other efforts.
+
+* Supporting primary sources
+
+- [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/tools/web_tools.py][Pinned native web dispatch/readiness]], [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/agent/web_search_registry.py][provider selection]] and [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/tools/web_tools_rescue.py][configured-backend rescue]].
+- [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/website/docs/user-guide/features/web-search.md][Pinned web setup documentation]].
+- [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/tools/browser_use_cli.py][Pinned browser execution]], [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/tools/browser_launcher.py][launcher]] and [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/hermes_cli/browser_runtime.py][executable resolver]].
+- [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/website/docs/user-guide/features/delegation.md][Pinned delegation lifecycle]] and [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/tools/cronjob_tools.py][cron readiness gate]].
+- [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/skills/productivity/maps/SKILL.md][Pinned maps skill]] and [[https://github.com/NousResearch/hermes-agent/blob/ec3249919accf7bc51f780dcff663e8f19a0e176/pyproject.toml][dependency/version markers]].
+- [[file:../assist/sandbox_manager.py][Assist environment, mounts and lifecycle]], [[file:../manage/web/threads.py][native admission and dispatch]], [[file:../docs/architecture.org][current implemented architecture]].

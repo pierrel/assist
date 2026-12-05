@@ -29,6 +29,8 @@ def turn(home, scenario):
     os.environ["HERMES_HOME"] = str(home)
     os.environ["TERMINAL_CWD"] = "/workspace"
     os.environ["HERMES_SESSION_PLATFORM"] = "api_server"
+    os.environ.update(HTTP_PROXY="http://127.0.0.1:9", NO_PROXY="127.0.0.1,localhost",
+                      no_proxy="127.0.0.1,localhost")
     sys.path.insert(0, "/opt/hermes")
     import hermes_yaml as yaml
     from agent.skill_utils import ESSENTIAL_SKILLS, get_untrusted_project_skills_root
