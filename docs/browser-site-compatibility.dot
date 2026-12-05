@@ -30,7 +30,7 @@ software rendering · no X server",
   }
   C13 [label="C13  Existing egress proxy
 attribution + allowlist / exact grants
-shared host backoff · browser burst 8",
+shared destination policy · no connection backoff",
        fillcolor="#fff0df", color="#a46b36",
        URL="../dockerfiles/egress-proxy.py", target="_top"];
   C15 [label="C15  Allowed website destinations",
@@ -41,12 +41,12 @@ shared host backoff · browser burst 8",
 then page + storage commands",
              color="#a46b36", penwidth=2];
   C8 -> C13 [label="existing grants + attribution
-v11 code refresh",
+current policy fingerprint",
              style=dashed, color="#a46b36"];
   C10 -> C13 [label="shell:8888
-existing rate"];
+same destination policy"];
   C11 -> C13 [label="browser:8889
-bounded burst 8",
+same destination policy",
               color="#a46b36", penwidth=2];
   C13 -> C15 [label="existing authorized forwarding"];
 }

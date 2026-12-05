@@ -75,11 +75,8 @@ where reliability is harder than with frontier APIs.
   A separate browser UID can reach only its attributed listener on the
   existing egress proxy. The host seals new browser-debugging connections
   before any page command; agent tools cannot use that control channel.
-  Approved browser resources can make up to eight parallel connections per
-  shared host backoff window. Positively attributed Hermes turn containers
-  bypass this connection throttle for native Chromium and terminal traffic;
-  other shell clients retain their single-connection limit. Destination
-  approvals and model/control denials still apply to every native connection.
+  Browser and shell requests share destination authorization without a proxy
+  connection backoff; ordinary parallel scripts and stylesheets can load.
   Browser and shell destinations follow the same
   operator allowlist and exact thread/host/port grants, subject to the permanent
   control-service destination denial; page content
@@ -303,9 +300,16 @@ Snapshot reads and background probes do not clear notifications.
   profile. Native search and extraction temporarily use keyed Tavily because
   live SearXNG queries returned no results under upstream rate limits/CAPTCHAs.
   Prefer a proven reliable replacement; the exit criteria are in `roadmap.org`.
-  Only `TAVILY_API_KEY` is passed as a native search credential. The official
-  Tavily endpoint and host key override saved provider routing without editing
-  the saved dotenv file; missing keys do not select anonymous/keyless service.
+  The dedicated Tavily key stays on the host in an owner-only regular file
+  selected by `TAVILY_API_KEY_FILE`. There is no legacy environment-key fallback.
+  The container receives a nonsecret readiness token; native Tavily calls its
+  loopback bridge and the existing private Unix host relay injects the real key.
+  Only native POST search/extract payloads reach the fixed HTTPS Tavily endpoint.
+  Every extraction URL requires this thread's current destination allowance
+  before the host sends it to Tavily. Mixed unapproved lists are refused in full.
+  Tavily performs the remote fetch; Assist cannot observe or enforce its later
+  redirect hops. Direct Tavily API access is absent from the shared base allowlist.
+  Saved native provider settings yield to this route without changing saved dotenv.
   Host proxy and `NO_PROXY` settings also override saved routing, including
   lowercase aliases, so profile exclusions cannot bypass attributed egress.
   Saved Chromium PAC and proxy auto-detection flags yield to the host proxy,
@@ -316,10 +320,10 @@ Snapshot reads and background probes do not clear notifications.
   1365×900 window unless the native profile already selects a window size.
   Native input helpers remain unchanged. The pinned runtime has no native
   minimum action-spacing setting; no pacing guarantee is added.
-  The pinned image tool is named `vision_analyze`; its native `vision` group
-  is not currently advertised. Its auxiliary-model timeout is configured to
-  600 seconds. The main-model pixel-attachment fast path does not use that
-  deadline; this setting does not change that path or expose the tool.
+  The native `vision` group exposes `vision_analyze` when its native availability
+  check succeeds. Local files and approved HTTP(S) images use native decoding
+  and the existing local model relay. The auxiliary-model deadline is 600 seconds;
+  native main-model pixel attachment retains its own upstream routing behavior.
   For local SearXNG and model URLs, the proxy admits only the distinct configured
   search host/port for attributed Hermes clients. Other host-gateway ports and
   Assist control APIs remain denied. Missing, invalid or overlapping service

@@ -47,32 +47,15 @@ User-approved grants (docs/2026-07-21-egress-approval-hitl.org):
   upstream connection. The 403 body arrives via EGRESS_DENY_BODY in
   assist/egress/guidance.py.
 
-Host throttling:
-  Every allowed remote hostname receives new connections on a fixed 2s, 4s,
-  8s, 16s, then 60s backoff across all sandbox turns. Excess requests receive
-  a local HTTP 429 before reaching the host. The browser listener allows up
-  to eight connections per such window so approved parallel scripts can load;
-  that allowance is shared per hostname across turns, not per page or tool.
-  Positively attributed Hermes clients are exempt from this connection throttle:
-  native Chromium and terminal traffic still require destination authorization.
-  The local model bridge
-  ``host.docker.internal`` is excluded: it is not remote egress and normal
-  model execution opens many connections through that name.  CONNECT remains
-  opaque TLS forwarding, so this controls new connections rather than claiming
-  to inspect encrypted response rate-limit headers.
 """
-import base64
-import hashlib
 import ipaddress
 import json
-import math
 import os
 import re
 import select
 import socket
 import sys
 import threading
-import time
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 from assist.control_api import ControlApiDenied, resolve_targets
@@ -85,18 +68,6 @@ CLIENT_MAP_DIR = os.environ.get("CLIENT_MAP_DIR", "/client-map")
 NATIVE_SEARCH_TARGET = os.environ.get("EGRESS_NATIVE_SEARCH_TARGET", "")
 APPROVALS_MAX_BYTES = 65536
 REVOKED_ONLY = "revoked-only"
-# Repeated connections to one host start quickly, then reach the one-minute
-# ceiling on the fifth request.  This is a fixed proxy boundary, not a
-# per-tool/model knob. The browser listener has a bounded eight-connection
-# allowance in each shared window; ordinary clients retain one.
-HOST_BACKOFF_INTERVALS_S = (2.0, 4.0, 8.0, 16.0, 60.0)
-HOST_IDLE_RESET_S = 5 * 60.0
-_THROTTLE_PRUNE_THRESHOLD = 256
-# The proxy carries ordinary model requests to the local host through this
-# name.  It is not remote egress, and throttling it would serialize every
-# model call in a normal turn.
-_UNTHROTTLED_HOSTS = frozenset({"host.docker.internal"})
-_EXECUTION_TOKEN_RE = re.compile(r"assist-exec-[0-9a-f]{32}")
 
 
 def _network(name: str):
@@ -128,75 +99,15 @@ def load_allowlist() -> frozenset[str]:
 
 ALLOWLIST = load_allowlist()
 DENY_BODY = os.environ.get("EGRESS_DENY_BODY", "").encode("utf-8")
-THROTTLE_BODY = os.environ.get("EGRESS_THROTTLE_BODY", "").encode("utf-8")
 
 
 def log(msg: str) -> None:
     print(f"egress-proxy: {msg}", flush=True)
 
 
-class HostThrottle:
-    """Admit a bounded host window; browser callers may share a small burst."""
-
-    def __init__(self, intervals_s=HOST_BACKOFF_INTERVALS_S,
-                 clock=time.monotonic) -> None:
-        self._intervals_s = intervals_s
-        self._clock = clock
-        self._lock = threading.Lock()
-        self._states: dict[str, tuple[float, float, int, int]] = {}
-
-    def admit(self, host: str, *, burst: int = 1) -> None:
-        """Reserve one connection or raise without creating a waiting thread."""
-        now = self._clock()
-        with self._lock:
-            next_allowed, last_request, count, used = self._states.get(
-                host, (now, float("-inf"), 0, 0))
-            if now - last_request >= HOST_IDLE_RESET_S:
-                next_allowed, count = now, 0
-            retry_after = max(1, math.ceil(next_allowed - now))
-            if next_allowed > now and used >= burst:
-                self._states[host] = (next_allowed, now, count, used)
-                raise HostThrottleBusy(retry_after)
-            if next_allowed <= now:
-                interval_s = self._intervals_s[min(count, len(self._intervals_s) - 1)]
-                next_allowed, count, used = now + interval_s, count + 1, 0
-            self._states[host] = (next_allowed, now, count, used + 1)
-            self._prune(now)
-
-    def _prune(self, now: float) -> None:
-        if len(self._states) <= _THROTTLE_PRUNE_THRESHOLD:
-            return
-        self._states = {
-            host: state for host, state in self._states.items()
-            if now - state[1] < HOST_IDLE_RESET_S
-        }
-
-
-class HostThrottleBusy(Exception):
-    """A local rate limit that prevented an upstream connection."""
-
-    def __init__(self, retry_after_s: int) -> None:
-        self.retry_after_s = retry_after_s
-
-
-HOST_THROTTLE = HostThrottle()
-
-
-def admit_host(host: str, *, browser_burst: bool = False, native_client: bool = False) -> None:
-    """Apply the shared remote-host admission boundary before connect."""
-    if native_client or host in _UNTHROTTLED_HOSTS:
-        return
-    if browser_burst:
-        HOST_THROTTLE.admit(host, burst=8)
-    else:
-        HOST_THROTTLE.admit(host)
-
-
 def connect_upstream(host: str, port: int,
-                     dial_addresses: tuple[str, ...], *,
-                     browser_burst: bool = False, native_client: bool = False) -> socket.socket:
-    """Admit once, then try vetted numeric addresses without resolving again."""
-    admit_host(host, browser_burst=browser_burst, native_client=native_client)
+                     dial_addresses: tuple[str, ...]) -> socket.socket:
+    """Try vetted numeric addresses without resolving again."""
     for address in dial_addresses:
         try:
             return socket.create_connection((address, port), timeout=10)
@@ -217,53 +128,6 @@ def deny(client: socket.socket, host: str, reason: str) -> None:
             + f"X-Assist-Egress-Result: {code}\r\n".encode()
             + f"Content-Length: {len(body)}\r\n".encode()
             + b"Connection: close\r\n\r\n" + body
-        )
-    except OSError:
-        pass
-
-
-def request_correlation(header_block: str) -> str | None:
-    """Return a hashed per-execution proxy marker, if one is well formed.
-
-    The sandbox host sets a fresh username in its proxy URL for every command.
-    Clients put it in Proxy-Authorization, which is visible before a CONNECT
-    tunnel starts. Hash it before logging: the log only needs a correlation
-    marker and must not retain the token itself.
-    """
-    for line in header_block.split("\r\n"):
-        name, separator, value = line.partition(":")
-        if not separator or name.strip().lower() != "proxy-authorization":
-            continue
-        scheme, separator, encoded = value.strip().partition(" ")
-        if scheme.lower() != "basic" or not separator:
-            return None
-        try:
-            username, _, _ = base64.b64decode(encoded, validate=True).decode(
-                "utf-8").partition(":")
-        except (UnicodeDecodeError, ValueError):
-            return None
-        if _EXECUTION_TOKEN_RE.fullmatch(username):
-            return hashlib.sha256(username.encode()).hexdigest()[:16]
-        return None
-    return None
-
-
-def throttle(client: socket.socket, client_ip: str, host: str,
-             retry_after_s: int, correlation: str | None) -> None:
-    """Return a local bounded-rate response without contacting the host."""
-    # The host backend reads timestamped proxy events matching both this
-    # container's egress-network IP and its fresh execution marker. That is
-    # trusted provenance for clients which discard a 429 body and headers.
-    log(f"THROTTLE client={client_ip} host={host} retry after {retry_after_s}s "
-        f"execution={correlation or '-'}")
-    try:
-        client.sendall(
-            b"HTTP/1.1 429 Too Many Requests\r\n"
-            b"Content-Type: text/plain\r\n"
-            b"X-Assist-Egress-Result: throttled\r\n"
-            + f"Retry-After: {retry_after_s}\r\n".encode()
-            + f"Content-Length: {len(THROTTLE_BODY)}\r\n".encode()
-            + b"Connection: close\r\n\r\n" + THROTTLE_BODY
         )
     except OSError:
         pass
@@ -444,15 +308,11 @@ def handle(client: socket.socket, addr, browser_listener: bool = False) -> None:
         if not head:
             return
         request_line, _, header_block = head.partition("\r\n")
-        correlation = request_correlation(header_block)
         parts = request_line.split(" ")
         if len(parts) != 3:
             deny(client, "<malformed>", "bad_request")
             return
         method, target, _ = parts
-        # Native Chromium shares the turn container with terminal tools. Exempt
-        # only a valid host-owned Hermes row from the connection throttle.
-        native_client = client_record(addr[0], "hermes") is not None
 
         if method in {"CONNECT", "POLICY"}:
             if method == "POLICY" and not browser_listener:
@@ -486,11 +346,7 @@ def handle(client: socket.socket, addr, browser_listener: bool = False) -> None:
                 deny(client, host, rejection)
                 return
             try:
-                upstream = connect_upstream(host, port, dial_addresses,
-                                            browser_burst=browser_listener, native_client=native_client)
-            except HostThrottleBusy as e:
-                throttle(client, addr[0], host, e.retry_after_s, correlation)
-                return
+                upstream = connect_upstream(host, port, dial_addresses)
             except OSError as e:
                 deny(client, host, f"upstream connect failed: {e}")
                 return
@@ -547,11 +403,7 @@ def handle(client: socket.socket, addr, browser_listener: bool = False) -> None:
             new_request += h + "\r\n"
         new_request += "\r\n"
         try:
-            upstream = connect_upstream(host, port, dial_addresses,
-                                            browser_burst=browser_listener, native_client=native_client)
-        except HostThrottleBusy as e:
-            throttle(client, addr[0], host, e.retry_after_s, correlation)
-            return
+            upstream = connect_upstream(host, port, dial_addresses)
         except OSError as e:
             deny(client, host, f"upstream connect failed: {e}")
             return

@@ -27,7 +27,7 @@ digraph Boundaries {
   C15 [label="C15  Network destinations\nweb pages · search · travel services",
        fillcolor="#f3f3f3"];
   C25 [label="C25  Native host adapter\nexisting Run + queue + generation"];
-  C24 [label="C24  Private provider relay\nadmission + exact owner fence"];
+  C24 [label="C24  Private provider relay\nadmission + exact owner fence\nhost-only Tavily credential"];
   C26 [label="C26  Whole native Hermes\ninside shared execution container"];
   C21 [label="C21  Host user systemd\nindependent of web worker", fillcolor="#f3f3f3"];
 

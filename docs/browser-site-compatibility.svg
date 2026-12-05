@@ -34,26 +34,26 @@
 <!-- C8&#45;&gt;C13 -->
 <g id="edge3" class="edge">
 <title>C8&#45;&gt;C13</title>
-<path fill="none" stroke="#a46b36" stroke-dasharray="5,2" d="M458,-428.11C498.5,-415.84 539,-403.57 539,-403.57 539,-403.57 553,-373.07 553,-373.07 553,-373.07 553,-217.91 553,-217.91 553,-217.91 497.6,-190.5 448.96,-166.44"/>
-<polygon fill="#a46b36" stroke="#a46b36" points="450.25,-164.34 442.89,-163.43 448.08,-168.73 450.25,-164.34"/>
+<path fill="none" stroke="#a46b36" stroke-dasharray="5,2" d="M458,-428.11C498.5,-415.84 539,-403.57 539,-403.57 539,-403.57 553,-373.07 553,-373.07 553,-373.07 553,-217.91 553,-217.91 553,-217.91 498,-187.41 498,-187.41 498,-187.41 477.24,-177.7 452.92,-166.33"/>
+<polygon fill="#a46b36" stroke="#a46b36" points="454.03,-164.14 446.65,-163.4 451.95,-168.58 454.03,-164.14"/>
 <text xml:space="preserve" text-anchor="middle" x="617.5" y="-278.79" font-family="DejaVu Sans" font-size="11.00">existing grants + attribution</text>
-<text xml:space="preserve" text-anchor="middle" x="617.5" y="-267.54" font-family="DejaVu Sans" font-size="11.00">v11 code refresh</text>
+<text xml:space="preserve" text-anchor="middle" x="617.5" y="-267.54" font-family="DejaVu Sans" font-size="11.00">current policy fingerprint</text>
 </g>
 <!-- C10&#45;&gt;C13 -->
 <g id="edge4" class="edge">
 <title>C10&#45;&gt;C13</title>
-<path fill="none" stroke="#60717d" d="M149.96,-252.45C177.71,-236.22 209,-217.91 209,-217.91 209,-217.91 261.66,-190.61 308.02,-166.58"/>
-<polygon fill="#60717d" stroke="#60717d" points="308.97,-168.85 314.05,-163.46 306.71,-164.5 308.97,-168.85"/>
-<text xml:space="preserve" text-anchor="middle" x="292.22" y="-199.46" font-family="DejaVu Sans" font-size="11.00">shell:8888</text>
-<text xml:space="preserve" text-anchor="middle" x="292.22" y="-188.21" font-family="DejaVu Sans" font-size="11.00">existing rate</text>
+<path fill="none" stroke="#60717d" d="M148.44,-252.51C192.26,-225.99 256,-187.41 256,-187.41 256,-187.41 276.76,-177.7 301.08,-166.33"/>
+<polygon fill="#60717d" stroke="#60717d" points="302.05,-168.58 307.35,-163.4 299.97,-164.14 302.05,-168.58"/>
+<text xml:space="preserve" text-anchor="middle" x="311.5" y="-199.46" font-family="DejaVu Sans" font-size="11.00">shell:8888</text>
+<text xml:space="preserve" text-anchor="middle" x="311.5" y="-188.21" font-family="DejaVu Sans" font-size="11.00">same destination policy</text>
 </g>
 <!-- C11&#45;&gt;C13 -->
 <g id="edge5" class="edge">
 <title>C11&#45;&gt;C13</title>
 <path fill="none" stroke="#a46b36" stroke-width="2" d="M377,-237.44C377,-217.33 377,-192.9 377,-172.5"/>
 <polygon fill="#a46b36" stroke="#a46b36" stroke-width="2" points="379.45,-172.58 377,-165.58 374.55,-172.58 379.45,-172.58"/>
-<text xml:space="preserve" text-anchor="middle" x="416" y="-199.46" font-family="DejaVu Sans" font-size="11.00">browser:8889</text>
-<text xml:space="preserve" text-anchor="middle" x="416" y="-188.21" font-family="DejaVu Sans" font-size="11.00">bounded burst 8</text>
+<text xml:space="preserve" text-anchor="middle" x="432.5" y="-199.46" font-family="DejaVu Sans" font-size="11.00">browser:8889</text>
+<text xml:space="preserve" text-anchor="middle" x="432.5" y="-188.21" font-family="DejaVu Sans" font-size="11.00">same destination policy</text>
 </g>
 <!-- C13&#45;&gt;C15 -->
 <g id="edge6" class="edge">
@@ -97,11 +97,11 @@
 <!-- C13 -->
 <g id="node4" class="node">
 <title>C13</title>
-<g id="a_node4"><a xlink:href="../dockerfiles/egress-proxy.py" xlink:title="C13 &#160;Existing egress proxy&#10;attribution + allowlist / exact grants&#10;shared host backoff · browser burst 8" target="_top">
-<path fill="#fff0df" stroke="#a46b36" d="M488.96,-162.41C488.96,-162.41 265.04,-162.41 265.04,-162.41 259.04,-162.41 253.04,-156.41 253.04,-150.41 253.04,-150.41 253.04,-109.25 253.04,-109.25 253.04,-103.25 259.04,-97.25 265.04,-97.25 265.04,-97.25 488.96,-97.25 488.96,-97.25 494.96,-97.25 500.96,-103.25 500.96,-109.25 500.96,-109.25 500.96,-150.41 500.96,-150.41 500.96,-156.41 494.96,-162.41 488.96,-162.41"/>
+<g id="a_node4"><a xlink:href="../dockerfiles/egress-proxy.py" xlink:title="C13 &#160;Existing egress proxy&#10;attribution + allowlist / exact grants&#10;shared destination policy · no connection backoff" target="_top">
+<path fill="#fff0df" stroke="#a46b36" d="M523.46,-162.41C523.46,-162.41 230.54,-162.41 230.54,-162.41 224.54,-162.41 218.54,-156.41 218.54,-150.41 218.54,-150.41 218.54,-109.25 218.54,-109.25 218.54,-103.25 224.54,-97.25 230.54,-97.25 230.54,-97.25 523.46,-97.25 523.46,-97.25 529.46,-97.25 535.46,-103.25 535.46,-109.25 535.46,-109.25 535.46,-150.41 535.46,-150.41 535.46,-156.41 529.46,-162.41 523.46,-162.41"/>
 <text xml:space="preserve" text-anchor="middle" x="377" y="-139.03" font-family="DejaVu Sans" font-size="14.00">C13 &#160;Existing egress proxy</text>
 <text xml:space="preserve" text-anchor="middle" x="377" y="-124.03" font-family="DejaVu Sans" font-size="14.00">attribution + allowlist / exact grants</text>
-<text xml:space="preserve" text-anchor="middle" x="377" y="-109.03" font-family="DejaVu Sans" font-size="14.00">shared host backoff · browser burst 8</text>
+<text xml:space="preserve" text-anchor="middle" x="377" y="-109.03" font-family="DejaVu Sans" font-size="14.00">shared destination policy · no connection backoff</text>
 </a>
 </g>
 </g>

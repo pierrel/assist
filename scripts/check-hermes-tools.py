@@ -103,9 +103,9 @@ def conversation(agent, *_args, **_kwargs):
         enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets,
         quiet_mode=True, skip_tool_search_assembly=True)}
     required = {"web_search", "web_extract", "browser_exec", "todo_list", "session_search",
-                "read_file", "terminal", "skill_view", "memory", "delegate_task"}
+                "read_file", "terminal", "skill_view", "memory", "delegate_task", "vision_analyze"}
     assert required <= names, required - names
-    assert not names & {"execute_code", "cronjob_manage", "clarify", "manage_connections", "vision_analyze"}
+    assert not names & {"execute_code", "cronjob_manage", "clarify", "manage_connections"}
     child_enabled, child_disabled = _resolve_child_toolsets(agent, None, "leaf")
     children = {t["function"]["name"] for t in model_tools.get_tool_definitions(
         enabled_toolsets=child_enabled, disabled_toolsets=child_disabled,
@@ -152,13 +152,13 @@ def conversation(agent, *_args, **_kwargs):
     calls = []
 
     def tavily_post(url, *, json, timeout, headers):
-        assert headers.get("Authorization") == "Bearer host-fixture-key"
+        assert headers.get("Authorization") == "Bearer host-relay"
         assert "X-Tavily-Access-Mode" not in headers
-        if url == "https://api.tavily.com/extract":
+        if url.endswith("/tavily/extract"):
             calls.append("extract")
             return httpx.Response(200, json={"results": [{"url": json["urls"][0],
                 "raw_content": "native-extract-evidence"}]})
-        assert url == "https://api.tavily.com/search"
+        assert url.startswith("http://127.0.0.1:") and url.endswith("/tavily/search")
         calls.append(json["query"])
         if json["query"] == "fail":
             return httpx.Response(503, json={"detail": "fixture service unavailable"})
@@ -204,7 +204,7 @@ def conversation(agent, *_args, **_kwargs):
 request = root / "request.json"
 request.write_text(json.dumps({"model": "fixture", "session_id": "native-tool-check", "prompt": "fixture",
     "toolsets": ["file", "terminal", "skills", "memory", "delegation", "web", "browser", "todo",
-                 "session_search"]}))
+                 "session_search", "vision"]}))
 try:
     with patch.object(AIAgent, "run_conversation", conversation):
         worker.main(str(request))
