@@ -3364,6 +3364,10 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                     run, work_dir=work_dir, agent_dir=MANAGER.thread_agent_dir(tid),
                     thread_scope=(MANAGER.root_dir, tid), handle=handle, admitted=admitted,
                     steering=lambda consumed: _hermes_steering(run, consumed),
+                    extraction_allowed=lambda host, port: (
+                        host in EGRESS_BASE_HOSTS or EGRESS_STORE is not None and any(
+                            grant.state == "approved" and grant.host == host and grant.port == port
+                            for grant in EGRESS_STORE.for_thread(tid))),
                     egress_tools=(egress_tools(EGRESS_STORE, EGRESS_BASE_HOSTS,
                                               thread_dir=MANAGER.thread_dir, thread_id=tid)
                                   if EGRESS_STORE is not None else ()))

@@ -230,11 +230,10 @@ in both views. An ID shown in only one view keeps that meaning.
   do not replace proxy policy. Existing non-isolated networks require a
   operator-controlled migration after their attached generations stop. The
   [[file:browser-site-compatibility.org][browser view]] describes this branch's
-  bounded browser connection burst and the retained destination policy.
-  Positively attributed native Hermes turn containers bypass connection
-  throttling on the existing listener, covering native Chromium and terminal
-  traffic. Other shell clients retain their existing
-  single-connection allowance; destination authorization remains unchanged.
+  shared destination policy for ordinary and native browser requests.
+  Shell and browser traffic from both harnesses use the same destination policy.
+  The proxy adds no per-host connection backoff: representative parallel-resource
+  pages failed in both actual browser paths under the former shared backoff.
 - *C14 Domain Git remote.* [[file:../assist/thread_git.py][ThreadGit]] and
   [[file:../assist/git_sync.py][git_sync.py]] prepare and verify publication of
   a thread branch. The remote is optional for non-Git threads.
@@ -431,6 +430,13 @@ their explicit summary handoff creates an independent Deep Agents thread.
   hooks do not grant authority. Native RPC deadlines remain native, while the
   existing Run bounds total active lifetime. C13 denies the direct host-model
   exception to native and unattributed clients.
+  Native Tavily requests use C26's loopback bridge and this private transport.
+  Only bounded POST search/extract operations reach the fixed HTTPS provider;
+  the container cannot select a destination, credential, arbitrary header or API
+  operation. Every extraction URL passes the current host-bound thread grants and
+  permanent control-service boundary. A mixed list fails before the provider call.
+  Cloud fetch redirects remain outside the host's visibility and enforcement.
+  Native vision uses the same admitted model route with real decoded pixels.
   Supported native egress tools use this same private transport with host-bound
   thread identity and independent admission checks. C8's existing EgressStore,
   approval cards and proxy projection own requests and thread-scoped grants;
@@ -445,10 +451,12 @@ their explicit summary handoff creates an independent Deep Agents thread.
 - *C26 Pinned native Hermes.* [[file:../assist/hermes_runtime/worker.py][The worker]]
   runs the complete pinned upstream runtime inside C10, with native prompts,
   file/terminal tools, skills, memory, compression and joined delegation.
-  Native web search/extraction, Chromium browsing, TODOs and same-profile session search are
+  Native web search/extraction, vision, Chromium browsing, TODOs and same-profile session search are
   selected through native toolsets and retain native availability/deferral.
-  C10 supplies only the selected Tavily key as a search credential and the
-  attributed proxy. C26 temporarily selects native keyed Tavily search/extract
+  C10 supplies a nonsecret readiness token and the attributed proxy. C24 alone
+  loads the dedicated owner-only =TAVILY_API_KEY_FILE=, outside all container
+  mounts, and injects it for fixed native Tavily search/extract operations.
+  C26 temporarily selects native keyed Tavily search/extract
   without keyless fallback/rescue; current SearXNG upstream rate limits and
   CAPTCHAs motivate this temporary dependency (exit criteria in roadmap.org).
   Native Chromium and browser/terminal reading remain available through C13. No separate native browser lifecycle or human-control

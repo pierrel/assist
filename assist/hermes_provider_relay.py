@@ -13,9 +13,12 @@ import os
 from pathlib import Path
 import socket
 import socketserver
+import stat
 import threading
 import uuid
 from urllib.parse import urlsplit
+
+from assist.control_api import ControlApiDenied, resolve_targets
 
 
 _MAX_BODY = 2 * 1024 * 1024
@@ -53,7 +56,8 @@ class HermesProviderRelay:
     """Fence native provider traffic and host-bound egress tool requests."""
 
     def __init__(self, directory: Path, upstream_url: str, api_key: str,
-                 model: str, context_length: int, admitted, *, egress_tools=(), steering=None):
+                 model: str, context_length: int, admitted, *, egress_tools=(), steering=None,
+                 extraction_allowed=None, container_mounts=()):
         endpoint = urlsplit(upstream_url)
         if (endpoint.scheme not in {"http", "https"}
                 or endpoint.hostname not in {"127.0.0.1", "::1", "localhost"}
@@ -64,6 +68,8 @@ class HermesProviderRelay:
         self.context_length, self.admitted = context_length, admitted
         self.egress_tools = {tool.__name__: tool for tool in egress_tools}
         self.steering = steering
+        self.extraction_allowed = extraction_allowed
+        self.container_mounts = tuple(os.path.realpath(path) for path in container_mounts)
         self.condition = threading.Condition()
         self.operations: dict[str, str] = {}
         self.connections: dict[http.client.HTTPConnection, socket.socket | None] = {}
@@ -255,6 +261,128 @@ class HermesProviderRelay:
         finally:
             self.settle(operation)
 
+    def tavily(self, handler, operation, body):
+        """Forward the two native web operations with a host-only credential."""
+        with self.condition:
+            if (self.stopped or self.parked or not self.admitted()
+                    or self.pausing and not self.operations):
+                raise HermesRelayError("Native web request is no longer admitted")
+            ticket = uuid.uuid4().hex
+            self.operations[ticket] = "egress"
+        try:
+            self._tavily(handler, operation, body)
+        finally:
+            self.settle(ticket)
+
+    def _tavily(self, handler, operation, body):
+        try:
+            value = json.loads(body)
+        except ValueError as error:
+            raise HermesRelayError("Invalid Tavily request") from error
+        if not isinstance(value, dict):
+            raise HermesRelayError("Invalid Tavily request")
+        if operation == "search":
+            if (set(value) != {"query", "max_results", "include_raw_content", "include_images"}
+                    or not isinstance(value["query"], str) or not 0 < len(value["query"]) <= 10000
+                    or type(value["max_results"]) is not int or not 1 <= value["max_results"] <= 20
+                    or value["include_raw_content"] is not False or value["include_images"] is not False):
+                raise HermesRelayError("Invalid native search arguments")
+        elif operation == "extract":
+            urls = value.get("urls")
+            if (set(value) != {"urls", "include_images"} or value["include_images"] is not False
+                    or not isinstance(urls, list) or not 1 <= len(urls) <= 20):
+                raise HermesRelayError("Invalid native extraction arguments")
+            for url in urls:
+                if not isinstance(url, str) or len(url) > 16384:
+                    raise HermesRelayError("Invalid extraction URL")
+                try:
+                    parsed = urlsplit(url)
+                    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+                except ValueError as error:
+                    raise HermesRelayError("Invalid extraction URL") from error
+                if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                        or parsed.username is not None or parsed.password is not None
+                        or not 1 <= port <= 65535):
+                    raise HermesRelayError("Invalid extraction URL")
+                if (self.extraction_allowed is None
+                        or not self.extraction_allowed(parsed.hostname.lower(), port)):
+                    raise HermesRelayError("Extraction destination is not approved; use list_allowed_hosts and request_egress")
+                try:
+                    resolve_targets(parsed.hostname, port, public_only=True)
+                except ControlApiDenied as error:
+                    raise HermesRelayError("Extraction cannot access Assist control APIs; no Tavily request was sent") from error
+                except (OSError, ValueError) as error:
+                    raise HermesRelayError("Extraction destination could not be validated; no Tavily request was sent") from error
+        else:
+            raise HermesRelayError("Tavily operation is unavailable")
+
+        # Never use the legacy worker credential, or place this value in a
+        # generation mount, request file, native config or worker environment.
+        key_path = os.environ.get("TAVILY_API_KEY_FILE")
+        if not key_path:
+            raise HermesRelayError("Host Tavily key is not configured")
+        resolved_key = os.path.realpath(key_path)
+        if any(os.path.commonpath((resolved_key, mount)) == mount
+               for mount in self.container_mounts + (str(self.socket_path.parent),)):
+            raise HermesRelayError("Host Tavily key must be outside container mounts")
+        try:
+            descriptor = os.open(key_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError as error:
+            raise HermesRelayError("Host Tavily key file is unavailable") from error
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077):
+                raise HermesRelayError("Host Tavily key file is unavailable")
+            key = stream.read(4097).strip()
+        if not key or len(key) > 4096 or any(byte < 33 or byte > 126 for byte in key):
+            raise HermesRelayError("Host Tavily key file is invalid")
+        connection = http.client.HTTPSConnection("api.tavily.com", timeout=5)
+        # Register before connect so parking waits. Cancellation may happen
+        # during connect; recheck after it, before sending the host credential.
+        with self.condition:
+            if (self.stopped or self.parked or not self.admitted()
+                    or self.pausing and not self.operations):
+                raise HermesRelayError("Native web request is no longer admitted")
+            self.connections[connection] = None
+        try:
+            connection.connect()
+            with self.condition:
+                if self.stopped or self.parked or not self.admitted():
+                    raise HermesRelayError("Native web request is no longer admitted")
+                connection.request("POST", "/" + operation, body=body, headers={
+                    "Content-Type": "application/json", "Authorization": "Bearer " + key.decode("ascii")})
+                self.connections[connection] = connection.sock
+            connection.sock.settimeout(60)
+            response = connection.getresponse()
+            payload = response.read(_MAX_BODY + 1)
+            if len(payload) > _MAX_BODY or key in payload:
+                raise HermesRelayError("Tavily response is unavailable")
+            if 300 <= response.status < 400:
+                raise HermesRelayError("Tavily redirected; request was not followed")
+            # Decode before the second secret check so JSON escaping cannot
+            # reflect the host credential into native tool results.
+            try:
+                decoded = json.loads(payload)
+            except ValueError as error:
+                raise HermesRelayError("Tavily returned an invalid response") from error
+            if (not isinstance(decoded, dict)
+                    or key.decode("ascii") in json.dumps(decoded, ensure_ascii=False)
+                    or response.status < 300 and not isinstance(decoded.get("results"), list)):
+                raise HermesRelayError("Tavily response is invalid")
+            # Return JSON only; upstream headers cannot expose host credentials.
+            handler.send_response(response.status)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(payload)))
+            handler.end_headers()
+            handler.wfile.write(payload)
+        finally:
+            connection.close()
+            with self.condition:
+                self.connections.pop(connection, None)
+                self.changed.set()
+                self.condition.notify_all()
+
 
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
@@ -287,6 +415,9 @@ class _Handler(BaseHTTPRequestHandler):
             if self.path == "/v1/chat/completions":
                 self.relay.forward(self, body)
                 return
+            if self.path in {"/tavily/search", "/tavily/extract"}:
+                self.relay.tavily(self, self.path.rsplit("/", 1)[1], body)
+                return
             value = json.loads(body)
             if not isinstance(value, dict):
                 raise HermesRelayError("Invalid native control request")
@@ -312,5 +443,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             self._json({"accepted": True})
-        except (RuntimeError, ValueError, OSError):
-            self.send_error(409, "Hermes request was not admitted")
+        except HermesRelayError as error:
+            self.send_error(409, str(error))
+        except (RuntimeError, ValueError, OSError, http.client.HTTPException):
+            if self.path in {"/tavily/search", "/tavily/extract"}:
+                self.send_error(502, "No complete Tavily response was received; request completion is unknown")
+            else:
+                self.send_error(409, "Hermes request was not admitted")

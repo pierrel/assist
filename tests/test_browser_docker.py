@@ -187,11 +187,6 @@ def fixture_resolve(host, port, *, global_only=True):
         return os.environ['BROWSER_TEST_PUBLIC_ORIGIN_IP']
     return original(host, port, global_only=global_only)
 proxy.vet_resolved = fixture_resolve
-# Fixture pages intentionally make many rapid origin requests. Keep the
-# production target policy, but do not let unrelated host throttling mask
-# redirect/subresource port-denial assertions (throttle has unit coverage).
-proxy._UNTHROTTLED_HOSTS = proxy._UNTHROTTLED_HOSTS | {
-    os.environ['BROWSER_TEST_PUBLIC_ORIGIN_IP']}
 proxy.main()
 '''
 

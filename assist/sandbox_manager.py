@@ -152,7 +152,7 @@ def _egress_proxy_config_hash(allowlist_csv: str, approvals_dir: str | None,
     native-model attribution and control-service policies. The
     service UID/GID binds proxy read access to host-only map mounts."""
     return hashlib.sha256(
-        (allowlist_csv + "|v16-native-browser-unthrottled:"
+        (allowlist_csv + "|v17-shared-destination-policy:"
          + repr(control_config()) + "|" + _native_search_proxy_target() + "|"
          + f"{os.getuid()}:{os.getgid()}|" + (approvals_dir or "")
          + "|" + (map_dir or "") + "|" + network_ref).encode()
@@ -503,7 +503,7 @@ class SandboxManager:
                 # same-network replacement keeps active clients usable.
                 clear_clients(map_dir)
 
-            from assist.egress.guidance import EGRESS_DENY_BODY, EGRESS_THROTTLE_BODY
+            from assist.egress.guidance import EGRESS_DENY_BODY
             token = uuid4().hex
             from docker.models.containers import _create_container_args
             create_kwargs = _create_container_args({
@@ -519,8 +519,7 @@ class SandboxManager:
                                 "ASSIST_BASE_URL": os.environ.get("ASSIST_BASE_URL", ""),
                                 "EGRESS_SANDBOX_CIDR": ordinary_cidr,
                                 "EGRESS_BROWSER_CIDR": browser_cidr,
-                                "EGRESS_DENY_BODY": EGRESS_DENY_BODY,
-                                "EGRESS_THROTTLE_BODY": EGRESS_THROTTLE_BODY},
+                                "EGRESS_DENY_BODY": EGRESS_DENY_BODY},
                 "labels": {
                     "assist.egress-proxy": "true",
                     "assist.egress-allowlist-hash": allowlist_hash,
@@ -779,7 +778,7 @@ class SandboxManager:
             if hermes_control_dir is not None:
                 sandbox_env.update({"HERMES_HOME": "/agent/hermes",
                                     "SEARXNG_URL": _rewrite_localhost(os.environ.get("ASSIST_SEARCH_URL", "")),
-                                    "TAVILY_API_KEY": os.environ.get("TAVILY_API_KEY", ""),
+                                    "TAVILY_API_KEY": "host-relay",
                                     "HERMES_DISABLE_LAZY_INSTALLS": "1",
                                     "PYTHONDONTWRITEBYTECODE": "1",
                                     "TERMINAL_ENV": "local", "TERMINAL_CWD": "/workspace",

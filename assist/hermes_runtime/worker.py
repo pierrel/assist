@@ -23,7 +23,6 @@ _MAX_BODY = 2 * 1024 * 1024
 _CONTROL = "/run/assist-hermes/provider.sock"
 # Capture host routing before native imports load the persistent profile .env.
 _HOST_SEARXNG_URL = os.environ.get("SEARXNG_URL", "")
-_HOST_TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "")
 _HOST_PROXY_ENV = {name: os.environ.get(name) for name in (
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "http_proxy", "https_proxy", "all_proxy", "no_proxy")}
@@ -161,6 +160,11 @@ class _ProviderBridge(http.server.BaseHTTPRequestHandler):
         self._forward()
 
     def _forward(self):
+        if not ((self.command == "GET" and self.path == "/v1/models")
+                or (self.command == "POST" and self.path in {
+                    "/v1/chat/completions", "/tavily/search", "/tavily/extract"})):
+            self.send_error(404)
+            return
         try:
             size = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -318,8 +322,9 @@ def main(request_path: str) -> None:
     # Native startup loads this profile's .env. Keep its saved preferences, but
     # do not let saved routing replace host search or attach a remote browser.
     os.environ["SEARXNG_URL"] = _HOST_SEARXNG_URL
-    os.environ["TAVILY_API_KEY"] = _HOST_TAVILY_API_KEY
-    os.environ["TAVILY_BASE_URL"] = "https://api.tavily.com"
+    os.environ["TAVILY_API_KEY"] = "host-relay"
+    os.environ["TAVILY_BASE_URL"] = provider_url.removesuffix("/v1") + "/tavily"
+    os.environ.pop("TAVILY_API_KEY_FILE", None)
     for name, value in _HOST_PROXY_ENV.items():
         if value is None:
             os.environ.pop(name, None)
