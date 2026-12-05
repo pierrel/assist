@@ -21,6 +21,22 @@ Dashed arrows connect components to stored data. Arrow labels say what crosses
 each boundary. The numbered IDs are stable component names for discussing
 later changes.
 
+* Native thread metadata
+
+C26 exports native title proposals and its current-thread rename tool through
+C24's private relay. The relay binds the writer to the owning host thread and
+uses the existing admission/drain boundary. Host =description.txt= remains the
+canonical display value; a hashed provenance sidecar protects deliberate names
+from late automatic proposals. Native compression-tip metadata is synchronized
+for session search. C1a phone snapshots include the title in their revision.
+
+After the ordinary Run has stopped its generation and published its reply,
+C3/C4's existing Run service and queue may admit one internal =hermes-title= Run. It invokes
+only the native title generator on persisted history, without adding user or
+assistant messages. Pending user work has priority. Failure affects the internal
+Run rather than the already answered task. No new scheduler or early-publication
+path is introduced.
+
 * Component key
 
 The overview shows request admission and execution. The second view shows the

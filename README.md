@@ -263,6 +263,13 @@ Snapshot reads and background probes do not clear notifications.
 
 - **Thread descriptions.** The ordinary web assistant can update the current
   thread's description when asked, and the change is saved with the thread.
+  Hermes uses its native provisional title and concise model title generator.
+  The model upgrade runs as an internal queued Run after the ordinary reply is
+  saved and its generation stopped. It adds no conversation turn. Native
+  `update_thread_description` renames only the owning thread. Deliberate names
+  and existing names without provenance are protected against later automatic
+  proposals. Canonical titles feed the browser, phone/desktop snapshots and native
+  session search; no catalog request generates a title.
 
 - **Hermes native preview.** An operator can enable Hermes for new manual
   browser or phone-API threads; Deep Agents remains the default. The pinned whole
@@ -371,6 +378,25 @@ docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
   -v "$PWD/scripts/check-hermes-steering.py:/tmp/check.py:ro" \
   assist-hermes-runtime /tmp/check.py
 ```
+
+The metadata compatibility checks are separate from natural model acceptance:
+
+```bash
+docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
+  -v "$PWD/scripts/check-hermes-title-native.py:/tmp/check.py:ro" \
+  assist-hermes-runtime /tmp/check.py
+ASSIST_HERMES_TEST_IMAGE='sha256:<candidate-image-id>' \
+  python scripts/check-hermes-thread-metadata.py
+```
+
+The first uses real native title callbacks, plugin dispatch and SessionDB APIs
+with scripted title text and a simulated compression lineage. The second uses
+real managed Runs and workers with a scripted localhost provider, including
+provider failure and worker loss. Neither performs inference. The natural
+`scripts/eval-hermes-thread-metadata.py` trial uses two ordinary requests for a
+balcony-gardening checklist and a thread rename, plus file/title/alignment checks;
+it requires normal model-resource admission and an outer timeout. Run each trial
+separately so production priority is rechecked.
 
 Run the focused steering compatibility check and the full native capability
 check on every Hermes upgrade. Steering deliberately wraps the pinned private

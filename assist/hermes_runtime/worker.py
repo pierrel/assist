@@ -185,7 +185,64 @@ class _ProviderBridge(http.server.BaseHTTPRequestHandler):
                     self.wfile.flush()
 
 
-def _register_boundaries(egress_tools=()):
+class _ThreadMetadata:
+    """Adapt native title callbacks to the trusted current host thread's writer."""
+
+    def __init__(self, database, session_id):
+        self.database, self.session_id = database, session_id
+        self.agent = None
+        self.lock = threading.RLock()
+
+    def exchange(self, operation="read", **values):
+        with self.lock:
+            record = control("/thread-metadata", {"operation": operation, **values})["result"]
+            title, source = record["title"], record["source"]
+            if self.agent is not None:
+                # Native title rows are lazy. Use the same pinned initializer
+                # as its own turn-start titler, then resolve compression anew.
+                self.agent._ensure_db_session()
+            tip = self.database.get_compression_tip(self.session_id)
+            if self.database.get_session(tip) is not None:
+                if source in {"initial", "derived"}:
+                    # Recover a native commit whose callback was interrupted.
+                    saved = self.database.get_session_title(tip)
+                    saved_source = self.database.get_session_title_source(tip)
+                    rank = {"initial": 0, "derived": 1, "llm": 2}
+                    # Deliberate names commit at the host before native storage.
+                    # Only automatic native commits need callback recovery.
+                    if saved and rank.get(saved_source, -1) > rank[source]:
+                        record = control("/thread-metadata", {
+                            "operation": "propose",
+                            "title": saved, "source": saved_source})["result"]
+                        title, source = record["title"], record["source"]
+                if not title or source == "initial":
+                    return record
+                source = "user" if source == "legacy" else source
+                native_title = title[:self.database.MAX_TITLE_LENGTH]
+                # Native compression transfers its unique title to the tip;
+                # setting every ancestor would violate its unique-title index.
+                if (self.database.get_session_title(tip) != native_title
+                        or self.database.get_session_title_source(tip) != source):
+                    if source == "user":
+                        self.database.set_session_title(tip, native_title)
+                    else:
+                        self.database.set_auto_title(tip, native_title, source=source)
+            return record
+
+    def propose(self, title, source):
+        self.exchange("propose", title=title, source=source)
+
+    def rename(self, arguments, **_kwargs):
+        if not isinstance(arguments.get("description"), str) or not arguments["description"].strip():
+            return json.dumps({"error": "The title cannot be empty; the current title was kept."})
+        try:
+            record = self.exchange("rename", title=arguments.get("description"))
+            return json.dumps({"title": record["title"], "updated": True})
+        except httpx.HTTPStatusError:
+            return json.dumps({"error": "The title was not updated; the host rejected this request."})
+
+
+def _register_boundaries(egress_tools=(), metadata=None):
     from hermes_cli.plugins import PluginContext, PluginManifest, _delivery_manager
 
     context = PluginContext(PluginManifest(name="assist-host", version="1"), _delivery_manager())
@@ -212,6 +269,8 @@ def _register_boundaries(egress_tools=()):
         control("/boundary", {"operation": operation, "kind": "tool", "tool": tool_name,
                               "session_id": metadata.get("session_id")})
         try:
+            if thread_metadata is not None:
+                thread_metadata.exchange()
             return next_call(args)
         finally:
             control("/settled", {"operation": operation})
@@ -220,6 +279,16 @@ def _register_boundaries(egress_tools=()):
     context.register_middleware("tool_execution", tool)
     context.register_hook("pre_auxiliary_call", auxiliary_start)
     context.register_hook("post_auxiliary_call", auxiliary_end)
+    thread_metadata = metadata
+    if metadata is not None:
+        context.register_tool(
+            name="update_thread_description", toolset="assist_metadata",
+            schema={"name": "update_thread_description",
+                    "description": "Set this thread's description/title when the user asks to rename it. "
+                                   "Pass the requested one-line title. This changes only this thread.",
+                    "parameters": {"type": "object", "properties": {
+                        "description": {"type": "string"}}, "required": ["description"],
+                        "additionalProperties": False}}, handler=metadata.rename)
     for schema in egress_tools:
         name = schema["function"]["name"]
 
@@ -253,6 +322,11 @@ def main(request_path: str) -> None:
     config.setdefault("compression", {})["context_timeout_seconds"] = 0
     config.setdefault("delegation", {})["child_timeout_seconds"] = None
     config.setdefault("auxiliary", {}).setdefault("background_review", {})["defer"] = "never"
+    if request.get("thread_metadata"):
+        # Keep instant native titles on ordinary turns. The host queues native
+        # model upgrades only after their answer and generation are committed.
+        config["auxiliary"].setdefault("title_generation", {})["model_upgrade_enabled"] = bool(
+            request.get("title_only"))
     # This client has no native interactive approval transport. Use Hermes's
     # unattended denial policy instead of waiting on an invisible stdin prompt.
     config.setdefault("approvals", {}).update(mode="manual", unattended_mode="deny")
@@ -281,21 +355,41 @@ def main(request_path: str) -> None:
 
     # Direct AIAgent construction bypasses the CLI's bundled-skill startup sync.
     # Native manifest handling preserves customizations, deletions and opt-outs.
-    sync_skills(quiet=True)
+    if not request.get("title_only"):
+        sync_skills(quiet=True)
     from run_agent import AIAgent
     from hermes_state import SessionDB
     from tools.delegate_tool_config import gateway_delegation_inline_scope
     from agent import title_generator
 
-    _register_boundaries(request.get("egress_tools", ()))
     threading.Thread(target=bridge.serve_forever, name="hermes-provider", daemon=True).start()
     database = SessionDB(Path(os.environ["HERMES_HOME"]) / "session.db")
+    metadata = (_ThreadMetadata(database, request["session_id"])
+                if request.get("thread_metadata") else None)
+    _register_boundaries(request.get("egress_tools", ()), metadata)
     agent = None
     try:
         # Native compression can rotate the persisted session. Resolve its tip
         # even after close() has ended it, before loading or appending a turn.
         session_id = database.get_compression_tip(request["session_id"])
         history = database.get_messages_as_conversation(session_id, include_ancestors=True)
+        if request.get("title_only"):
+            if metadata is None:
+                raise RuntimeError("Native title work requires its host metadata binding")
+            record = metadata.exchange()
+            title_failures = []
+            if (record["source"] in {"initial", "derived"}
+                    and database.get_session(session_id) is not None):
+                upgrade = title_generator.maybe_auto_title(
+                    database, session_id, request["prompt"], conversation_history=history,
+                    main_runtime={**route, "session_id": session_id},
+                    title_callback=metadata.propose,
+                    failure_callback=lambda *_: title_failures.append(True))
+                title_generator.start_title_upgrade(upgrade)
+                if upgrade is not None:
+                    upgrade.join()
+            control("/result", {"failed": bool(title_failures), "reply": ""})
+            return
         # The constructor freezes the joined delegate schema. A config.yaml
         # gateway_mode entry alone does not select it for a direct AIAgent.
         with gateway_delegation_inline_scope(True):
@@ -306,6 +400,10 @@ def main(request_path: str) -> None:
                 fallback_model={},
                 session_id=session_id, session_db=database,
                 enabled_toolsets=request["toolsets"], quiet_mode=True, cwd="/workspace")
+        if metadata is not None:
+            metadata.agent = agent
+            agent._on_session_title = metadata.propose
+            metadata.exchange()
         steering = _Steering(agent, request.get("work_id"))
         try:
             result = agent.run_conversation(request["prompt"], conversation_history=history,

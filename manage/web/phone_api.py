@@ -647,8 +647,9 @@ def _snapshot(tid: str, before: str | None = None) -> dict[str, Any]:
         covered_raw += 1
         last_consumed_raw = raw, ordinal
     messages.reverse()
+    title = _stored_thread_title(tid)
     revision = hashlib.sha256(json.dumps(
-        [status.get("stage", "ready"), notification_revision, browser_control_url,
+        [status.get("stage", "ready"), notification_revision, browser_control_url, title,
          *[(item["id"], item["role"], item["state"]) for item in messages]],
         separators=(",", ":")
     ).encode("utf-8")).hexdigest()[:24]
@@ -665,7 +666,7 @@ def _snapshot(tid: str, before: str | None = None) -> dict[str, Any]:
     return {
         "thread": {
             "id": tid,
-            "description": _stored_thread_title(tid),
+            "description": title,
             "harness": read_thread_engine(_thread_dir(tid)).name,
             "status": status.get("stage", "ready"),
             "browser_control_url": browser_control_url,

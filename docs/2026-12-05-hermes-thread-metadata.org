@@ -1,0 +1,109 @@
+#+title: Native Hermes thread metadata
+#+date: 2026-12-05
+
+* Behavior and ownership
+
+Hermes keeps its pinned native title generator and provenance. Its immediate
+provisional title reaches the host through the native title callback. The native
+model upgrade uses its existing concise-title prompt, which asks for 3–7 words;
+the native validator permits up to 12. No second summarizer, research prompt or
+rolling-summary mechanism is added.
+
+The host keeps =description.txt= as the canonical display value. A hashed
+=description.meta.json= sidecar records initial, derived, llm or user provenance.
+Automatic proposals may only advance initial → derived → llm. Deliberate user
+names and existing names without matching provenance are protected. Writing the
+sidecar before replacing the text makes an interrupted pair conservative: a hash
+mismatch is protected legacy metadata rather than permission to overwrite it.
+Catalog reads never call a model, and existing threads are not bulk-retitled.
+
+A native PluginContext tool named =update_thread_description= accepts only the
+new description. The host relay closes over the owning thread ID; the model
+cannot select a different thread or path. It uses the existing admitted host-call
+and shutdown-drain boundary. The host name is synchronized into the native
+compression tip so session search follows renames. Only a newer automatic native
+title may recover a lost callback; stale native user metadata cannot unconditionally
+rename the host after a concurrent deliberate host rename.
+
+* Post-reply native upgrade
+
+An ordinary worker selects the native supported
+=auxiliary.title_generation.model_upgrade_enabled=false= while retaining instant
+titles. After that generation stops and the ordinary reply is durably published,
+the existing Run service enqueues one =origin=hermes-title= Run per ordinary work
+ID while its title remains provisional. Existing user-priority dispatch, affinity
+queue, model admission, cancellation, deadline and generation cleanup are reused.
+There is no early final-answer publication or new scheduler.
+
+The internal worker restores the supported native model upgrade setting, loads
+the native persisted conversation and invokes =maybe_auto_title= followed by
+=start_title_upgrade=. It adds no conversation rows, constructs no conversation
+AIAgent and runs no workspace tools. It rereads canonical metadata before calling
+the generator and skips settled or deliberate titles. Late proposals still face
+host and native precedence checks. Native failure_callback reports provider failure
+as an internal Run error while preserving the answered parent, provisional title
+and ready state. Metadata-only completion never creates another unread response.
+
+New user messages cannot be steered into the internal title invocation. Pending
+user work wins dispatch. An interrupted title worker can be recovered without
+replaying the user's task or changing its successful outcome.
+
+* Client projection
+
+The web index and phone snapshot read the same canonical title. Phone snapshot
+revisions include title changes, so ordinary refresh invalidates the old label.
+The existing Emacs phone/desktop thread buffer follows the canonical title when
+created through its normal thread-opening path. It now marks that owned buffer
+as title-following, and allocates a fresh buffer on a display-name collision;
+ID-matched existing buffers retain their existing title-following policy.
+
+* Validation at the mechanism checkpoint
+
+The deterministic suite covers host proposal precedence, an actual held rename
+race, interrupted sidecar/text publication, legacy protection, blank/length/deleted
+thread handling, relay identity binding and unknown-field rejection, event-loop
+responsiveness under a held metadata lock, snapshot revision, cancellation,
+interjection exclusion, lost-worker recovery and draining a host write before
+thread deletion. The combined pre-review panel passed 298 tests. After correcting
+unread and provider-failure reporting, 77 affected server tests passed. All 246
+existing/new Assist Web client ERT tests passed.
+
+=scripts/check-hermes-title-native.py= runs real pinned AIAgent title callbacks,
+PluginContext dispatch, SessionDB title-transfer APIs and native session search.
+Its compression lineage and title/model transport are simulated. It proves
+provenance, scoped rename, lost-callback recovery and the stale-native-user race.
+
+=scripts/check-hermes-thread-metadata.py= uses actual host Runs, queue, native
+workers, containers and provider relay with a scripted localhost provider. Its
+natural-looking file request is explicit mechanism coverage: the provider scripts
+a file tool call and title. It proves ordinary stop/reply before the title request,
+queued-user priority, no duplicate conversation rows, deliberate-name precedence,
+worker-loss recovery, native HTTP503 fallback/error reporting and unread
+preservation. Disposable containers use network:none and synthetic thread state;
+proxy publication/client-map writes are replaced only in that test process.
+
+Independent ordinary phone and desktop GUI fixtures displayed an initial native
+proposal and a later deliberate rename while retaining the same two messages and
+ready state. The desktop mode-line name was also verified after the small client
+correction. These tests use host-produced synthetic snapshots, not natural model
+outputs. The web index's actual rendered HTML was also displayed with packaged
+Chromium in a network-isolated fixture. Both owned phone VMs were stopped cleanly.
+
+Natural model quality is not established by these checks.
+=scripts/eval-hermes-thread-metadata.py= provides a separate two-turn natural
+trial: ask for a manageable balcony-garden checklist saved to a file, then ask
+“Please call this thread \"Balcony weekend\".” It checks a topical 3–7-word
+model-derived title, useful adjacent file content, exact requested rename and
+host/UI/native title alignment. It is not a judge-scored research/delegation
+benchmark. Trials require normal production-first model admission, an immutable
+worker image and an outer timeout. At this checkpoint no natural trial had
+launched: production was busy, then the shared model resource was reserved.
+
+* Historical supersessions
+
+This changes the title-work statement in [[file:2026-11-16-hermes-native-implementation.org::*Source and configuration][the native implementation's Source and configuration]]
+section by adding a bound metadata callback/plugin and a post-reply internal title
+Run. Its whole-native runtime
+ownership remains intact. The ordinary reply still waits for its generation to
+stop before canonical publication; the native model title upgrade now runs under
+a later admitted internal Run instead of extending that ordinary reply's path.
