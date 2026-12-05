@@ -76,3 +76,29 @@ def test_decoder_failure_releases_slot(monkeypatch):
         pass
     assert dictation._SLOT.acquire(blocking=False)
     dictation._SLOT.release()
+
+
+def test_stalled_upload_times_out_and_releases_decoder_slot(monkeypatch):
+    import anyio
+    from fastapi import HTTPException
+
+    fail_after = anyio.fail_after
+    monkeypatch.setattr(dictation.anyio, "fail_after", lambda _seconds: fail_after(.01))
+    monkeypatch.setattr(dictation, "_transcribe", lambda _pcm: {"text": "later"})
+
+    async def stalled():
+        await anyio.sleep_forever()
+        yield b"xx"
+
+    async def complete():
+        yield b"xx"
+
+    async def exercise():
+        with pytest.raises(HTTPException) as error:
+            await dictation.transcribe_phone_audio(SimpleNamespace(
+                headers={"content-type": "audio/pcm"}, stream=stalled))
+        assert error.value.status_code == 408
+        assert await dictation.transcribe_phone_audio(SimpleNamespace(
+            headers={"content-type": "audio/pcm"}, stream=complete)) == {"text": "later"}
+
+    anyio.run(exercise)
