@@ -33,6 +33,7 @@ class TestLoadEgressAllowlist(TestCase):
         self.assertIn("pypi.org", allowlist)
         self.assertIn("files.pythonhosted.org", allowlist)
         self.assertIn("host.docker.internal", allowlist)
+        self.assertNotIn("api.tavily.com", allowlist)
 
     def test_strips_comments_and_blanks(self):
         with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
@@ -195,7 +196,6 @@ class TestEnsureEgressProxy(TestCase):
         self.assertIn("host.docker.internal:host-gateway",
                       kwargs["host_config"]["ExtraHosts"])
         self.assertIn("EGRESS_ALLOWLIST", kwargs["environment"])
-        self.assertIn("EGRESS_THROTTLE_BODY", kwargs["environment"])
         self.assertEqual(kwargs["labels"]["assist.egress-allowlist-hash"],
                          self._allowlist_hash())
         client.test_proxy.start.assert_called_once()

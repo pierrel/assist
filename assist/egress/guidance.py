@@ -38,21 +38,3 @@ EGRESS_DENY_BODY = (
     "Agent: call request_egress(host, port, task) to ask the user to "
     "approve this host; do not retry until approved.\n"
 )
-
-EGRESS_THROTTLE_BODY = (
-    "assist egress: this request was stopped by Assist's local host throttle; "
-    "the remote host was not contacted. Do not request egress approval or retry "
-    "immediately. Use another allowed source or wait for Retry-After before retrying.\n"
-)
-
-
-def egress_throttled_guidance(retry_after_s: int) -> str:
-    """The complete model-visible fact for a proxy-local rate limit."""
-    return (
-        "[Network request throttled locally by Assist] Assist stopped "
-        "a request from this sandbox before it contacted the remote host. This is neither "
-        "an external outage nor an egress-approval denial. Do NOT request "
-        "egress approval and do NOT retry this host immediately. Use evidence "
-        "already gathered or a different allowed source; retry this host only "
-        f"after at least {retry_after_s} seconds.\n\n"
-    )

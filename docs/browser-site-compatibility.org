@@ -8,12 +8,12 @@ headless-shell path but blocked a delayed natural search or reload. Approved
 scripts could also lose a parallel connection to the local host throttle.
 The browser now controls full native Chromium through Playwright's public
 CDP interface, with software rendering and a sealed private control channel.
-The proxy admits a bounded browser connection burst within its existing
-shared host backoff window. Host authorization and turn ownership stay with
+The proxy now uses one destination policy without a connection backoff for
+ordinary and native browser/shell requests. Both actual browser paths lost
+resources on a normal multi-resource fixture under the former backoff. Host authorization and turn ownership stay with
 their existing components.
 
-This view describes PR309's native Chromium, startup handshake and throttle
-delta, merged at =3e0941eb= against =c2d2739=. It uses the stable IDs in
+This view describes PR309's native Chromium, startup handshake delta, initially merged at =3e0941eb= against =c2d2739=. It uses the stable IDs in
 [[file:architecture.org][the main architecture map]]. That map describes later
 browser-lifetime changes and shared parent/child execution. This
 view covers the native browser's engine, control and network boundaries;
@@ -35,7 +35,7 @@ UID and PID namespace.
 | C8 | [[file:../assist/browser/manager.py][BrowserSession]] and [[file:../assist/browser/turn_runtime.py][turn_runtime.launch]]; [[file:../assist/sandbox_manager.py][SandboxManager]] | Verify the exact generation and worker identity, then seal new debugging connections before returning startup success. Refresh the proxy fingerprint for the changed connection admission. |
 | C10 | [[file:../assist/sandbox_manager.py][SandboxManager]] and [[file:../dockerfiles/launch-turn-browser.py][turn launcher]] | PR309 retains the containing turn sandbox, UID separation and private runtime. Later shared parent/child execution is described in the main architecture map. The sandbox supplies full Chromium; its independent pinned shell remains for smoke checks. |
 | C11 | [[file:../assist/browser/runner.py][BrowserWorker.start_engine, _start and revoke]] | Start native Chromium, attach over public CDP, keep page-context creation lazy, preserve the download export boundary, and terminate descendants on revocation. |
-| C13 | [[file:../dockerfiles/egress-proxy.py][HostThrottle, admit_host and target_policy]] and [[file:../assist/egress/client_map.py][client attribution]] | Admit up to eight browser connections in the same shared hostname window. Ordinary shell admission stays at one; destination authorization remains before connect. |
+| C13 | [[file:../dockerfiles/egress-proxy.py][target_policy and connect_upstream]] and [[file:../assist/egress/client_map.py][client attribution]] | Apply the same destination authorization for both harnesses before forwarding, without connection backoff. |
 
 No component is added. The meaningful changes concentrate in C11's engine
 control, the C8-to-C11 startup handshake and C13's connection admission.
@@ -72,11 +72,8 @@ C10 remains the containing generation, controlled by C8.
    browser IPv6 and prevents ordinary shell use of the browser listener.
    [[file:../dockerfiles/egress-proxy.py][target_policy]] still checks source
    attribution and the operator allowlist or exact thread/host/port grant.
-   Browser admission reserves at most eight connections in a shared hostname
-   backoff window, across pages and turns; ordinary port 8888 traffic retains
-   its one-connection admission for remote hosts. The local model bridge keeps
-   its existing throttle exemption. This lets approved parallel scripts load
-   without granting new destinations or adding page retries.
+   Both harnesses use these destination checks without a per-host connection
+   backoff. Parallel page resources do not need a harness-specific exemption.
 5. C11 runs typed actions and returns bounded observations through the
    existing private Unix socket. Revocation closes the context, browser and
    driver, then the worker sends its reply and exits inner PID 1. That namespace
