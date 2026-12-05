@@ -18,7 +18,7 @@ import threading
 import uuid
 from urllib.parse import urlsplit
 
-from assist.control_api import resolve_targets
+from assist.control_api import ControlApiDenied, resolve_targets
 
 
 _MAX_BODY = 2 * 1024 * 1024
@@ -297,16 +297,22 @@ class HermesProviderRelay:
                     raise HermesRelayError("Invalid extraction URL")
                 try:
                     parsed = urlsplit(url)
-                    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
                 except ValueError as error:
                     raise HermesRelayError("Invalid extraction URL") from error
                 if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-                        or parsed.username is not None or parsed.password is not None):
+                        or parsed.username is not None or parsed.password is not None
+                        or not 1 <= port <= 65535):
                     raise HermesRelayError("Invalid extraction URL")
                 if (self.extraction_allowed is None
                         or not self.extraction_allowed(parsed.hostname.lower(), port)):
                     raise HermesRelayError("Extraction destination is not approved; use list_allowed_hosts and request_egress")
-                resolve_targets(parsed.hostname, port, public_only=True)
+                try:
+                    resolve_targets(parsed.hostname, port, public_only=True)
+                except ControlApiDenied as error:
+                    raise HermesRelayError("Extraction cannot access Assist control APIs; no Tavily request was sent") from error
+                except (OSError, ValueError) as error:
+                    raise HermesRelayError("Extraction destination could not be validated; no Tavily request was sent") from error
         else:
             raise HermesRelayError("Tavily operation is unavailable")
 

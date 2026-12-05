@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -141,11 +142,12 @@ def host(image):
             "fixture", 131072, lambda: True,
             extraction_allowed=lambda hostname, port: hostname == "docs.python.org" and port == 443)
         relay.start()
+        name = "assist-host-tools-proof-" + os.urandom(6).hex()
         try:
             with patch.dict(os.environ, {"TAVILY_API_KEY_FILE": str(key)}), \
                     patch.object(module.http.client, "HTTPSConnection", fake_tavily), \
                     patch.object(module, "resolve_targets", return_value=("93.184.216.34",)):
-                command = ["docker", "run", "--rm", "--network", "none", "--user",
+                command = ["docker", "run", "--rm", "--name", name, "--network", "none", "--user",
                            f"{os.getuid()}:{os.getgid()}", "-v", f"{control}:/run/assist-hermes",
                            "-v", f"{Path(__file__).resolve()}:/proof.py:ro",
                            "-v", f"{Path(__file__).resolve().parents[1] / 'assist/hermes_runtime/worker.py'}:/opt/assist/hermes_worker.py:ro",
@@ -155,6 +157,7 @@ def host(image):
             assert "/v1/chat/completions" in calls, calls
             print(json.dumps({"host_injected_canary": True, "native_operations": calls}), flush=True)
         finally:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=10)
             relay.close()
             upstream.shutdown()
             upstream.server_close()
@@ -163,6 +166,7 @@ def host(image):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native", action="store_true")
-    parser.add_argument("--image", default="sha256:1bd5a5cdf6c24bd418245593fbbbe3c15439ea2c12e34ccbc73e687f614fe238")
+    parser.add_argument("--image", default=os.getenv("ASSIST_HERMES_TEST_IMAGE", "assist-hermes-runtime"))
     args = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_args: sys.exit(124))
     native() if args.native else host(args.image)

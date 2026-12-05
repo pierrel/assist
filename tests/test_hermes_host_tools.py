@@ -69,6 +69,7 @@ def test_only_native_operations_and_fields_reach_fixed_upstream(web_relay):
                         ("extract", {"urls": ["https://approved.example.org", "https://other.example.org"],
                                      "include_images": False}),
                         ("extract", {"urls": ["https://user:pass@approved.example.org"], "include_images": False}),
+                        ("extract", {"urls": ["https://approved.example.org:0/"], "include_images": False}),
                         ("crawl", SEARCH), ("search?path=/usage", SEARCH)]:
         assert client.post("http://relay/tavily/" + path, json=value).status_code in {404, 409}
     assert client.get("http://relay/tavily/search").status_code == 404
@@ -101,6 +102,23 @@ def test_key_file_cannot_be_container_mounted_or_public(web_relay, monkeypatch):
     mounted_key.chmod(0o600)
     monkeypatch.setenv("TAVILY_API_KEY_FILE", str(mounted_key))
     assert client.post("http://relay/tavily/search", json=SEARCH).status_code == 409
+    assert not state["calls"]
+
+
+@pytest.mark.parametrize("error,message", [(module.ControlApiDenied("private diagnostic"), "control APIs"),
+                                           (OSError("private diagnostic"), "could not be validated")])
+def test_pre_send_destination_failures_establish_no_paid_request(web_relay, monkeypatch, error, message):
+    relay, client, state, _ = web_relay
+
+    def fail(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(module, "resolve_targets", fail)
+    response = client.post("http://relay/tavily/extract", json={
+        "urls": ["https://approved.example.org/"], "include_images": False})
+    assert response.status_code == 409
+    assert message in response.text and "no Tavily request was sent" in response.text
+    assert "private diagnostic" not in response.text and "unknown" not in response.text
     assert not state["calls"]
 
 

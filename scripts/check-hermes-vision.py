@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -84,4 +85,5 @@ if __name__ == "__main__":
     parser.add_argument("--model-url")
     parser.add_argument("--image", default="assist-hermes-runtime")
     args = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_args: sys.exit(124))
     native(args.model) if args.native else host(args)

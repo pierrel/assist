@@ -92,7 +92,7 @@ C10 remains the containing generation, controlled by C8.
   established download directory. The host's existing 20 MiB export guard
   remains in [[file:../assist/browser/manager.py][BrowserSession]].
 - [[file:../assist/sandbox_manager.py][_egress_proxy_config_hash]] includes
-  =v11-browser-connection-burst= so an old running proxy is refreshed for the
+  =v17-shared-destination-policy= so an old running proxy is refreshed for the
   new admission code. This is a deployment compatibility change within C8/C13.
 - [[file:../dockerfiles/Dockerfile.browser][The legacy standalone image]] sets
   HOME and TMPDIR to its private =/run= mount. Its real entrypoint bypasses the
