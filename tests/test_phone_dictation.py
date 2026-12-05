@@ -16,8 +16,8 @@ from manage.voice import dictation
 def test_likely_no_speech_is_not_inserted(monkeypatch, probability, expected):
     monkeypatch.setenv("ASSIST_VOICE_WHISPER_MODEL", "synthetic-model")
     monkeypatch.setattr(dictation, "_speech", SimpleNamespace(
-        transcribe=lambda pcm: SimpleNamespace(text="speech", no_speech_prob=probability)))
-    assert dictation._transcribe(b"xx") == expected
+        transcribe=lambda pcm, **kw: SimpleNamespace(text="speech", no_speech_prob=probability, words=((0, .1, "speech"),), segment_ends=(.1,))))
+    assert dictation._transcribe(b"xx")["text"] == expected
 
 
 def client(loop_threads=None):
@@ -35,12 +35,12 @@ def test_audio_is_decoded_off_loop_without_retention(monkeypatch):
     def decode(pcm):
         handler_thread.append(threading.get_ident())
         assert pcm == b"\x00\x01" * 160
-        return "Synthetic speech"
+        return {"text": "Synthetic speech", "words": [[0, .01, "Synthetic speech"]], "segment_ends": [.01]}
     monkeypatch.setattr(dictation, "_transcribe", decode)
     with client(loop_threads) as connection:
         response = connection.post("/dictation", content=b"\x00\x01" * 160,
                                    headers={"Content-Type": "audio/pcm"})
-    assert response.json() == {"text": "Synthetic speech"}
+    assert response.json() == {"text": "Synthetic speech", "words": [[0, .01, "Synthetic speech"]], "segment_ends": [.01]}
     assert handler_thread and handler_thread[0] != loop_threads[0]
 
 

@@ -43,7 +43,7 @@ def _auth() -> dict[str, str]:
 
 def test_dictation_uses_existing_phone_auth(monkeypatch):
     from manage.voice import dictation
-    monkeypatch.setattr(dictation, "_transcribe", lambda pcm: "Synthetic speech")
+    monkeypatch.setattr(dictation, "_transcribe", lambda pcm: {"text": "Synthetic speech"})
     client = _client(monkeypatch)
     headers = {"Content-Type": "audio/pcm"}
     assert client.post("/api/v1/phone/dictation", content=b"xx", headers=headers).status_code == 401
@@ -56,7 +56,7 @@ def test_dictation_auth_and_decode_progress_with_shared_worker_pool_full(monkeyp
     import httpx
     from manage.voice import dictation
     monkeypatch.setenv(phone_api.PHONE_API_TOKEN_ENV, "phone-test-token")
-    monkeypatch.setattr(dictation, "_transcribe", lambda pcm: "Synthetic speech")
+    monkeypatch.setattr(dictation, "_transcribe", lambda pcm: {"text": "Synthetic speech"})
 
     async def exercise():
         limiter = anyio.to_thread.current_default_thread_limiter()

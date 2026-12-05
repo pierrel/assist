@@ -90,6 +90,7 @@ def test_transcribe_passes_the_voice_contract(monkeypatch, tmp_path):
         "vad_filter": True,
         "condition_on_previous_text": False,
         "initial_prompt": "Larochelle",
+        "word_timestamps": False,
     }
     assert result.text == "hello world"
     assert result.no_speech_prob == pytest.approx(0.08)
@@ -177,3 +178,17 @@ def test_real_piper_produces_16k_pcm():
     assert chunks
     assert len(samples) > 16_000 // 2
     assert 20_000 < np.abs(samples).max() <= 29_490
+
+
+def test_optional_native_timestamp_units_are_not_split(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    word = SimpleNamespace(start=.2, end=.9, word=" New York")
+    segment = SimpleNamespace(text=" New York", no_speech_prob=.01,
+                              words=[word], end=1.0)
+    whisper = _Whisper([segment])
+    monkeypatch.setattr("manage.voice.speech.WhisperModel", lambda *a, **k: whisper)
+    result = Speech(tmp_path / "voice.onnx", tmp_path / "whisper").transcribe(
+        b"\0\0" * 16000, word_timestamps=True)
+    assert whisper.calls[0][1]["word_timestamps"] is True
+    assert result.words == ((.2, .9, " New York"),)
+    assert result.segment_ends == (1.0,)

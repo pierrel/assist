@@ -16,7 +16,7 @@ _SLOT = threading.BoundedSemaphore(1)
 _speech = None
 
 
-def _transcribe(pcm: bytes) -> str:
+def _transcribe(pcm: bytes) -> dict:
     global _speech
     model = os.environ.get("ASSIST_VOICE_WHISPER_MODEL")
     if not model:
@@ -24,11 +24,14 @@ def _transcribe(pcm: bytes) -> str:
     if _speech is None:
         from manage.voice.speech import Speech
         _speech = Speech("", model)
-    result = _speech.transcribe(pcm)
-    return "" if (result.no_speech_prob or 0) > 0.6 else result.text
+    result = _speech.transcribe(pcm, word_timestamps=True)
+    if (result.no_speech_prob or 0) > 0.6:
+        return {"text": "", "words": [], "segment_ends": []}
+    return {"text": result.text, "words": result.words,
+            "segment_ends": result.segment_ends}
 
 
-async def transcribe_phone_audio(request: Request) -> dict[str, str]:
+async def transcribe_phone_audio(request: Request) -> dict:
     """Decode raw little-endian mono signed 16-bit PCM at 16 kHz."""
     if request.headers.get("content-type", "").split(";", 1)[0] != "audio/pcm":
         raise HTTPException(415, "Expected audio/pcm at 16 kHz mono s16le")
@@ -48,6 +51,6 @@ async def transcribe_phone_audio(request: Request) -> dict[str, str]:
             raise HTTPException(422, "Expected whole 16-bit audio samples")
         text = await anyio.to_thread.run_sync(
             _transcribe, bytes(pcm), limiter=anyio.CapacityLimiter(1))
-        return {"text": text}
+        return text
     finally:
         _SLOT.release()
