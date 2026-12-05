@@ -324,6 +324,9 @@ Snapshot reads and background probes do not clear notifications.
   check succeeds. Local files and approved HTTP(S) images use native decoding
   and the existing local model relay. The auxiliary-model deadline is 600 seconds;
   native main-model pixel attachment retains its own upstream routing behavior.
+  Files must already exist in the thread workspace/container; this adds no browser
+  attachment-upload flow. Image requests must fit the relay's 2 MiB total JSON
+  request limit; larger native auxiliary payloads can fail before inference.
   For local SearXNG and model URLs, the proxy admits only the distinct configured
   search host/port for attributed Hermes clients. Other host-gateway ports and
   Assist control APIs remain denied. Missing, invalid or overlapping service
@@ -399,6 +402,7 @@ Repeat the deterministic capability checks with the project Python environment:
 
 ```sh
 python scripts/check-hermes-native.py
+python scripts/check-hermes-host-tools.py --image assist-hermes-runtime
 docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
   -v "$PWD/scripts/check-hermes-skills.py:/tmp/check.py:ro" \
   assist-hermes-runtime /tmp/check.py
@@ -408,6 +412,8 @@ docker run --init --rm --network none --entrypoint /opt/hermes/.venv/bin/python 
 python dockerfiles/check-native-model-egress.py --proxy-image assist-egress-proxy
 timeout 150 python scripts/check-hermes-browser-egress.py \
   --proxy-image assist-egress-proxy --runtime-image assist-hermes-runtime
+timeout 100 python scripts/check-hermes-browser-egress.py \
+  --proxy-image assist-egress-proxy --runtime-image assist-hermes-runtime --harness ordinary
 docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
   -v "$PWD/scripts/check-hermes-compression.py:/tmp/check.py:ro" \
   assist-hermes-runtime /tmp/check.py
@@ -429,6 +435,16 @@ It makes no model/provider requests; the full native check covers callback and
 tool/model ordering. Receipts use exact drained ticket identities and the whole
 native row, so quoted or embedded follow-up text cannot claim another ticket.
 Original drain, flush and callbacks are restored even when a conversation fails.
+
+The host-tools check runs the unmodified native Tavily provider through the
+worker loopback bridge and private host relay to a synthetic upstream. A canary
+key exists only outside the container mounts; search and approved extraction
+succeed, unapproved extraction fails, and native vision decodes/forwards a real
+PNG to the fake model. This proves transport and pixel routing, not image understanding.
+The separate `scripts/check-hermes-vision.py` checker (use
+`python scripts/check-hermes-vision.py --model-url <MODEL_URL> --model <MODEL_ID>`)
+runs actual native AIAgent inference on an invented text/shapes image. Run it
+through the operator's production model admission process; it requires no Tavily key.
 
 The skill-startup check uses the actual worker and native agent constructor,
 with a scripted conversation, stubbed host coordination and locally served

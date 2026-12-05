@@ -230,7 +230,7 @@ in both views. An ID shown in only one view keeps that meaning.
   do not replace proxy policy. Existing non-isolated networks require a
   operator-controlled migration after their attached generations stop. The
   [[file:browser-site-compatibility.org][browser view]] describes this branch's
-  bounded browser connection burst and the retained destination policy.
+  shared destination policy for ordinary and native browser requests.
   Shell and browser traffic from both harnesses use the same destination policy.
   The proxy adds no per-host connection backoff: representative parallel-resource
   pages failed in both actual browser paths under the former shared backoff.

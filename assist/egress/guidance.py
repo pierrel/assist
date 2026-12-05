@@ -11,15 +11,6 @@ proxy implementation code. Consumers:
   ``EGRESS_DENY_BODY`` env var at proxy-container create (the
   ``EGRESS_ALLOWLIST`` wire-protocol precedent) — plain-HTTP clients DO
   surface bodies, and log readers see it too.
-- ``DockerSandboxBackend.execute`` consults the proxy's new per-client
-  throttle log entry and turns a confirmed local 429 into
-  ``egress_throttled_guidance``. This still works when an HTTP client discards
-  all response metadata instead of letting command text impersonate network
-  provenance.
-
-``EGRESS_DENIED_GUIDANCE`` is an exact constant on purpose: a future
-guard-of-last-resort can equality-count it in the message tail (the
-``_SEARCH_UNAVAILABLE_MESSAGE`` breaker pattern) without any restructuring.
 """
 
 EGRESS_DENIED_GUIDANCE = (
