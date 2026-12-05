@@ -259,6 +259,8 @@ def main(request_path: str) -> None:
     config.setdefault("compression", {})["context_timeout_seconds"] = 0
     config.setdefault("delegation", {})["child_timeout_seconds"] = None
     config.setdefault("auxiliary", {}).setdefault("background_review", {})["defer"] = "never"
+    # Supported native deadline for vision_analyze's auxiliary branch, not pixel attachment.
+    config["auxiliary"].setdefault("vision", {})["timeout"] = 600
     # This client has no native interactive approval transport. Use Hermes's
     # unattended denial policy instead of waiting on an invisible stdin prompt.
     config.setdefault("approvals", {}).update(mode="manual", unattended_mode="deny")

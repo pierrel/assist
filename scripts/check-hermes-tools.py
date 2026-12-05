@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import threading
 from unittest.mock import AsyncMock, patch
@@ -19,7 +20,7 @@ import hermes_yaml as yaml
 
 
 root = Path(tempfile.mkdtemp(prefix="hermes-tools-"))
-(root / "config.yaml").write_text('web:\n  extract_backend: searxng\n  provider_tier:\n    tavily: free\nbrowser:\n  chromium_args: "--lang=en-US\\n--disable-notifications"\n')
+(root / "config.yaml").write_text('auxiliary:\n  vision:\n    timeout: 120\n    temperature: 0.25\nweb:\n  extract_backend: searxng\n  provider_tier:\n    tavily: free\nbrowser:\n  chromium_args: "--lang=en-US\\n--disable-notifications"\n')
 saved_env = ("no_proxy=*\nNO_PROXY=*\n"
              "http_proxy=http://stale.fixture.test:1\nhttps_proxy=http://stale.fixture.test:1\n"
              "HTTP_PROXY=http://stale.fixture.test:1\nHTTPS_PROXY=http://stale.fixture.test:1\n"
@@ -117,6 +118,30 @@ def conversation(agent, *_args, **_kwargs):
     history = INLINE_TOOL_EXECUTORS["session_search"](agent, {"query": "native-history-evidence"}, context)
     assert "native-history-evidence" in history, history
     config = yaml.safe_load((root / "config.yaml").read_text())
+    from tools import vision_tools
+    from agent.auxiliary_client import _effective_aux_timeout
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    assert DEFAULT_CONFIG["auxiliary"]["vision"]["timeout"] == 120
+    vision_tools._load_auxiliary_client()
+    prepared = SimpleNamespace(path=root / "synthetic-image", size_bytes=1,
+                               mime="image/png", crop_offset=None)
+    vision_call = AsyncMock(return_value=SimpleNamespace(choices=[
+        SimpleNamespace(message=SimpleNamespace(content="fixture image analysis"))]))
+    # Exercise the native auxiliary branch without preparing pixels or calling a model.
+    with patch.object(vision_tools, "_should_use_native_vision_fast_path", return_value=False), \
+         patch.object(vision_tools, "_prepare_image", new=AsyncMock(return_value=prepared)), \
+         patch.object(vision_tools, "_run_encode_on_cpu_executor", new=AsyncMock(return_value="data:image/png;base64,AA==")), \
+         patch.object(vision_tools, "_load_auxiliary_client"), \
+         patch.object(vision_tools, "async_call_llm", new=vision_call):
+        analysis = asyncio.run(vision_tools._handle_vision_analyze(
+            {"image_url": "fixture", "question": "fixture"}))
+    assert json.loads(analysis)["success"], analysis
+    vision_args = vision_call.await_args.kwargs
+    print(json.dumps({"vision_aux_timeout": vision_args["timeout"]}), flush=True)
+    assert vision_args["task"] == "vision" and vision_args["timeout"] == 600
+    assert vision_args["temperature"] == 0.25
+    assert _effective_aux_timeout("vision", vision_args["timeout"]) == 600
     assert config["web"]["keyless_fallback"] is False and config["web"]["keyless_rescue"] is False
     assert "--lang=en-US" in config["browser"]["chromium_args"]
     assert "--disable-notifications" in config["browser"]["chromium_args"]

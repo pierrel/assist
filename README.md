@@ -316,6 +316,10 @@ Snapshot reads and background probes do not clear notifications.
   1365×900 window unless the native profile already selects a window size.
   Native input helpers remain unchanged. The pinned runtime has no native
   minimum action-spacing setting; no pacing guarantee is added.
+  The pinned image tool is named `vision_analyze`; its native `vision` group
+  is not currently advertised. Its auxiliary-model timeout is configured to
+  600 seconds. The main-model pixel-attachment fast path does not use that
+  deadline; this setting does not change that path or expose the tool.
   For local SearXNG and model URLs, the proxy admits only the distinct configured
   search host/port for attributed Hermes clients. Other host-gateway ports and
   Assist control APIs remain denied. Missing, invalid or overlapping service

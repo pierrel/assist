@@ -74,6 +74,21 @@ The existing headless mode and native session continuity remain intact.
 
 * Verification
 
+The pinned image tool is =vision_analyze= in the native =vision= group, which
+the current host tool selection does not advertise. Its auxiliary branch uses
+=vision_analyze_tool= → =_aux_call_kwargs= → =async_call_llm= and reads the
+supported =auxiliary.vision.timeout= field, just as the CLI does. The host sets
+that field to 600 seconds rather than the native 120-second default. The main
+model pixel-attachment fast path bypasses this auxiliary request; its behavior,
+image-download timeout and tool exposure are unchanged. The deterministic
+native-handler check replaces preparation, encoding and the model call, captures
+the effective auxiliary timeout, and requires other vision preferences to
+survive. It performs no download, pixel encoding or inference.
+The existing worker image captured 120 seconds; corrected image =1bd5a5cdf6c2=
+captures 600 seconds through that handler and the auxiliary timeout selector.
+All 37 focused worker/runtime tests pass. Focused code/security/liveness and
+separate documentation review found no defects.
+
 [[file:../scripts/check-hermes-tools.py][The isolated native check]] runs the actual worker configuration and
 constructor with metadata-only model responses. It checks native tool visibility
 and inherited child tools, recalled fixture history, native Tavily success and
