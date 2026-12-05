@@ -23,11 +23,32 @@ from unittest.mock import AsyncMock, patch
 
 def native():
     import httpx
+    import io
     from PIL import Image
 
     home = Path(tempfile.mkdtemp(prefix="native-host-tools-"))
+    pixels = io.BytesIO()
+    Image.new("RGB", (20, 20), (0, 197, 83)).save(pixels, format="PNG")
+
+    class ImageProxy(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            if self.path != "http://image.fixture.test/sample.png":
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(pixels.getvalue())))
+            self.end_headers()
+            self.wfile.write(pixels.getvalue())
+
+    proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ImageProxy)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
     os.environ.update(HERMES_HOME=str(home), TERMINAL_ENV="local", TERMINAL_CWD="/workspace",
-                      TAVILY_API_KEY="host-relay", HTTP_PROXY="", HTTPS_PROXY="",
+                      TAVILY_API_KEY="host-relay", HTTP_PROXY=f"http://127.0.0.1:{proxy.server_port}",
+                      HTTPS_PROXY=f"http://127.0.0.1:{proxy.server_port}",
                       NO_PROXY="127.0.0.1,localhost")
     # Saved routing must not regain the provider credential or direct endpoint.
     (home / ".env").write_text("TAVILY_API_KEY=stale-dummy\nTAVILY_BASE_URL=http://invalid.fixture\n")
@@ -59,6 +80,12 @@ def native():
         result = asyncio.run(_handle_vision_analyze({"image_url": str(image),
                                                     "question": "What color is the square?"}))
         assert "green square" in str(result), result
+        result = asyncio.run(_handle_vision_analyze({"image_url": "http://image.fixture.test/sample.png",
+                                                    "question": "What color is the square?"}))
+        assert "green square" in str(result), result
+        blocked_image = asyncio.run(_handle_vision_analyze({
+            "image_url": "http://denied.fixture.test/sample.png", "question": "Describe this image."}))
+        assert json.loads(blocked_image)["success"] is False and "403" in blocked_image, blocked_image
         # Check only synthetic, container-owned files. Never scan a real profile.
         for file in home.rglob("*"):
             if file.is_file():
@@ -66,15 +93,20 @@ def native():
         assert "HOST-ONLY-CANARY-" not in json.dumps(dict(os.environ))
         assert "HOST-ONLY-CANARY-" not in Path("/proc/self/cmdline").read_text()
         print(json.dumps({"native_search": "passed", "native_extract": "passed",
-                          "unapproved_extract": "denied", "vision_pixels": "routed",
+                          "unapproved_extract": "denied", "vision_file_and_url_pixels": "routed",
+                          "denied_image_url": "403",
                           "canary_in_container": False}), flush=True)
         return {"final_response": "host tools passed"}
 
     request = home / "request.json"
     request.write_text(json.dumps({"model": "fixture", "session_id": "host-tool-proof",
                                   "prompt": "fixture", "toolsets": ["web", "vision"]}))
-    with patch.object(AIAgent, "run_conversation", conversation):
-        worker.main(str(request))
+    try:
+        with patch.object(AIAgent, "run_conversation", conversation):
+            worker.main(str(request))
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
 
 
 def host(image):
@@ -154,7 +186,7 @@ def host(image):
                            "--entrypoint", "/opt/hermes/.venv/bin/python", image, "/proof.py", "--native"]
                 subprocess.run(command, check=True, timeout=100)
             assert calls.count("/search") == 1 and calls.count("/extract") == 1, calls
-            assert "/v1/chat/completions" in calls, calls
+            assert calls.count("/v1/chat/completions") == 2, calls
             print(json.dumps({"host_injected_canary": True, "native_operations": calls}), flush=True)
         finally:
             subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=10)
