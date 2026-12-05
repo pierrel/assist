@@ -43,13 +43,13 @@ def _auth() -> dict[str, str]:
 
 def test_dictation_uses_existing_phone_auth(monkeypatch):
     from manage.voice import dictation
-    monkeypatch.setattr(dictation, "_transcribe", lambda pcm: {"text": "Synthetic speech"})
+    monkeypatch.setattr(dictation, "_transcribe", lambda pcm: {"text": "Synthetic speech", "words": [[0, .1, "Synthetic speech"]], "segment_ends": [.1]})
     client = _client(monkeypatch)
     headers = {"Content-Type": "audio/pcm"}
     assert client.post("/api/v1/phone/dictation", content=b"xx", headers=headers).status_code == 401
     response = client.post("/api/v1/phone/dictation", content=b"xx",
                            headers={**headers, **_auth()})
-    assert response.json() == {"text": "Synthetic speech"}
+    assert response.json() == {"text": "Synthetic speech", "words": [[0, .1, "Synthetic speech"]], "segment_ends": [.1]}
 
 
 def test_dictation_auth_and_decode_progress_with_shared_worker_pool_full(monkeypatch):

@@ -1427,7 +1427,7 @@ router = APIRouter(prefix=PHONE_API_PREFIX,
 
 
 @router.post("/dictation")
-async def dictate(request: Request) -> dict[str, str]:
+async def dictate(request: Request) -> dict:
     """Transcribe bounded phone PCM without creating an agent turn."""
     from manage.voice.dictation import transcribe_phone_audio
     return await transcribe_phone_audio(request)
