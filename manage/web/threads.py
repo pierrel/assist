@@ -2584,7 +2584,7 @@ def _runs():
         return _RUN_SERVICES_BY_ROOT.setdefault(root, type(RUN_SERVICE)(root))
 
 
-def _create_run(tid: str, text: str | None, *, rider=None, sender=None,
+def _create_run(tid: str, text: str | None, *, rider: ContextRider | None = None, sender=None,
                 resume_decision=None, resume=False, active_ms=0.0,
                 pending_text=None, origin=None, work_id=None,
                 run_id=None,
@@ -3290,6 +3290,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
     dispatch_followers = True
     handle = None
     claimed = False
+    pause_handoff = False
     failure = None
     failure_preserved = False
     # A successor already owns native edits; a fresh turn owns none until its
@@ -3320,82 +3321,82 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
             preserve_failure()
         else:
             _HERMES_RUNTIME.release_slice(tid)
-        git_scope.close()
 
     try:
-        if (run.mode != "turn" or run.assistant_id != "general-agent"
-                or run.origin not in {None, "egress"} or run.sender is not None or run.resume_decision is not None
-                or (not run.resume and (not isinstance(run.text, str) or not run.text))):
-            raise HermesRuntimeError("Hermes accepts user and egress-decision turns and their scheduler successors")
-        with THREAD_QUEUE.acquire(tid, user_priority=user_priority,
-                                  accumulated_active_ms=run.active_ms,
-                                  before_release=release_owned_slice) as handle:
-            try:
-                with _RUN_ADMISSION_LOCK:
-                    current = _runs().get(tid, run.id)
-                    if current.status != "pending":
-                        dispatch_followers = False
-                        return
-                    run = _runs().claim(tid, run.id)
-                    claimed = True
-                if not HERMES_PREVIEW.admits("hermes"):
-                    raise HermesRuntimeError("Hermes preview is unavailable")
-                thread_dir = MANAGER.thread_dir(tid)
-                work_dir = MANAGER.thread_default_working_dir(tid)
-                # Keep the checkout lock through queue cleanup and any verified
-                # error preservation, including a recovered teardown failure.
-                git_lifecycle = git_scope.enter_context(GitLifecycle.acquire(
-                    thread_dir, work_dir, run.work_id,
-                    thread_scope=(MANAGER.root_dir, tid), owner_run_id=run.id))
-                # A retained generation still owns the same checkout. Ordinary
-                # Git resume would stop it through the publication fence.
-                if not run.resume:
-                    git_lifecycle.prepare((run.rider or {}).get("tz"))
-                    preserve_native_edits = True
-                _set_status(tid, "processing", pending_message=run.text or run.pending_text,
-                            pending_run_id=run.id, started_at=_now_ms())
+        try:
+            if (run.mode != "turn" or run.assistant_id != "general-agent"
+                    or run.origin not in {None, "egress"} or run.sender is not None or run.resume_decision is not None
+                    or (not run.resume and (not isinstance(run.text, str) or not run.text))):
+                raise HermesRuntimeError("Hermes accepts user and egress-decision turns and their scheduler successors")
+            with THREAD_QUEUE.acquire(tid, user_priority=user_priority,
+                                      accumulated_active_ms=run.active_ms,
+                                      before_release=release_owned_slice) as handle:
+                try:
+                    with _RUN_ADMISSION_LOCK:
+                        current = _runs().get(tid, run.id)
+                        if current.status != "pending":
+                            dispatch_followers = False
+                            return
+                        run = _runs().claim(tid, run.id)
+                        claimed = True
+                    if not HERMES_PREVIEW.admits("hermes"):
+                        raise HermesRuntimeError("Hermes preview is unavailable")
+                    thread_dir = MANAGER.thread_dir(tid)
+                    work_dir = MANAGER.thread_default_working_dir(tid)
+                    # Keep the checkout lock through queue cleanup and any verified
+                    # error preservation, including a recovered teardown failure.
+                    git_lifecycle = git_scope.enter_context(GitLifecycle.acquire(
+                        thread_dir, work_dir, run.work_id,
+                        thread_scope=(MANAGER.root_dir, tid), owner_run_id=run.id))
+                    # A retained generation still owns the same checkout. Ordinary
+                    # Git resume would stop it through the publication fence.
+                    if not run.resume:
+                        git_lifecycle.prepare((run.rider or {}).get("tz"))
+                        preserve_native_edits = True
+                    _set_status(tid, "processing", pending_message=run.text or run.pending_text,
+                                pending_run_id=run.id, started_at=_now_ms())
 
-                def admitted():
-                    return (HERMES_PREVIEW.admits("hermes") and not handle.expired
-                            and THREAD_QUEUE.current_handle() is handle
-                            and _runs().get(tid, run.id).status == "running")
+                    def admitted():
+                        return (HERMES_PREVIEW.admits("hermes") and not handle.expired
+                                and THREAD_QUEUE.current_handle() is handle
+                                and _runs().get(tid, run.id).status == "running")
 
-                reply = _HERMES_RUNTIME.run_slice(
-                    run, work_dir=work_dir, agent_dir=MANAGER.thread_agent_dir(tid),
-                    thread_scope=(MANAGER.root_dir, tid), handle=handle, admitted=admitted,
-                    steering=lambda consumed: _hermes_steering(run, consumed),
-                    egress_tools=(egress_tools(EGRESS_STORE, EGRESS_BASE_HOSTS,
-                                              thread_dir=MANAGER.thread_dir, thread_id=tid)
-                                  if EGRESS_STORE is not None else ()))
-                # run_slice returns only after the native generation is stopped.
-                branch = git_lifecycle.finish_visible(reply, (run.rider or {}).get("tz"))
-                notice = _git_result_notice(branch)
-                with _RUN_ADMISSION_LOCK:
-                    _runs().transition(tid, run.id, "success",
-                                       result=reply + ("\n\n" + notice if notice else ""))
-                _set_status(tid, "ready", **({"git_notice": notice} if notice else {}))
-                MANAGER.touch(tid)
-            except ThreadPauseRequested:
-                raise
-            except Exception as error:
-                # The queue fence stops the exact work and preserves its edits
-                # while this invocation still holds both slot and checkout lock.
-                failure = error
-                raise
-    except ThreadPauseRequested:
-        dispatch_followers = False
-        carry = THREAD_QUEUE.pop_hold(handle)
-        with _RUN_ADMISSION_LOCK:
-            _runs().transition(tid, run.id, "interrupted", active_ms=carry)
-            successor = _create_run(tid, None, resume=True, work_id=run.work_id,
-                                    user_event_id=run.user_event_id, active_ms=carry,
-                                    pending_text=run.text or run.pending_text, rider=run.rider,
-                                    origin=run.origin)
-            _set_status(tid, "paused", pending_message=run.text or run.pending_text,
-                        accumulated_active_ms=carry)
-            ticket = _RESUME_SCHEDULER.reserve(successor.id, tid)
-        _RESUME_SCHEDULER.commit(ticket)
-        return
+                    reply = _HERMES_RUNTIME.run_slice(
+                        run, work_dir=work_dir, agent_dir=MANAGER.thread_agent_dir(tid),
+                        thread_scope=(MANAGER.root_dir, tid), handle=handle, admitted=admitted,
+                        steering=lambda consumed: _hermes_steering(run, consumed),
+                        egress_tools=(egress_tools(EGRESS_STORE, EGRESS_BASE_HOSTS,
+                                                  thread_dir=MANAGER.thread_dir, thread_id=tid)
+                                      if EGRESS_STORE is not None else ()))
+                    # run_slice returns only after the native generation is stopped.
+                    branch = git_lifecycle.finish_visible(reply, (run.rider or {}).get("tz"))
+                    notice = _git_result_notice(branch)
+                    with _RUN_ADMISSION_LOCK:
+                        _runs().transition(tid, run.id, "success",
+                                           result=reply + ("\n\n" + notice if notice else ""))
+                    _set_status(tid, "ready", **({"git_notice": notice} if notice else {}))
+                    MANAGER.touch(tid)
+                except ThreadPauseRequested:
+                    raise
+                except Exception as error:
+                    # The queue fence stops the exact work and preserves its edits
+                    # while this invocation still holds both slot and checkout lock.
+                    failure = error
+                    raise
+        except ThreadPauseRequested:
+            dispatch_followers = False
+            pause_handoff = True
+            carry = THREAD_QUEUE.pop_hold(handle)
+            with _RUN_ADMISSION_LOCK:
+                with RUN_GATE.active() as accepted:
+                    if not accepted:
+                        raise DrainClosed("web process is stopping")
+                    run = _runs().continue_turn(tid, run.id, active_ms=carry)
+                _set_status(tid, "paused", pending_message=run.pending_text,
+                            pending_run_id=run.id, accumulated_active_ms=carry)
+                ticket = _RESUME_SCHEDULER.reserve(run.id, tid)
+            _RESUME_SCHEDULER.commit(ticket)
+            return
     except Exception as error:
         dispatch_followers = False
         if not claimed:
@@ -3418,8 +3419,14 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
         except Exception:
             # Failed cleanup retains the Run and generation. Other threads need
             # only this work's relay revoked and drained before model access.
-            if handle is not None and _HERMES_RUNTIME.revoke_model(tid, run.work_id):
-                THREAD_QUEUE._release_if_holder(handle)
+            try:
+                if handle is not None and _HERMES_RUNTIME.revoke_model(tid, run.work_id):
+                    THREAD_QUEUE._release_if_holder(handle)
+            finally:
+                if pause_handoff:
+                    _set_status(tid, "error", pending_message=run.text or run.pending_text,
+                                error="Hermes continuation scheduling failed; native cleanup needs review. "
+                                      + str(error))
             raise
         if stopped:
             preserve_failure()

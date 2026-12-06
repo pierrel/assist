@@ -945,6 +945,31 @@ class RunService(PerThreadJsonStore[Run]):
             self._write(thread_id, runs)
             return successor
 
+    def continue_turn(self, thread_id: str, run_id: str, *, active_ms: float) -> Run:
+        """Atomically interrupt a turn and retain its context in one resume slice."""
+        if active_ms < 0:
+            raise ValueError("active_ms cannot be negative")
+        with self._lock:
+            runs = self._read(thread_id)
+            previous = self._find(runs, run_id)
+            if (previous.mode != "turn" or previous.approval_id is not None
+                    or previous.status not in {"running", "interrupted"}):
+                raise InvalidRunTransition("Only running or interrupted turns can continue")
+            same_work = [run for run in runs if run.work_id == previous.work_id]
+            if same_work[-1].id != previous.id:
+                raise InvalidRunTransition("A later slice already owns this work")
+            now = _now()
+            successor = replace(previous, id=uuid.uuid4().hex, status="pending", text=None,
+                resume=True, resume_decision=None, dispatch_key=None, approvals=(),
+                pending_text=previous.text or previous.pending_text,
+                active_ms=float(active_ms), error=None, result=None,
+                interjection_work_id=None, created_at=now, updated_at=now)
+            runs[runs.index(previous)] = replace(previous, status="interrupted",
+                                                active_ms=float(active_ms), updated_at=now)
+            runs.append(successor)
+            self._write(thread_id, runs)
+            return successor
+
     def transition(
         self,
         thread_id: str,

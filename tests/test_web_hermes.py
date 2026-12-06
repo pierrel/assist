@@ -282,18 +282,25 @@ def test_duplicate_running_native_notification_does_not_interrupt_live_work(
 
 def test_native_pause_commits_one_notification_without_finally_redispatch(hermes_threads, monkeypatch):
     from contextlib import contextmanager
+    from datetime import datetime, timezone
     from types import SimpleNamespace
+    from assist.context_rider import ContextRider
     from assist.thread_queue import ThreadAffinityQueue, ThreadPauseRequested
     hermes_threads.set_enabled(True)
     tid = threads.MANAGER.reserve_visible("hermes")
-    run = threads._create_run(tid, None, resume=True, pending_text="Keep native work")
+    run = threads._create_run(tid, "Keep native work", user_origin=True,
+                             rider=ContextRider(sent_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+                                                tz="America/Los_Angeles", lat=45.0, lon=-75.0))
+    run = threads._runs().get(tid, run.id)
+    assert isinstance(run.rider, dict)
     events = []
     def pause(*_args, **_kwargs):
         raise ThreadPauseRequested()
     @contextmanager
     def git_scope(*_args, **_kwargs):
         from contextlib import nullcontext
-        yield SimpleNamespace(preserve_on_error=lambda _tz: nullcontext())
+        yield SimpleNamespace(prepare=lambda _tz: None,
+                              preserve_on_error=lambda _tz: nullcontext())
     monkeypatch.setattr(threads, "THREAD_QUEUE", ThreadAffinityQueue())
     monkeypatch.setattr(threads._HERMES_RUNTIME, "run_slice", pause)
     monkeypatch.setattr(threads._HERMES_RUNTIME, "release_slice", lambda _tid: None)
@@ -304,6 +311,217 @@ def test_native_pause_commits_one_notification_without_finally_redispatch(hermes
     threads._execute_hermes_run(run, user_priority=False)
     assert events == ["ticket"]
     assert threads._runs().get(tid, run.id).status == "interrupted"
+    original, successor = threads._runs().list(tid)
+    assert successor.resume and successor.status == "pending"
+    assert successor.work_id == original.work_id
+    assert successor.user_event_id == original.user_event_id
+    assert successor.rider == original.rider
+    assert successor.pending_text == original.text
+    assert successor.active_ms == original.active_ms > 0
+    assert threads._get_status(tid)["stage"] == "paused"
+
+
+@pytest.mark.parametrize("failure_point,cleanup_fails", [
+    ("store", False), ("notification", False), ("store", True)])
+def test_failed_native_pause_handoff_stops_work_and_renders_error(
+        hermes_threads, monkeypatch, failure_point, cleanup_fails):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from assist.context_rider import ContextRider
+    from assist.thread_queue import ThreadAffinityQueue, ThreadPauseRequested
+
+    hermes_threads.set_enabled(True)
+    tid = threads.MANAGER.reserve_visible("hermes")
+    threads._create_empty_pi_workspace(tid)
+    run = threads._create_run(tid, "Keep the blue note", rider=ContextRider(tz="UTC"))
+    service = threads._runs()
+    queue = ThreadAffinityQueue()
+    events = []
+    locked = False
+
+    def pause(*_args, **_kwargs):
+        raise ThreadPauseRequested()
+
+    @contextmanager
+    def preserve(_tz):
+        assert locked, "pause failure lost its checkout fence before preserving edits"
+        assert events == ["stop"]
+        events.append("preserve")
+        yield
+
+    @contextmanager
+    def git_scope(*_args, **_kwargs):
+        nonlocal locked
+        locked = True
+        try:
+            yield SimpleNamespace(prepare=lambda _tz: None, preserve_on_error=preserve)
+        finally:
+            locked = False
+
+    write = service._write
+
+    def fail_successor_once(thread_id, runs):
+        if len(runs) > 1:
+            monkeypatch.setattr(service, "_write", write)
+            raise OSError("fixture continuation write failed")
+        write(thread_id, runs)
+
+    def fail_notification(*_args):
+        raise RuntimeError("fixture continuation notification failed")
+
+    def stop(*_args):
+        events.append("stop")
+        if cleanup_fails:
+            raise RuntimeError("fixture teardown unconfirmed")
+        return True
+
+    monkeypatch.setattr(threads, "THREAD_QUEUE", queue)
+    monkeypatch.setattr(threads._HERMES_RUNTIME, "run_slice", pause)
+    monkeypatch.setattr(threads._HERMES_RUNTIME, "release_slice", lambda _tid: None)
+    monkeypatch.setattr(threads._HERMES_RUNTIME, "stop_work", stop)
+    monkeypatch.setattr(threads._HERMES_RUNTIME, "revoke_model",
+                        lambda *_args: events.append("revoke") or True)
+    monkeypatch.setattr(threads.GitLifecycle, "acquire", git_scope)
+    if failure_point == "store":
+        monkeypatch.setattr(service, "_write", fail_successor_once)
+    else:
+        monkeypatch.setattr(threads._RESUME_SCHEDULER, "reserve", fail_notification)
+    if cleanup_fails:
+        with pytest.raises(RuntimeError, match="teardown unconfirmed"):
+            threads._execute_hermes_run(run, user_priority=False)
+    else:
+        threads._execute_hermes_run(run, user_priority=False)
+
+    runs = service.list(tid)
+    assert [run.status for run in runs] == (["running"] if cleanup_fails else
+        ["error"] if failure_point == "store" else ["interrupted", "error"])
+    assert events == (["stop", "revoke"] if cleanup_fails else ["stop", "preserve"])
+    assert not locked and queue.current_handle() is None
+    with queue.acquire("competitor", wait_timeout_s=0.01):
+        pass
+    assert threads._get_status(tid)["stage"] == "error"
+    page = TestClient(threads.app).get(f"/thread/{tid}")
+    assert page.status_code == 200
+    assert f"fixture continuation {'write' if failure_point == 'store' else 'notification'} failed" in page.text
+    assert page.text.count("Keep the blue note") >= 1
+
+
+def test_fair_pause_resumes_same_worker_and_projects_saved_final_once(
+        hermes_threads, monkeypatch, tmp_path):
+    import threading
+    from types import SimpleNamespace
+    import httpx
+    from assist.context_rider import ContextRider
+    from assist.hermes_provider_relay import HermesProviderRelay
+    from assist.hermes_runtime import HermesRuntimeManager, _Turn
+    from assist.thread_queue import ThreadAffinityQueue
+
+    hermes_threads.set_enabled(True)
+    tid = threads.MANAGER.reserve_visible("hermes")
+    threads._create_empty_pi_workspace(tid)
+    run = threads._create_run(tid, "Make a blue note", user_origin=True,
+                             rider=ContextRider(tz="UTC"))
+    other_tid = threads.MANAGER.reserve_visible("hermes")
+    other = threads._create_run(other_tid, "A short competing turn")
+    scheduler = threads._ResumeScheduler()
+    scheduler.submit(other.id, other_tid)
+    queue = ThreadAffinityQueue(quantum_s=0.01)
+    queue.set_dispatch_waiter_probe(scheduler._dispatch_waiter_count)
+    container = object()
+    stopped, starts, errors = [], [], []
+    allow_worker = threading.Event()
+    boundary_reached = threading.Event()
+    workers = []
+    saved_final = tmp_path / "synthetic-native-final.txt"
+    runtime = HermesRuntimeManager(sandbox_manager=SimpleNamespace(
+        current_container=lambda _work_dir: container,
+        cleanup_verified=lambda *_args: stopped.append(container)))
+
+    def start(run, work_dir, agent_dir, thread_scope, admitted, egress_tools, steering):
+        # Replace Docker/native inference only. Parking, relay transport, runtime
+        # resume, Run persistence, queue handoff and client projection stay real.
+        starts.append(run.id)
+        control = tmp_path / "private-control"
+        control.mkdir()
+        relay = HermesProviderRelay(control, "http://127.0.0.1:1/v1", "fixture",
+                                    "fixture", 32768, admitted)
+        boundary = relay.boundary
+
+        def observe_boundary(value):
+            boundary_reached.set()
+            return boundary(value)
+
+        relay.boundary = observe_boundary
+        turn = _Turn(run.work_id, work_dir, control, relay, run.id, thread_scope,
+                     backend=SimpleNamespace(container=container))
+        runtime.turns[tid] = turn
+        relay.start()
+        saved_final.write_text("The note is blue.")
+
+        def native_worker():
+            try:
+                assert allow_worker.wait(5)
+                with httpx.Client(transport=httpx.HTTPTransport(uds=str(relay.socket_path)),
+                                  timeout=5, trust_env=False) as client:
+                    # Match a saved final waiting for native auxiliary work.
+                    client.post("http://relay/boundary", json={
+                        "operation": "finish", "kind": "auxiliary"}).raise_for_status()
+                    client.post("http://relay/settled", json={"operation": "finish"}).raise_for_status()
+                    client.post("http://relay/result", json={
+                        "reply": saved_final.read_text(), "failed": False}).raise_for_status()
+            except Exception as error:
+                errors.append(error)
+                turn.error = error
+            finally:
+                turn.finished.set()
+                relay.changed.set()
+
+        worker = threading.Thread(target=native_worker, daemon=True)
+        workers.append(worker)
+        worker.start()
+        return turn
+
+    monkeypatch.setattr(runtime, "_start", start)
+    monkeypatch.setattr(threads, "_HERMES_RUNTIME", runtime)
+    monkeypatch.setattr(threads, "THREAD_QUEUE", queue)
+    monkeypatch.setattr(threads, "_RESUME_SCHEDULER", scheduler)
+    try:
+        threads._execute_run(run.id, tid)
+        original, successor = threads._runs().list(tid)
+        turn = runtime.turns[tid]
+        assert original.status == "interrupted" and successor.resume
+        assert successor.rider == original.rider
+        assert successor.user_event_id == original.user_event_id
+        assert turn.paused and turn.relay.parked
+        assert queue.current_handle() is None
+        allow_worker.set()
+        assert boundary_reached.wait(2)
+        assert not turn.finished.wait(0.05), "parked auxiliary boundary ran without readmission"
+        assert scheduler._q.get_nowait()["run_id"] == other.id
+        with queue.acquire(other_tid):
+            with httpx.Client(transport=httpx.HTTPTransport(uds=str(turn.relay.socket_path)),
+                              timeout=2, trust_env=False) as client:
+                assert client.post("http://relay/v1/chat/completions", json={
+                    "model": "fixture"}).status_code == 409
+        assert scheduler._q.get_nowait()["run_id"] == successor.id
+        threads._execute_run(successor.id, tid)
+        for duplicate in (original.id, successor.id):
+            threads._execute_run(duplicate, tid)
+        assert starts == [original.id] and stopped == [container]
+        assert not runtime.turns and not errors
+        assert threads._get_status(tid)["stage"] == "ready"
+        page = TestClient(threads.app).get(f"/thread/{tid}")
+        assert page.status_code == 200 and page.text.count(saved_final.read_text()) == 1
+        history, more, checkpoint = phone_api._thread_history(tid, None)
+        assert [(row["role"], row["content"]) for row in history] == [
+            ("user", "Make a blue note"), ("assistant", "The note is blue.")]
+        assert not more and not checkpoint
+    finally:
+        allow_worker.set()
+        runtime.stop(tid)
+        for worker in workers:
+            worker.join(2)
+            assert not worker.is_alive()
 
 
 def test_duplicate_recovery_does_not_wait_on_runtime_teardown_lock(hermes_threads, monkeypatch):
