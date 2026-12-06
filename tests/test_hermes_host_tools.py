@@ -1,7 +1,12 @@
 """Exercise host credential, operation and retained-generation boundaries over real sockets."""
 import http.server
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 import threading
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -103,6 +108,68 @@ def test_key_file_cannot_be_container_mounted_or_public(web_relay, monkeypatch):
     monkeypatch.setenv("TAVILY_API_KEY_FILE", str(mounted_key))
     assert client.post("http://relay/tavily/search", json=SEARCH).status_code == 409
     assert not state["calls"]
+
+
+def test_other_thread_workspace_cannot_hold_native_host_key(web_relay, tmp_path, monkeypatch):
+    from assist import hermes_runtime
+
+    relay, client, state, key = web_relay
+    threads_root = tmp_path / "threads"
+    work = threads_root / "requester" / "domain"
+    agent = threads_root / "requester" / "agent"
+    other_workspace = threads_root / "other" / "domain"
+    other_workspace.mkdir(parents=True)
+    other_key = other_workspace / "provider-key"
+    other_key.write_bytes(key.read_bytes())
+    other_key.chmod(0o600)
+    captured = {}
+
+    class BoundaryCaptured(Exception):
+        pass
+
+    def capture_boundary(*_args, **kwargs):
+        captured.update(kwargs)
+        raise BoundaryCaptured
+
+    monkeypatch.setattr(hermes_runtime, "HermesProviderRelay", capture_boundary)
+    runtime = hermes_runtime.HermesRuntimeManager(model_config=lambda: SimpleNamespace(
+        url="http://127.0.0.1:1/v1", api_key="fixture", model="fixture", context_len=8192))
+    with pytest.raises(BoundaryCaptured):
+        runtime._start(None, str(work), str(agent), (str(threads_root), "requester"),
+                       lambda: True, ())
+    relay.container_mounts = tuple(os.path.realpath(path) for path in captured["container_mounts"])
+    monkeypatch.setenv("TAVILY_API_KEY_FILE", str(other_key))
+    response = client.post("http://relay/tavily/search", json=SEARCH)
+    assert response.status_code == 409
+    assert "outside container mounts" in response.text
+    assert not state["calls"], "another thread can read its mounted owner-only workspace file"
+
+
+def test_base_allowlisted_extraction_survives_disabled_approvals(web_relay, tmp_path):
+    relay, client, state, _ = web_relay
+    probe = """
+import json
+from unittest.mock import patch
+with patch('assist.model_manager._probe_endpoint', side_effect=AssertionError('model probe forbidden')):
+    from manage.web import state
+assert state.EGRESS_STORE is None
+assert not state._egress_tools
+print('BASEHOSTS ' + json.dumps(sorted(state.EGRESS_BASE_HOSTS)))
+"""
+    environment = dict(os.environ)
+    environment.update(ASSIST_THREADS_DIR=str(tmp_path / "startup-threads"),
+                       ASSIST_EGRESS_APPROVALS_DIR="", ASSIST_DOMAINS="", TRAVEL_INFRA_DIR="")
+    result = subprocess.run([sys.executable, "-c", probe],
+        cwd=Path(__file__).resolve().parents[1], env=environment,
+        capture_output=True, text=True, timeout=15, check=True)
+    hosts = json.loads(next(line.removeprefix("BASEHOSTS ") for line in result.stdout.splitlines()
+                            if line.startswith("BASEHOSTS ")))
+    relay.extraction_allowed = lambda host, port: host in hosts
+    response = client.post("http://relay/tavily/extract", json={
+        "urls": ["https://pypi.org/"], "include_images": False})
+    assert response.status_code == 200
+    assert state["calls"] == [("/extract", "Bearer host-only-canary", {
+        "urls": ["https://pypi.org/"], "include_images": False})]
 
 
 @pytest.mark.parametrize("error,message", [(module.ControlApiDenied("private diagnostic"), "control APIs"),

@@ -198,8 +198,7 @@ EGRESS_CSRF = secrets.token_urlsafe(16)
 # The committed base allowlist, for the list tool + already-allowed
 # correctives. Read once at startup — the conf only changes with a deploy,
 # which restarts this process.
-EGRESS_BASE_HOSTS = (frozenset(_load_egress_allowlist())
-                     if EGRESS_STORE else frozenset())
+EGRESS_BASE_HOSTS = frozenset(_load_egress_allowlist())
 _egress_tools = (egress_tools(EGRESS_STORE, EGRESS_BASE_HOSTS,
                               thread_dir=MANAGER.thread_dir)
                  if EGRESS_STORE else [])

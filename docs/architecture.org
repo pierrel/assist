@@ -454,8 +454,10 @@ their explicit summary handoff creates an independent Deep Agents thread.
   Native web search/extraction, vision, Chromium browsing, TODOs and same-profile session search are
   selected through native toolsets and retain native availability/deferral.
   C10 supplies a nonsecret readiness token and the attributed proxy. C24 alone
-  loads the dedicated owner-only =TAVILY_API_KEY_FILE=, outside all container
-  mounts, and injects it for fixed native Tavily search/extract operations.
+  loads the dedicated owner-only =TAVILY_API_KEY_FILE=, outside the managed
+  threads root and all container mounts, and injects it for fixed native Tavily
+  search/extract operations. The operator base allowlist is loaded even when
+  the optional approval store is disabled.
   C26 temporarily selects native keyed Tavily search/extract
   without keyless fallback/rescue; current SearXNG upstream rate limits and
   CAPTCHAs motivate this temporary dependency (exit criteria in roadmap.org).

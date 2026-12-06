@@ -302,6 +302,9 @@ Snapshot reads and background probes do not clear notifications.
   Prefer a proven reliable replacement; the exit criteria are in `roadmap.org`.
   The dedicated Tavily key stays on the host in an owner-only regular file
   selected by `TAVILY_API_KEY_FILE`. There is no legacy environment-key fallback.
+  The file must be outside the managed threads root and all container mounts,
+  including another thread's workspace. Base-allowlisted extraction remains
+  available when the optional approval store is disabled.
   The container receives a nonsecret readiness token; native Tavily calls its
   loopback bridge and the existing private Unix host relay injects the real key.
   Only native POST search/extract payloads reach the fixed HTTPS Tavily endpoint.

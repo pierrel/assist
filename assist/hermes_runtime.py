@@ -55,7 +55,8 @@ class HermesRuntimeManager:
             relay = HermesProviderRelay(directory, model.url, model.api_key, model.model,
                                         model.context_len, admitted, egress_tools=egress_tools,
                                         steering=steering, extraction_allowed=extraction_allowed,
-                                        container_mounts=(work_dir, agent_dir,
+                                        # Other threads mount their own files as the same UID.
+                                        container_mounts=(thread_scope[0], work_dir, agent_dir,
                                             os.path.join(os.path.dirname(work_dir), "tmp")))
         except BaseException:
             shutil.rmtree(directory)
