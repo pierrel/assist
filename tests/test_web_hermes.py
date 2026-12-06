@@ -420,6 +420,87 @@ def test_failed_native_pause_handoff_stops_work_and_renders_error(
     assert page.text.count("Keep the blue note") >= 1
 
 
+def test_native_success_releases_checkout_before_queue_slot(hermes_threads, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from assist.git_sync import _workspace_lock
+    from assist.thread_queue import ThreadAffinityQueue
+
+    hermes_threads.set_enabled(True)
+    tid = threads.MANAGER.reserve_visible("hermes")
+    run = threads._create_run(tid, "Make a blue note")
+    queue = ThreadAffinityQueue()
+    released = []
+    release = queue._release_if_holder
+
+    def release_and_check_checkout(handle):
+        result = release(handle)
+        if result:
+            with _workspace_lock(threads.MANAGER.thread_dir(tid)):
+                released.append(True)
+        return result
+
+    @contextmanager
+    def git_scope(*_args, **_kwargs):
+        with _workspace_lock(threads.MANAGER.thread_dir(tid)):
+            yield SimpleNamespace(prepare=lambda _tz: None, finish_visible=lambda *_args: None)
+
+    monkeypatch.setattr(queue, "_release_if_holder", release_and_check_checkout)
+    monkeypatch.setattr(threads, "THREAD_QUEUE", queue)
+    monkeypatch.setattr(threads.GitLifecycle, "acquire", git_scope)
+    monkeypatch.setattr(threads._HERMES_RUNTIME, "run_slice", lambda *_a, **_kw: "The note is blue.")
+    monkeypatch.setattr(threads._HERMES_RUNTIME, "release_slice", lambda _tid: None)
+    threads._execute_hermes_run(run, user_priority=False)
+    assert released == [True]
+    assert threads._runs().get(tid, run.id).status == "success"
+
+
+@pytest.mark.parametrize("notified", [False, True])
+def test_native_notification_failure_never_stops_or_preserves_possible_successor(
+        hermes_threads, monkeypatch, notified):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from assist.thread_queue import ThreadAffinityQueue, ThreadPauseRequested
+
+    hermes_threads.set_enabled(True)
+    tid = threads.MANAGER.reserve_visible("hermes")
+    run = threads._create_run(tid, "Keep the blue note")
+    scheduler = threads._ResumeScheduler()
+    commit = scheduler.commit
+
+    def pause(*_args, **_kwargs):
+        raise ThreadPauseRequested()
+
+    def fail_commit(ticket):
+        if notified:
+            commit(ticket)
+            next_run = scheduler._q.get_nowait()
+            threads._runs().claim(tid, next_run["run_id"])
+            threads._set_status(tid, "processing", pending_run_id=next_run["run_id"])
+        raise RuntimeError("fixture resume commit outcome unknown")
+
+    @contextmanager
+    def git_scope(*_args, **_kwargs):
+        yield SimpleNamespace(prepare=lambda _tz: None,
+            preserve_on_error=lambda *_args: pytest.fail("Notification cannot roll back the handoff"))
+
+    monkeypatch.setattr(threads, "THREAD_QUEUE", ThreadAffinityQueue())
+    monkeypatch.setattr(threads, "_RESUME_SCHEDULER", scheduler)
+    monkeypatch.setattr(scheduler, "commit", fail_commit)
+    monkeypatch.setattr(threads.GitLifecycle, "acquire", git_scope)
+    monkeypatch.setattr(threads._HERMES_RUNTIME, "run_slice", pause)
+    monkeypatch.setattr(threads._HERMES_RUNTIME, "release_slice", lambda _tid: None)
+    monkeypatch.setattr(threads._HERMES_RUNTIME, "stop_work",
+                        lambda *_args: pytest.fail("A possible notified successor owns its worker"))
+    with pytest.raises(RuntimeError, match="commit outcome unknown"):
+        threads._execute_hermes_run(run, user_priority=False)
+    original, successor = threads._runs().list(tid)
+    assert original.status == "interrupted" and successor.resume
+    assert successor.status == ("running" if notified else "pending")
+    assert threads.THREAD_QUEUE.current_handle() is None
+    assert threads._get_status(tid)["stage"] == ("processing" if notified else "error")
+
+
 def test_fair_pause_resumes_same_worker_and_projects_saved_final_once(
         hermes_threads, monkeypatch, tmp_path):
     import threading

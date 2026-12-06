@@ -3291,6 +3291,8 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
     handle = None
     claimed = False
     pause_handoff = False
+    paused_slice = False
+    pause_ticket = None
     failure = None
     failure_preserved = False
     # A successor already owns native edits; a fresh turn owns none until its
@@ -3321,6 +3323,8 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
             preserve_failure()
         else:
             _HERMES_RUNTIME.release_slice(tid)
+        if not paused_slice:
+            git_scope.close()
 
     try:
         try:
@@ -3377,6 +3381,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                     _set_status(tid, "ready", **({"git_notice": notice} if notice else {}))
                     MANAGER.touch(tid)
                 except ThreadPauseRequested:
+                    paused_slice = True
                     raise
                 except Exception as error:
                     # The queue fence stops the exact work and preserves its edits
@@ -3397,7 +3402,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                 ticket = _RESUME_SCHEDULER.reserve(run.id, tid)
                 # The notified worker must find the nonblocking checkout fence free.
                 git_scope.close()
-            _RESUME_SCHEDULER.commit(ticket)
+                pause_ticket = ticket
             return
     except Exception as error:
         dispatch_followers = False
@@ -3450,7 +3455,21 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
         dispatch_followers = True
     finally:
         git_scope.close()
-        if dispatch_followers:
+        if pause_ticket is not None:
+            try:
+                _RESUME_SCHEDULER.commit(pause_ticket)
+            except Exception:
+                # Notification may already have escaped. Retain the durable
+                # successor and its worker; never run pre-handoff cleanup here.
+                with _RUN_ADMISSION_LOCK:
+                    current = _runs().get(tid, run.id)
+                    status = _get_status(tid)
+                    if (current.status == "pending" and status.get("stage") == "paused"
+                            and status.get("pending_run_id") == run.id):
+                        _set_status(tid, "error", pending_message=run.pending_text,
+                                    error="Hermes resume notification failed; retained work needs review")
+                raise
+        elif dispatch_followers:
             _dispatch_pending_after(tid, run.id)
 
 
