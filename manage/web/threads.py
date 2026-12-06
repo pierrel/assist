@@ -3395,6 +3395,8 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                 _set_status(tid, "paused", pending_message=run.pending_text,
                             pending_run_id=run.id, accumulated_active_ms=carry)
                 ticket = _RESUME_SCHEDULER.reserve(run.id, tid)
+                # The notified worker must find the nonblocking checkout fence free.
+                git_scope.close()
             _RESUME_SCHEDULER.commit(ticket)
             return
     except Exception as error:

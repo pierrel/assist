@@ -285,6 +285,7 @@ def test_native_pause_commits_one_notification_without_finally_redispatch(hermes
     from datetime import datetime, timezone
     from types import SimpleNamespace
     from assist.context_rider import ContextRider
+    from assist.git_sync import _workspace_lock, GitWorkspaceBusyError
     from assist.thread_queue import ThreadAffinityQueue, ThreadPauseRequested
     hermes_threads.set_enabled(True)
     tid = threads.MANAGER.reserve_visible("hermes")
@@ -299,14 +300,27 @@ def test_native_pause_commits_one_notification_without_finally_redispatch(hermes
     @contextmanager
     def git_scope(*_args, **_kwargs):
         from contextlib import nullcontext
-        yield SimpleNamespace(prepare=lambda _tz: None,
-                              preserve_on_error=lambda _tz: nullcontext())
+        with _workspace_lock(threads.MANAGER.thread_dir(tid)):
+            yield SimpleNamespace(prepare=lambda _tz: None,
+                                  preserve_on_error=lambda _tz: nullcontext())
+
+    def reserve(*_args):
+        with pytest.raises(GitWorkspaceBusyError):
+            with _workspace_lock(threads.MANAGER.thread_dir(tid)):
+                pass
+        return "ticket"
+
+    def commit(ticket):
+        # The scheduler may run immediately on wake. Its nonblocking checkout
+        # fence must already be available, while failed reservation keeps it held.
+        with _workspace_lock(threads.MANAGER.thread_dir(tid)):
+            events.append(ticket)
     monkeypatch.setattr(threads, "THREAD_QUEUE", ThreadAffinityQueue())
     monkeypatch.setattr(threads._HERMES_RUNTIME, "run_slice", pause)
     monkeypatch.setattr(threads._HERMES_RUNTIME, "release_slice", lambda _tid: None)
     monkeypatch.setattr(threads.GitLifecycle, "acquire", git_scope)
-    monkeypatch.setattr(threads._RESUME_SCHEDULER, "reserve", lambda *_args: "ticket")
-    monkeypatch.setattr(threads._RESUME_SCHEDULER, "commit", lambda ticket: events.append(ticket))
+    monkeypatch.setattr(threads._RESUME_SCHEDULER, "reserve", reserve)
+    monkeypatch.setattr(threads._RESUME_SCHEDULER, "commit", commit)
     monkeypatch.setattr(threads, "_dispatch_pending_after", lambda *_args: events.append("duplicate"))
     threads._execute_hermes_run(run, user_priority=False)
     assert events == ["ticket"]

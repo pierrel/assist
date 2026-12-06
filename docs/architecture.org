@@ -414,7 +414,8 @@ their explicit summary handoff creates an independent Deep Agents thread.
   generation authority owns creation and verified stop. C4 releases model admission
   after cooperative model parking or exact-work provider revocation and drain.
   C3 atomically saves the interrupted turn and its same-work successor with the
-  persisted context intact. C25 retains the checkout fence through that handoff;
+  persisted context intact. C25 retains the checkout fence through the durable
+  handoff and releases it before notifying the successor;
   a failed handoff follows exact-work teardown and visible error projection.
   Independent background tools may finish while parked; the same native process
   consumes their results after readmission. Failed container cleanup keeps its
