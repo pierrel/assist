@@ -306,7 +306,7 @@ class HermesProviderRelay:
                     raise HermesRelayError("Invalid extraction URL")
                 if (self.extraction_allowed is None
                         or not self.extraction_allowed(parsed.hostname.lower(), port)):
-                    raise HermesRelayError("Extraction destination is not approved; use list_allowed_hosts and request_egress")
+                    raise HermesRelayError("Extraction destination is not approved for this thread")
                 try:
                     resolve_targets(parsed.hostname, port, public_only=True)
                 except ControlApiDenied as error:

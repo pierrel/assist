@@ -170,6 +170,11 @@ print('BASEHOSTS ' + json.dumps(sorted(state.EGRESS_BASE_HOSTS)))
     assert response.status_code == 200
     assert state["calls"] == [("/extract", "Bearer host-only-canary", {
         "urls": ["https://pypi.org/"], "include_images": False})]
+    denied = client.post("http://relay/tavily/extract", json={
+        "urls": ["https://unapproved.example.org/"], "include_images": False})
+    assert denied.status_code == 409 and "not approved" in denied.text
+    assert "request_egress" not in denied.text, "approval tools are absent in this configuration"
+    assert len(state["calls"]) == 1
 
 
 @pytest.mark.parametrize("error,message", [(module.ControlApiDenied("private diagnostic"), "control APIs"),
