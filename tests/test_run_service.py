@@ -45,6 +45,22 @@ def test_visible_run_keeps_private_location_across_a_successor(service, tmp_path
     assert successor.location == location
 
 
+@pytest.mark.parametrize("status", ["running", "interrupted"])
+def test_continue_turn_keeps_exact_context_and_refuses_duplicate_successors(service, status):
+    first = service.create("t1", "general-agent", "Keep the note", user_origin=True,
+                           rider={"tz": "UTC"}, location={"lat": 45.0, "lon": -75.0})
+    service.claim("t1", first.id)
+    if status == "interrupted":
+        service.transition("t1", first.id, status)
+    successor = service.continue_turn("t1", first.id, active_ms=1000)
+    assert successor.rider == first.rider and successor.location == first.location
+    assert successor.user_event_id == first.user_event_id
+    assert successor.pending_text == first.text and successor.resume
+    with pytest.raises(InvalidRunTransition, match="later slice"):
+        service.continue_turn("t1", first.id, active_ms=1000)
+    assert [run.status for run in service.list("t1")] == ["interrupted", "pending"]
+
+
 def test_delegate_user_urls_round_trip_only_on_the_child_slice(service, tmp_path):
     child = service.create(
         "sub-t3", "delegate-agent", "read https://owner.example/page",

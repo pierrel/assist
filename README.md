@@ -273,7 +273,12 @@ Snapshot reads and background probes do not clear notifications.
   helper's parent wait can span the handoff while the child parks. Hook failures cannot grant
   model access: the host relay independently denies parked requests. Independent background computation
   may finish while its model admission is parked; the same invocation resumes
-  after the competitor and can retrieve that result. Native history persists in
+  after the competitor and can retrieve that result. The fairness handoff saves
+  the interrupted Run and its successor together, retaining the accepted context
+  and logical work identity. Failures before notification report an error and stop
+  native work, retaining cleanup ownership if teardown cannot be verified. An uncertain
+  notification preserves the durable successor and its worker; an unclaimed successor
+  shows a scheduling error. Native history persists in
   `/agent/hermes` across user turns, including native compression session rotation.
   Before each native agent starts, Hermes's manifest-based sync seeds its bundled
   skills into that profile, preserving custom copies, deletions and opt-outs.

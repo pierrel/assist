@@ -413,6 +413,13 @@ their explicit summary handoff creates an independent Deep Agents thread.
   retains the same invocation across C4's same-work Run successors. Existing C8
   generation authority owns creation and verified stop. C4 releases model admission
   after cooperative model parking or exact-work provider revocation and drain.
+  C3 atomically saves the interrupted turn and its same-work successor with the
+  persisted context intact. C25 retains the checkout fence through the durable
+  handoff and releases it before notifying the successor;
+  it also closes the checkout before releasing a successful slice's queue slot.
+  Failures before notification follow exact-work teardown and visible error
+  projection. A notification with unknown outcome retains the successor and
+  native worker, showing an error only while that successor is still unclaimed.
   Independent background tools may finish while parked; the same native process
   consumes their results after readmission. Failed container cleanup keeps its
   nonterminal Run and generation/Git ownership while unrelated model work proceeds.
