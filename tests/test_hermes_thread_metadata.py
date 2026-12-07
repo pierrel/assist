@@ -240,3 +240,123 @@ def test_teardown_drains_started_metadata_write_before_deletion(native_titles, t
         if closer.ident is not None:
             closer.join(3)
         relay.close()
+
+
+def test_cold_cache_busy_native_title_reads_canonical_file(native_titles):
+    tid = native_titles
+    state.set_description(tid, "A saved deliberate title")
+    state.DESCRIPTION_CACHE.clear()
+    threads._set_status(tid, "processing", pending_message="Unrelated pending text")
+    assert state._thread_title(tid) == "A saved deliberate title"
+
+
+def test_lost_title_worker_preserves_latest_ordinary_error(native_titles, monkeypatch):
+    tid = native_titles
+    parent = threads._create_run(tid, "Original task")
+    threads._runs().claim(tid, parent.id)
+    threads._runs().transition(tid, parent.id, "success", result="Done")
+    job = threads._create_run(tid, parent.text, origin="hermes-title")
+    followup = threads._create_run(tid, "Follow-up task")
+    threads._runs().claim(tid, followup.id)
+    threads._runs().transition(tid, followup.id, "error", error="Actual task failed")
+    threads._runs().claim(tid, job.id)
+    threads._set_status(tid, "processing", pending_run_id=job.id)
+    monkeypatch.setattr(threads, "_dispatch_pending_after", lambda *_: None)
+    threads._execute_hermes_run(threads._runs().get(tid, job.id), user_priority=False)
+    status = threads._get_status(tid)
+    assert status["stage"] == "error" and status["error"] == "Actual task failed"
+
+
+def test_cancel_paused_title_successor_does_not_create_unread(native_titles, monkeypatch):
+    tid = native_titles
+    parent = threads._create_run(tid, "Original task")
+    threads._runs().claim(tid, parent.id)
+    threads._runs().transition(tid, parent.id, "success", result="Done")
+    job = threads._create_run(tid, parent.text, origin="hermes-title")
+    threads._runs().claim(tid, job.id)
+    threads._runs().transition(tid, job.id, "interrupted")
+    successor = threads._create_run(tid, None, resume=True, work_id=job.work_id,
+                                    origin="hermes-title", pending_text=job.text)
+    threads._set_status(tid, "paused", pending_run_id=successor.id)
+    state._clear_unseen_response(tid)
+    monkeypatch.setattr(threads, "_dispatch_pending_after", lambda *_: None)
+    code, _ = phone_api._cancel_logical_run(tid, successor.id)
+    assert code == 200
+    assert threads._get_status(tid)["stage"] == "ready"
+    assert not state._has_unseen_response(tid)
+
+
+@pytest.mark.parametrize("title_outcome", ["success", "error"])
+def test_terminal_title_startup_keeps_ordinary_outcome(native_titles, monkeypatch, title_outcome):
+    tid = native_titles
+    parent = threads._create_run(tid, "Original task")
+    threads._runs().claim(tid, parent.id)
+    threads._runs().transition(tid, parent.id, "error", error="Actual task failed")
+    job = threads._create_run(tid, parent.text, origin="hermes-title")
+    threads._runs().claim(tid, job.id)
+    threads._runs().transition(tid, job.id, title_outcome, error="Auxiliary failed" if title_outcome == "error" else None)
+    threads._set_status(tid, "processing", pending_run_id=job.id)
+    state._clear_unseen_response(tid)
+    monkeypatch.setattr(threads, "_dispatch_pending_after", lambda *_: None)
+    monkeypatch.setattr(threads, "_recovery_decision", lambda *_: pytest.fail("No checkpoint recovery for title work"))
+    threads.queue_recovery_runs()
+    status = threads._get_status(tid)
+    assert status["stage"] == "error" and status["error"] == "Actual task failed"
+    assert not state._has_unseen_response(tid)
+
+
+def test_title_waiter_rechecks_user_priority_before_claim(native_titles, monkeypatch):
+    from contextlib import contextmanager
+    from assist.thread_queue import ThreadAffinityQueue
+    tid = native_titles
+    state.hermes_thread_title(tid, "propose", "A provisional title", "derived")
+    job = threads._create_run(tid, "Earlier opener", origin="hermes-title")
+    queue = ThreadAffinityQueue()
+    acquire = queue.acquire
+    users, dispatched = [], []
+
+    @contextmanager
+    def acquire_after_user_arrives(*args, **kwargs):
+        with acquire(*args, **kwargs) as handle:
+            users.append(threads._create_run(tid, "A later real user request"))
+            yield handle
+
+    monkeypatch.setattr(queue, "acquire", acquire_after_user_arrives)
+    monkeypatch.setattr(threads, "THREAD_QUEUE", queue)
+    monkeypatch.setattr(threads, "_dispatch_pending_after", lambda *a: dispatched.append(a))
+    monkeypatch.setattr(threads.HERMES_PREVIEW, "admits", lambda *_: True)
+    monkeypatch.setattr(threads.GitLifecycle, "acquire", lambda *_a, **_k: pytest.fail("Unstarted title must defer before checkout"))
+    threads._execute_hermes_run(job, user_priority=False)
+    assert threads._runs().get(tid, job.id).status == "pending"
+    assert threads._runs().get(tid, users[0].id).status == "pending"
+    assert dispatched == [(tid, job.id)]
+
+
+@pytest.mark.parametrize("owner_state", ["pending", "running"])
+def test_title_cleanup_cannot_overwrite_newer_ordinary_owner(native_titles, owner_state):
+    tid = native_titles
+    ordinary = threads._create_run(tid, "A new ordinary task")
+    if owner_state == "running":
+        threads._runs().claim(tid, ordinary.id)
+    threads._set_status(tid, "processing", pending_run_id=ordinary.id,
+                        pending_message=ordinary.text)
+    before = threads._get_status(tid)
+    with threads._RUN_ADMISSION_LOCK:
+        threads._restore_hermes_title_status(tid)
+    assert threads._get_status(tid) == before
+
+
+def test_skipped_title_restores_owned_stale_busy_status(native_titles, monkeypatch):
+    tid = native_titles
+    parent = threads._create_run(tid, "Answered task")
+    threads._runs().claim(tid, parent.id)
+    threads._runs().transition(tid, parent.id, "success", result="Done")
+    job = threads._create_run(tid, parent.text, origin="hermes-title")
+    state.set_description(tid, "A deliberate name already saved")
+    threads._set_status(tid, "processing", pending_run_id=job.id)
+    state._clear_unseen_response(tid)
+    monkeypatch.setattr(threads, "_dispatch_pending_after", lambda *_: None)
+    threads._execute_hermes_run(job, user_priority=False)
+    assert threads._runs().get(tid, job.id).status == "success"
+    assert threads._get_status(tid)["stage"] == "ready"
+    assert not state._has_unseen_response(tid)

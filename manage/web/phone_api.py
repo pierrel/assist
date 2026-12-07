@@ -1194,7 +1194,10 @@ def _finish_cancel_cleanup_locked(tid, run_id, projection, runs,
                 and later.status in {"pending", "running"}
                 for later in runs)
                         for run in runs)):
-        threads._set_status(tid, "ready")
+        if accepted.origin == "hermes-title":
+            threads._restore_hermes_title_status(tid)
+        else:
+            threads._set_status(tid, "ready")
     RUN_STREAMS.finish(tid, work_id)
     completed = None
     if browser_reset:

@@ -752,11 +752,12 @@ def load_urgent_cache() -> None:
 
 def _thread_title(tid: str) -> str:
     """Display title for a thread; placeholder if still initializing."""
-    if tid in DESCRIPTION_CACHE:
-        try:
-            if read_thread_engine(MANAGER.thread_dir(tid)).name == "hermes":
-                return DESCRIPTION_CACHE[tid]
-        except ThreadEngineError:
+    try:
+        if read_thread_engine(MANAGER.thread_dir(tid)).name == "hermes":
+            # Native descriptions are stored metadata, never catalog inference.
+            return get_cached_description(tid)
+    except ThreadEngineError:
+        if tid in DESCRIPTION_CACHE:
             return DESCRIPTION_CACHE[tid]
     status = _get_status(tid)
     if status.get("stage") in BUSY_STAGES:

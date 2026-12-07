@@ -223,10 +223,17 @@ class _ThreadMetadata:
                 # setting every ancestor would violate its unique-title index.
                 if (self.database.get_session_title(tip) != native_title
                         or self.database.get_session_title_source(tip) != source):
-                    if source == "user":
-                        self.database.set_session_title(tip, native_title)
-                    else:
-                        self.database.set_auto_title(tip, native_title, source=source)
+                    try:
+                        if source == "user":
+                            self.database.set_session_title(tip, native_title)
+                        else:
+                            self.database.set_auto_title(tip, native_title, source=source)
+                    except ValueError:
+                        # Host names need not satisfy native session-title uniqueness.
+                        # A rejected search-title projection must not poison user turns.
+                        record["native_title_synced"] = False
+                        logging.getLogger(__name__).warning(
+                            "Canonical title saved; native session title synchronization rejected")
             return record
 
     def propose(self, title, source):
@@ -237,7 +244,10 @@ class _ThreadMetadata:
             return json.dumps({"error": "The title cannot be empty; the current title was kept."})
         try:
             record = self.exchange("rename", title=arguments.get("description"))
-            return json.dumps({"title": record["title"], "updated": True})
+            result = {"title": record["title"], "updated": True}
+            if record.get("native_title_synced") is False:
+                result["warning"] = "The thread name was saved, but native session search kept its prior title."
+            return json.dumps(result)
         except httpx.HTTPStatusError:
             return json.dumps({"error": "The title was not updated; the host rejected this request."})
 

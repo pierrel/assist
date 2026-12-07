@@ -111,7 +111,22 @@ try:
     assert record == {"title": "New canonical name", "source": "user"}
     raced.exchange()
     assert database.get_session_title("race") == "New canonical name"
-    print(json.dumps({"status": "PASS", "native_callback_plugin_compression_search_race": True}))
+    # The same thread-local native DB can contain unrelated branch/delegate sessions.
+    # Their unique titles must not make a committed host rename poison later turns.
+    worker.control = control
+    database.create_session("unrelated-title-owner", source="api_server")
+    database.set_session_title("unrelated-title-owner", "A shared requested name")
+    database.create_session("title-collision", source="api_server")
+    database.set_session_title("title-collision", "Prior native title")
+    collision = worker._ThreadMetadata(database, "title-collision")
+    outcome = json.loads(collision.rename({"description": "A shared requested name"}))
+    assert outcome["updated"] and outcome["title"] == "A shared requested name"
+    assert "warning" in outcome
+    assert collision.exchange()["native_title_synced"] is False
+    assert database.get_session_title("unrelated-title-owner") == "A shared requested name"
+    assert database.get_session_title("title-collision") == "Prior native title"
+    print(json.dumps({"status": "PASS", "native_callback_plugin_compression_search_race": True,
+                      "same_database_title_conflict_nonfatal": True}))
 finally:
     agent.close()
     database.close()

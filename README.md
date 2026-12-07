@@ -269,7 +269,10 @@ Snapshot reads and background probes do not clear notifications.
   `update_thread_description` renames only the owning thread. Deliberate names
   and existing names without provenance are protected against later automatic
   proposals. Canonical titles feed the browser, phone/desktop snapshots and native
-  session search; no catalog request generates a title.
+  session search; no catalog request generates a title. If native title uniqueness
+  rejects a name, the host name stays saved and native search keeps its prior
+  title with a warning. Auxiliary completion, cancellation and recovery preserve
+  the latest ordinary task outcome, including errors, without new unread state.
 
 - **Hermes native preview.** An operator can enable Hermes for new manual
   browser or phone-API threads; Deep Agents remains the default. The pinned whole

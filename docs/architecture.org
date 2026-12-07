@@ -28,13 +28,18 @@ C24's private relay. The relay binds the writer to the owning host thread and
 uses the existing admission/drain boundary. Host =description.txt= remains the
 canonical display value; a hashed provenance sidecar protects deliberate names
 from late automatic proposals. Native compression-tip metadata is synchronized
-for session search. C1a phone snapshots include the title in their revision.
+for session search unless native title uniqueness rejects the name; then the host
+name remains saved, native search keeps its prior title and a synchronization
+warning is recorded (also returned by the rename tool), without failing ordinary execution. C1a phone snapshots include the title in their revision.
 
 After the ordinary Run has stopped its generation and published its reply,
 C3/C4's existing Run service and queue may admit one internal =hermes-title= Run. It invokes
 only the native title generator on persisted history, without adding user or
 assistant messages. Pending user work has priority. Failure affects the internal
-Run rather than the already answered task. No new scheduler or early-publication
+Run rather than the already answered task. Completion, cancellation and startup
+recovery restore the latest ordinary outcome, including an error, without new
+unread state. Restoration and the fresh-job priority recheck use existing
+admission ownership. No new scheduler or early-publication
 path is introduced.
 
 * Component key

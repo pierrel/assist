@@ -6,7 +6,9 @@ network:none; an in-process scripted HTTP provider is reached only through the
 real host Unix-socket relay. No model inference, paid calls or live state.
 The fixture replaces proxy publication/client-map writes only in this process.
 It covers stop-before-reply/title ordering, user priority, transcript identity,
-manual rename precedence, worker loss, provider failure and unread state.
+manual rename precedence, worker loss, provider failure, later ordinary-task
+failure preservation and unread state. Ordinary failure is injected into a real
+accepted Run to isolate auxiliary completion behavior.
 """
 import http.server,json,logging,os,signal,sys,tempfile,threading
 from pathlib import Path
@@ -47,7 +49,8 @@ def answer(payload):
  if any('You name chat sessions.' in text(m) for m in payload.get('messages',[]) if m.get('role')=='system'):
   assert run.origin=='hermes-title'
   ordinary=[r for r in threads._runs().list(tid) if r.origin is None]
-  assert ordinary and all(r.status=='success' for r in ordinary),ordinary
+  assert ordinary and any(r.status=='success' for r in ordinary),ordinary
+  assert all(r.status in {'success','error'} for r in ordinary),ordinary
   assert any(m['role']=='assistant' for m in threads._hermes_messages(tid))
   for old in set(generations[tid][:-1]):
    try:client.containers.get(old)
@@ -155,6 +158,23 @@ try:
  assert not state._has_unseen_response(tid4)
  assert len(threads._hermes_messages(tid4))==2
  events.append('native-provider-failure-kept-fallback-and-answer-without-new-unread')
+ # A prioritized ordinary failure must survive either auxiliary completion path.
+ for failure in (False,True):
+  fail_title=failure
+  owned=new_thread();answered=ordinary(owned)
+  auxiliary=next(r for r in threads._runs().list(owned) if r.origin=='hermes-title')
+  failed=threads._create_run(owned,'A subsequent ordinary task')
+  threads._runs().claim(owned,failed.id)
+  threads._runs().transition(owned,failed.id,'error',error='Synthetic ordinary task failure')
+  threads._set_status(owned,'error',error='Synthetic ordinary task failure',pending_run_id=failed.id)
+  state._clear_unseen_response(owned)
+  execute(auxiliary)
+  visible=threads._get_status(owned)
+  assert visible['stage']=='error' and visible['error']=='Synthetic ordinary task failure',visible
+  assert threads._runs().get(owned,auxiliary.id).status==('error' if failure else 'success')
+  assert threads._runs().get(owned,answered.id).status=='success'
+  assert not state._has_unseen_response(owned)
+ events.append('title-success-and-failure-preserved-latest-ordinary-error')
  assert not errors,errors
  print(json.dumps({'status':'PASS','events':events,'title_model_requests':len(title_calls),'artifacts':str(ROOT)}),flush=True)
 finally:
