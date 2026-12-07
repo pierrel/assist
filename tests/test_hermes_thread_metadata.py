@@ -530,3 +530,34 @@ def test_startup_metadata_waits_for_resume_and_rejects_stop(native_titles, tmp_p
         relay.stop_admission()
         thread.join(3)
         relay.close()
+
+
+@pytest.mark.parametrize("new_thread", [False, True])
+@pytest.mark.parametrize("body,expected", [
+    ("\u200b\nPlease help me plan a balcony garden.", "Please help me plan a balcony garden."),
+    ("Please help me plan a balcony garden.", "Please help me plan a balcony garden."),
+    ("First visible line\nA second line", "First visible line"),
+    ("\u200b", "Hermes thread"),
+])
+def test_provisional_title_does_not_reject_initial_message(native_titles, monkeypatch, new_thread, body, expected):
+    monkeypatch.setattr(threads.HERMES_PREVIEW, "admits", lambda *_: True)
+    before = set(state.MANAGER.list())
+    if new_thread:
+        tid, run_id, selected = threads.create_thread_with_message_core(body, None, engine="hermes")
+        assert selected is None
+        assert set(state.MANAGER.list()) - before == {tid}
+        run = threads._runs().get(tid, run_id)
+    else:
+        tid = native_titles
+        with threads.browser_authority.fence(state.MANAGER.root_dir, tid) as authority:
+            with threads._RUN_ADMISSION_LOCK:
+                run, _ = threads._accept_message_run_locked(tid, body, browser_state=authority)
+        assert set(state.MANAGER.list()) == before
+    assert run.text == body and run.status == "pending"
+    assert len(threads._runs().list(tid)) == 1
+    assert state.hermes_thread_title(tid) == {"title": expected, "source": "initial"}
+
+
+def test_pi_initial_title_semantics_are_unchanged():
+    assert threads._pi_initial_description("\u200b\nA visible question") == "\u200b"
+    assert threads._pi_initial_description("First line\nSecond line") == "First line"

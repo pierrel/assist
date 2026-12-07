@@ -269,8 +269,10 @@ Snapshot reads and background probes do not clear notifications.
   `update_thread_description` renames only the owning thread. Deliberate names
   and existing names without provenance are protected against later automatic
   proposals. Newly written Hermes names use native character sanitation and the
-  host's 100-character bound; an empty cleaned name is rejected without changing
-  the saved title. Existing stored names are not migrated. Canonical titles feed the browser, phone/desktop snapshots and native
+  host's 100-character bound. Provisional names use the first cleaned nonempty
+  line or "Hermes thread", leaving the full message unchanged. Empty cleaned
+  explicit renames are rejected without changing the saved title. Existing stored
+  names are not migrated. Canonical titles feed the browser, phone/desktop snapshots and native
   session search; no catalog request generates a title. If native title uniqueness
   rejects a name, the host name stays saved and native search keeps its prior
   title with a warning. Auxiliary completion, cancellation and recovery preserve

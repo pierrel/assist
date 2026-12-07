@@ -176,6 +176,7 @@ from manage.web.state import (
     set_description,
     set_description_if_absent,
     hermes_thread_title,
+    _normalize_hermes_title,
 )
 
 
@@ -2498,6 +2499,16 @@ def _pi_initial_description(text: str) -> str:
     """Make Pi's deterministic first-message title without asking a model."""
     first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
     return first_line[:_PI_DESCRIPTION_LIMIT] or "Pi thread"
+
+
+def _hermes_initial_description(text: str) -> str:
+    """Derive provisional metadata without rejecting the accepted message."""
+    for line in text.splitlines():
+        try:
+            return _normalize_hermes_title(line)
+        except ValueError:
+            continue  # An empty cleaned line is not a message-admission failure.
+    return "Hermes thread"
 
 
 def _first_pi_user_text(tid: str) -> str | None:
@@ -4850,7 +4861,7 @@ def create_thread_with_message_core(
         if selected_engine == "pi":
             _ensure_pi_description(tid, text)
         elif selected_engine == "hermes":
-            set_description_if_absent(tid, _pi_initial_description(text), source="initial")
+            set_description_if_absent(tid, _hermes_initial_description(text), source="initial")
         started_at = _now_ms()
         _set_status(tid, "initializing", pending_message=text, domain=selected or "",
                     started_at=started_at)
@@ -5280,7 +5291,7 @@ def _accept_message_run_locked(tid: str, text: str, rider=None,
             if _is_pi_thread(tid):
                 _ensure_pi_description(tid, text)
             else:
-                set_description_if_absent(tid, _pi_initial_description(text), source="initial")
+                set_description_if_absent(tid, _hermes_initial_description(text), source="initial")
     except ThreadEngineError:
         # Dispatch will make the existing invalid-engine error durable; title
         # best-effort must not change message-admission semantics.

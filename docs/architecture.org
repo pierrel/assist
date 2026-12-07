@@ -30,8 +30,10 @@ enters an existing cooperative native tool boundary, waits through parking and
 still rejects stop or revoked admission. Host =description.txt= remains the
 canonical display value; a hashed provenance sidecar protects deliberate names
 from late automatic proposals. New names mirror pinned native character sanitation
-before the host's 100-character bound; cleaned-empty writes fail before either
-metadata file changes. Legacy reads are unchanged. Native compression-tip metadata is synchronized
+before the host's 100-character bound; cleaned-empty explicit writes fail before
+either metadata file changes. Initial provisional names choose a cleaned nonempty
+line or "Hermes thread" before writing, without rejecting or changing the message.
+Legacy reads are unchanged. Native compression-tip metadata is synchronized
 for session search unless native title uniqueness rejects the name; then the host
 name remains saved, native search keeps its prior title and a synchronization
 warning is recorded (also returned by the rename tool), without failing ordinary execution. C1a phone snapshots include the title in their revision.
