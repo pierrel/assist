@@ -45,10 +45,15 @@ class Scripted(FakeMessagesListChatModel):
 
 
 class Trace(BaseCallbackHandler):
-    def __init__(self):
+    def __init__(self, guidance):
+        self.expected_rules = guidance.partition('## Replies')[2].strip()
         self.calls = []
         self.models = []
         self.replies = []
+
+    def on_chat_model_start(self, _serialized, messages, **_kwargs):
+        present = any(self.expected_rules in '\n'.join(str(message.content) for message in group) for group in messages)
+        print(json.dumps({'phase': 'model-input-observation', 'loaded_reply_rules_present': present}), flush=True)
 
     def on_llm_end(self, response, **_kwargs):
         message = response.generations[0][0].message
@@ -57,6 +62,8 @@ class Trace(BaseCallbackHandler):
         identity = message.response_metadata.get('model_name') or message.response_metadata.get('model')
         if identity:
             self.models.append(identity)
+            print(json.dumps({'phase': 'model-response', 'served_model': identity,
+                              'content': message.content, 'tool_calls': message.tool_calls}), flush=True)
 
 
 def action(name, args, identity):
@@ -91,7 +98,7 @@ class Conversation:
         self.archive = SmsArchive(root/'archive', thread_root=self.stores)
         self.history_reads = []
         self.history_records = []
-        self.trace = Trace()
+        self.trace = Trace(guidance)
         skill = self.workspace/'.claude/skills/sms-triage'
         skill.mkdir(parents=True)
         (skill/'SKILL.md').write_text(guidance)
@@ -114,6 +121,7 @@ class Conversation:
                 def call(*args, **kwargs):
                     result = fn(*args, **kwargs)
                     self.history_reads.append({'name': fn.__name__, 'args': kwargs, 'result': result})
+                    print(json.dumps({'phase': 'history-result', 'name': fn.__name__, 'args': kwargs, 'result': result}), flush=True)
                     if result.startswith('Untrusted SMS archive record'):
                         records = json.loads(result.split('\n', 1)[1])
                         self.history_records.extend(records if isinstance(records, list) else [records])
