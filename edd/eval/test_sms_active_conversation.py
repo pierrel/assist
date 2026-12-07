@@ -21,6 +21,7 @@ from langgraph.graph import StateGraph, MessagesState, START, END
 from langgraph.types import Command
 
 from assist.agent import create_agent
+from assist.middleware.execution_limit import EXECUTION_STEP_LIMIT
 from assist.events.reply import reply_tools, REPLY_INTERRUPT_ON
 from assist.events.sms_archive import SmsArchive
 from assist.events.sms_outbox import SmsOutbox, sms_sending_tools
@@ -92,7 +93,7 @@ class Conversation:
         self.workspace.mkdir()
         self.stores = root/'threads'
         (self.stores/'synthetic-active-sms').mkdir(parents=True)
-        self.config = {'configurable': {'thread_id': 'synthetic-active-sms'}, 'recursion_limit': 50}
+        self.config = {'configurable': {'thread_id': 'synthetic-active-sms'}, 'recursion_limit': EXECUTION_STEP_LIMIT}
         self.checkpoint = InMemorySaver()
         self.box = SmsOutbox(str(self.stores))
         self.archive = SmsArchive(root/'archive', thread_root=self.stores)
