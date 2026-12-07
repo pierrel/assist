@@ -3389,9 +3389,9 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                         return
                     if (title_only and not current.resume and any(
                             item.id != current.id and item.status == "pending"
-                            and item.mode == "turn" and item.origin is None and item.text is not None
+                            and item.mode == "turn" and item.origin != "hermes-title"
                             for item in _runs().list(tid))):
-                        return  # finally dispatches the user before this unstarted title job.
+                        return  # finally dispatches ordinary work before this unstarted title job.
                     run = _runs().claim(tid, run.id)
                     claimed = True
                 if not HERMES_PREVIEW.admits("hermes"):

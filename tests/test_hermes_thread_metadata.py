@@ -305,7 +305,8 @@ def test_terminal_title_startup_keeps_ordinary_outcome(native_titles, monkeypatc
     assert not state._has_unseen_response(tid)
 
 
-def test_title_waiter_rechecks_user_priority_before_claim(native_titles, monkeypatch):
+@pytest.mark.parametrize("user_resume", [False, True])
+def test_title_waiter_rechecks_user_priority_before_claim(native_titles, monkeypatch, user_resume):
     from contextlib import contextmanager
     from assist.thread_queue import ThreadAffinityQueue
     tid = native_titles
@@ -318,7 +319,9 @@ def test_title_waiter_rechecks_user_priority_before_claim(native_titles, monkeyp
     @contextmanager
     def acquire_after_user_arrives(*args, **kwargs):
         with acquire(*args, **kwargs) as handle:
-            users.append(threads._create_run(tid, "A later real user request"))
+            users.append(threads._create_run(
+                tid, None if user_resume else "A later real user request",
+                resume=user_resume, pending_text="A later real user request" if user_resume else None))
             yield handle
 
     monkeypatch.setattr(queue, "acquire", acquire_after_user_arrives)
