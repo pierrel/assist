@@ -53,7 +53,8 @@ class HermesProviderRelay:
     """Fence native provider traffic and host-bound egress tool requests."""
 
     def __init__(self, directory: Path, upstream_url: str, api_key: str,
-                 model: str, context_length: int, admitted, *, egress_tools=(), steering=None):
+                 model: str, context_length: int, admitted, *, egress_tools=(), steering=None,
+                 metadata=None):
         endpoint = urlsplit(upstream_url)
         if (endpoint.scheme not in {"http", "https"}
                 or endpoint.hostname not in {"127.0.0.1", "::1", "localhost"}
@@ -64,6 +65,7 @@ class HermesProviderRelay:
         self.context_length, self.admitted = context_length, admitted
         self.egress_tools = {tool.__name__: tool for tool in egress_tools}
         self.steering = steering
+        self.metadata = metadata
         self.condition = threading.Condition()
         self.operations: dict[str, str] = {}
         self.connections: dict[http.client.HTTPConnection, socket.socket | None] = {}
@@ -242,6 +244,16 @@ class HermesProviderRelay:
             inspect.signature(tool).bind(**arguments)
         except TypeError as error:
             raise HermesRelayError("Invalid egress arguments") from error
+        return self._host_call(tool, arguments)
+
+    def thread_metadata(self, value):
+        """Bind title operations to the owning host thread, never a caller-selected ID."""
+        if self.metadata is None or set(value) - {"operation", "title", "source"}:
+            raise HermesRelayError("Thread metadata is unavailable or invalid")
+        return self._host_call(self.metadata, value)
+
+    def _host_call(self, tool, arguments):
+        """Drain host writes before teardown, independently of native tool middleware."""
         with self.condition:
             if (self.stopped or self.parked or not self.admitted()
                     or self.pausing and not self.operations):
@@ -297,6 +309,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             elif self.path == "/steering":
                 self._json(self.relay.steer(value))
+                return
+            elif self.path == "/thread-metadata":
+                self._json(self.relay.thread_metadata(value))
                 return
             elif self.path == "/settled":
                 self.relay.settle(value.get("operation"))

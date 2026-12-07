@@ -45,7 +45,8 @@ class HermesRuntimeManager:
         self.turns: dict[str, _Turn] = {}
         self.retired: set[str] = set()
 
-    def _start(self, run, work_dir, agent_dir, thread_scope, admitted, egress_tools, steering=None):
+    def _start(self, run, work_dir, agent_dir, thread_scope, admitted, egress_tools, steering=None,
+               metadata=None):
         model = self.model_config()
         # Unix socket paths are limited to 108 bytes. Keep this private,
         # ephemeral mount independent of the user's potentially long root.
@@ -53,7 +54,7 @@ class HermesRuntimeManager:
         try:
             relay = HermesProviderRelay(directory, model.url, model.api_key, model.model,
                                         model.context_len, admitted, egress_tools=egress_tools,
-                                        steering=steering)
+                                        steering=steering, metadata=metadata)
         except BaseException:
             shutil.rmtree(directory)
             raise
@@ -82,9 +83,12 @@ class HermesRuntimeManager:
             (directory / "request.json").write_text(json.dumps({
                 "prompt": run.text, "session_id": run.thread_id, "model": model.model,
                 "work_id": run.work_id,
+                "thread_metadata": metadata is not None,
+                "title_only": run.origin == "hermes-title",
                 "system_message": os.environ.get("ASSIST_HERMES_SYSTEM_MESSAGE", ""),
                 "egress_tools": schemas,
                 "toolsets": ["file", "terminal", "skills", "memory", "delegation"]
+                            + (["assist_metadata"] if metadata is not None else [])
                             + (["assist_egress"] if schemas else [])}))
             relay.start()
             turn.backend = self.sandboxes.get_hermes_sandbox_backend(
@@ -118,7 +122,7 @@ class HermesRuntimeManager:
             raise
 
     def run_slice(self, run, *, work_dir, agent_dir, thread_scope, handle, admitted,
-                  egress_tools=(), steering=None):
+                  egress_tools=(), steering=None, metadata=None):
         """Execute or resume the same worker under the current queue handle."""
         with self.lock:
             turn = self.turns.get(run.thread_id)
@@ -129,7 +133,7 @@ class HermesRuntimeManager:
                 # Serialize registration and Docker creation with retirement;
                 # stop cannot finish while a late generation is still starting.
                 turn = self._start(run, work_dir, agent_dir, thread_scope, admitted, egress_tools,
-                                   steering)
+                                   steering, metadata)
         if not fresh:
             if turn.work_id != run.work_id or not run.resume or not turn.paused:
                 raise HermesRuntimeError("Native Hermes invocation does not match this successor")

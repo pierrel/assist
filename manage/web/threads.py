@@ -175,6 +175,8 @@ from manage.web.state import (
     get_cached_description,
     set_description,
     set_description_if_absent,
+    hermes_thread_title,
+    _normalize_hermes_title,
 )
 
 
@@ -751,9 +753,8 @@ def render_thread(
         is_native = True
         engine_title = "Engine unavailable"
 
-    # Rename is only offered when idle: while busy/initializing the displayed
-    # title is the pending-message snippet, not the description, so editing it
-    # then would bake that snippet (with its "...") in as the permanent title.
+    # Rename remains idle-only: a busy Deep title can be a pending-message
+    # snippet, which must not become the permanent description.
     can_rename = not (busy or is_init)
     rename_button = (
         '<button type="button" onclick="showRename()" aria-label="Rename thread" '
@@ -2500,6 +2501,16 @@ def _pi_initial_description(text: str) -> str:
     return first_line[:_PI_DESCRIPTION_LIMIT] or "Pi thread"
 
 
+def _hermes_initial_description(text: str) -> str:
+    """Derive provisional metadata without rejecting the accepted message."""
+    for line in text.splitlines():
+        try:
+            return _normalize_hermes_title(line)
+        except ValueError:
+            continue  # An empty cleaned line is not a message-admission failure.
+    return "Hermes thread"
+
+
 def _first_pi_user_text(tid: str) -> str | None:
     """Return Pi's earliest durable user text, if this thread has one."""
     for message in _PI_CONVERSATIONS.get_messages(MANAGER.thread_dir(tid)):
@@ -3244,9 +3255,62 @@ def _reconcile_hermes_steering(tid: str) -> None:
         reconcile_receipts(_runs(), tid, MANAGER.thread_agent_dir(tid))
 
 
+def _queue_hermes_title(run: Run) -> None:
+    """Queue a native upgrade after the real reply commits; never fail that reply."""
+    try:
+        if (run.origin is not None or hermes_thread_title(run.thread_id)["source"]
+                not in {"initial", "derived"}):
+            return
+        if not os.path.isfile(os.path.join(
+                MANAGER.thread_agent_dir(run.thread_id), "hermes", "session.db")):
+            return
+        _create_run(run.thread_id, run.text or run.pending_text, origin="hermes-title",
+                    dispatch_key=f"hermes-title:{run.work_id}", rider=_time_only_rider(run))
+    except Exception:
+        logging.warning("Native title upgrade could not be queued", exc_info=True)
+
+
+def _restore_hermes_title_status(tid: str) -> None:
+    """Under admission, restore the latest ordinary outcome without new unread state."""
+    runs = _runs().list(tid)
+    ordinary = [run for run in runs if run.mode == "turn" and run.origin != "hermes-title"
+                and run.consumed_by is None]
+    # A newer ordinary invocation owns its visible state, not this title job.
+    status = _get_status(tid)
+    owner = next((run for run in ordinary if run.id == status.get("pending_run_id")), None)
+    if (any(run.status == "running" for run in ordinary)
+            or owner is not None and owner.status in {"pending", "interrupted"}
+            and status.get("stage") in BUSY_STAGES | {"paused"}):
+        return
+    # Dict insertion order is logical work admission, not later resume creation.
+    work = {}
+    for run in ordinary:
+        work[run.work_id] = run
+    latest = next((run for run in reversed(list(work.values()))
+                   if run.status in {"success", "error", "timeout", "cancelled"}), None)
+    if latest is not None and latest.status in {"error", "timeout"}:
+        _set_status(tid, "error", error=latest.error or "Turn failed",
+                    pending_run_id=latest.id, pending_message=latest.text or latest.pending_text,
+                    mark_unseen=False)
+    else:
+        _set_status(tid, "ready", mark_unseen=False)
+
+
 def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
     """Dispatch native work and retain its process across same-work successors."""
     tid = run.thread_id
+    title_only = run.origin == "hermes-title"
+    if (title_only and run.status == "pending" and not run.resume
+            and hermes_thread_title(tid)["source"] not in {"initial", "derived"}):
+        with _RUN_ADMISSION_LOCK:
+            if _runs().get(tid, run.id).status != "pending":
+                return
+            _runs().claim(tid, run.id)
+            _runs().transition(tid, run.id, "success", result="")
+            if _get_status(tid).get("pending_run_id") == run.id:
+                _restore_hermes_title_status(tid)
+        _dispatch_pending_after(tid, run.id)
+        return
     if run.status == "pending" and run.interjection_work_id is not None:
         try:
             _reconcile_hermes_steering(tid)
@@ -3282,7 +3346,10 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
             if current.status in {"running", "interrupted"}:
                 _runs().transition(tid, current.id, "cancelled" if current.status == "interrupted" else "error",
                                    error="Native Hermes process was interrupted; files were not replayed")
-                _set_status(tid, "error", error="Hermes was interrupted; retained files need review")
+                if title_only:
+                    _restore_hermes_title_status(tid)
+                else:
+                    _set_status(tid, "error", error="Hermes was interrupted; retained files need review")
                 recovered = True
         if recovered:
             _dispatch_pending_after(tid, current.id)
@@ -3294,7 +3361,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
     failure_preserved = False
     # A successor already owns native edits; a fresh turn owns none until its
     # preparation succeeds. Rejected pre-existing dirt must remain uncommitted.
-    preserve_native_edits = bool(run.resume)
+    preserve_native_edits = bool(run.resume and not title_only)
     git_lifecycle = None
     git_scope = ExitStack()
 
@@ -3324,9 +3391,9 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
 
     try:
         if (run.mode != "turn" or run.assistant_id != "general-agent"
-                or run.origin not in {None, "egress"} or run.sender is not None or run.resume_decision is not None
+                or run.origin not in {None, "egress", "hermes-title"} or run.sender is not None or run.resume_decision is not None
                 or (not run.resume and (not isinstance(run.text, str) or not run.text))):
-            raise HermesRuntimeError("Hermes accepts user and egress-decision turns and their scheduler successors")
+            raise HermesRuntimeError("Hermes accepts user, egress-decision and native-title turns and their scheduler successors")
         with THREAD_QUEUE.acquire(tid, user_priority=user_priority,
                                   accumulated_active_ms=run.active_ms,
                                   before_release=release_owned_slice) as handle:
@@ -3336,6 +3403,11 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                     if current.status != "pending":
                         dispatch_followers = False
                         return
+                    if (title_only and not current.resume and any(
+                            item.id != current.id and item.status == "pending"
+                            and item.mode == "turn" and item.origin != "hermes-title"
+                            for item in _runs().list(tid))):
+                        return  # finally dispatches ordinary work before this unstarted title job.
                     run = _runs().claim(tid, run.id)
                     claimed = True
                 if not HERMES_PREVIEW.admits("hermes"):
@@ -3349,10 +3421,10 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                     thread_scope=(MANAGER.root_dir, tid), owner_run_id=run.id))
                 # A retained generation still owns the same checkout. Ordinary
                 # Git resume would stop it through the publication fence.
-                if not run.resume:
+                if not run.resume and not title_only:
                     git_lifecycle.prepare((run.rider or {}).get("tz"))
                     preserve_native_edits = True
-                _set_status(tid, "processing", pending_message=run.text or run.pending_text,
+                _set_status(tid, "processing", pending_message="" if title_only else run.text or run.pending_text,
                             pending_run_id=run.id, started_at=_now_ms())
 
                 def admitted():
@@ -3364,17 +3436,25 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                     run, work_dir=work_dir, agent_dir=MANAGER.thread_agent_dir(tid),
                     thread_scope=(MANAGER.root_dir, tid), handle=handle, admitted=admitted,
                     steering=lambda consumed: _hermes_steering(run, consumed),
+                    metadata=lambda **value: hermes_thread_title(tid, **value),
                     egress_tools=(egress_tools(EGRESS_STORE, EGRESS_BASE_HOSTS,
                                               thread_dir=MANAGER.thread_dir, thread_id=tid)
-                                  if EGRESS_STORE is not None else ()))
+                                  if EGRESS_STORE is not None and not title_only else ()))
                 # run_slice returns only after the native generation is stopped.
-                branch = git_lifecycle.finish_visible(reply, (run.rider or {}).get("tz"))
-                notice = _git_result_notice(branch)
+                branch = (git_lifecycle.finish_visible(reply, (run.rider or {}).get("tz"))
+                          if not title_only else None)
+                notice = _git_result_notice(branch) if branch is not None else ""
                 with _RUN_ADMISSION_LOCK:
                     _runs().transition(tid, run.id, "success",
                                        result=reply + ("\n\n" + notice if notice else ""))
-                _set_status(tid, "ready", **({"git_notice": notice} if notice else {}))
+                if title_only:
+                    with _RUN_ADMISSION_LOCK:
+                        _restore_hermes_title_status(tid)
+                else:
+                    _set_status(tid, "ready", **({"git_notice": notice} if notice else {}))
                 MANAGER.touch(tid)
+                if not title_only:
+                    _queue_hermes_title(run)
             except ThreadPauseRequested:
                 raise
             except Exception as error:
@@ -3392,7 +3472,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                                     pending_text=run.text or run.pending_text, rider=run.rider,
                                     origin=run.origin)
             _set_status(tid, "paused", pending_message=run.text or run.pending_text,
-                        accumulated_active_ms=carry)
+                        pending_run_id=successor.id, accumulated_active_ms=carry)
             ticket = _RESUME_SCHEDULER.reserve(successor.id, tid)
         _RESUME_SCHEDULER.commit(ticket)
         return
@@ -3437,7 +3517,11 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                 current = _runs().claim(tid, run.id)
             if current.status == "running":
                 _runs().transition(tid, run.id, "error", error=message)
-        _set_status(tid, "error", error=message, pending_message=run.text or run.pending_text)
+        if title_only:
+            with _RUN_ADMISSION_LOCK:
+                _restore_hermes_title_status(tid)
+        else:
+            _set_status(tid, "error", error=message, pending_message=run.text or run.pending_text)
         dispatch_followers = True
     finally:
         git_scope.close()
@@ -3503,7 +3587,7 @@ def _execute_pi_run(run: Run, *, user_priority: bool) -> None:
 
 
 def _dispatch_pending_after(tid: str, run_id: str | None = None) -> None:
-    """Queue approvals, paused head successors, user turns, then other FIFO work."""
+    """Queue approvals, paused successors, users and ordinary FIFO before title work."""
     session = BrowserManager.current_session(tid)
     if session is not None and (session.human_requested or session.human_active):
         return
@@ -3537,7 +3621,8 @@ def _dispatch_pending_after(tid: str, run_id: str | None = None) -> None:
         recovery = next((run for run in pending_runs if run.work_id in interrupted_work), None)
         if approval is None and recovery is None and interrupted_work:
             return
-    selected = approval or recovery or user or pending_runs[0]
+    ordinary = next((run for run in pending_runs if run.origin != "hermes-title"), None)
+    selected = approval or recovery or user or ordinary or pending_runs[0]
     if status.get("stage") in {"initializing", "cloning"}:
         _INITIALIZATION_SCHEDULER.submit(
             selected.id, tid, status.get("domain") or None)
@@ -3554,6 +3639,9 @@ def _recover_run(run: Run, *, user_priority: bool = False) -> None:
     behind that successor. An accepted approval is already such a successor.
     """
     tid = run.thread_id
+    if run.origin == "hermes-title":
+        _execute_hermes_run(run, user_priority=user_priority)
+        return
     # Native engines have no LangGraph checkpoint. Classify before
     # `_recovery_decision`, which legitimately constructs a Deep chat for
     # legacy threads. Lost native work is terminal without replay; Pi
@@ -4773,7 +4861,7 @@ def create_thread_with_message_core(
         if selected_engine == "pi":
             _ensure_pi_description(tid, text)
         elif selected_engine == "hermes":
-            set_description_if_absent(tid, _pi_initial_description(text))
+            set_description_if_absent(tid, _hermes_initial_description(text), source="initial")
         started_at = _now_ms()
         _set_status(tid, "initializing", pending_message=text, domain=selected or "",
                     started_at=started_at)
@@ -5203,7 +5291,7 @@ def _accept_message_run_locked(tid: str, text: str, rider=None,
             if _is_pi_thread(tid):
                 _ensure_pi_description(tid, text)
             else:
-                set_description_if_absent(tid, _pi_initial_description(text))
+                set_description_if_absent(tid, _hermes_initial_description(text), source="initial")
     except ThreadEngineError:
         # Dispatch will make the existing invalid-engine error durable; title
         # best-effort must not change message-admission semantics.
@@ -5219,6 +5307,7 @@ def _accept_message_run_locked(tid: str, text: str, rider=None,
         except RuntimeError:
             active = None
     steering = (active is not None and steering_engine and not held
+                and active.origin != "hermes-title"
                 and active.mode == "turn" and active.assistant_id == "general-agent"
                 and active.sender is None and active.approval_id is None
                 and prior_stage != "awaiting_approval"
@@ -6322,6 +6411,16 @@ def queue_recovery_runs() -> None:
                 or any(run.status == "pending" and run.id == status.get("pending_run_id")
                        for run in visible_runs[tid])):
             _dispatch_pending_after(tid)
+            continue
+
+        terminal_title = next((run for run in visible_runs[tid]
+                               if run.id == status.get("pending_run_id")
+                               and run.origin == "hermes-title"
+                               and run.status in {"success", "error", "timeout", "cancelled"}), None)
+        if terminal_title is not None:
+            with _RUN_ADMISSION_LOCK:
+                _restore_hermes_title_status(tid)
+            _dispatch_pending_after(tid, terminal_title.id)
             continue
 
         terminal_error = next(
@@ -7485,12 +7584,24 @@ def _delete_thread_after_browser_stop(tid: str) -> None:
 @app.post("/thread/{tid}/rename")
 async def rename_thread(tid: str, description: str = Form("")):
     _existing_thread_dir(tid)
-    new = description.strip()[:120]
-    if new:  # ignore an empty rename — keep the existing title
+    new = description.strip()
+
+    def save():
         try:
+            native = read_thread_engine(MANAGER.thread_dir(tid)).name == "hermes"
+        except ThreadEngineError:
+            native = False
+        if native:
             set_description(tid, new)
-        except FileNotFoundError as error:
-            raise HTTPException(status_code=404, detail="Thread not found") from error
+        elif new:  # Preserve the ordinary web assistant's empty-rename behavior.
+            set_description(tid, new[:120])
+
+    try:
+        await run_in_threadpool(save)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Thread not found") from error
     return RedirectResponse(url=f"/thread/{tid}", status_code=303)
 
 
