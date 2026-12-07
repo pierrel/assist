@@ -25,7 +25,9 @@ later changes.
 
 C26 exports native title proposals and its current-thread rename tool through
 C24's private relay. The relay binds the writer to the owning host thread and
-uses the existing admission/drain boundary. Host =description.txt= remains the
+uses the existing admission/drain boundary. Initial metadata synchronization
+enters an existing cooperative native tool boundary, waits through parking and
+still rejects stop or revoked admission. Host =description.txt= remains the
 canonical display value; a hashed provenance sidecar protects deliberate names
 from late automatic proposals. New names mirror pinned native character sanitation
 before the host's 100-character bound; cleaned-empty writes fail before either
@@ -38,12 +40,16 @@ After the ordinary Run has stopped its generation and published its reply,
 C3/C4's existing Run service and queue may admit one internal =hermes-title= Run. It invokes
 only the native title generator on persisted history, without adding user or
 assistant messages. Existing approval, recovery and user precedence is retained;
-remaining non-title FIFO work precedes title FIFO, matching fresh-title deferral. Failure affects the internal
-Run rather than the already answered task. Completion, cancellation and startup
-recovery restore the latest ordinary outcome, including an error, without new
-unread state. Consumed steering receipts record delivery, not task completion,
-and are excluded from that outcome selection. Restoration and the fresh-job priority recheck use existing
-admission ownership. No new scheduler or early-publication
+remaining non-title FIFO work precedes title FIFO, matching fresh-title deferral.
+Failure affects the internal Run rather than the already answered task. Completion, cancellation and startup
+recovery restore the latest ordinary logical-work outcome, including an error,
+without new unread state. Work admission order is retained while each work uses
+its latest physical slice, so a late-created resume cannot outrank a newer task.
+Consumed steering receipts record delivery, not task completion, and are excluded
+from that outcome selection. Restoration and the fresh-job priority recheck use existing
+admission ownership. Paused status points to the pending durable successor with
+the existing =pending_run_id= field; startup dispatches it without replaying the
+answered opener through checkpoint recovery. No new scheduler or early-publication
 path is introduced.
 
 * Component key

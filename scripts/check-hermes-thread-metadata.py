@@ -11,6 +11,8 @@ failure preservation despite consumed steering receipts, character sanitation
 alignment and unread state. Ordinary failure is injected into a real accepted Run
 to isolate auxiliary completion behavior. A saved Unicode name is synchronized
 through an actual native turn and checked in its read-only SessionDB and UI.
+Both native startup branches also wait through a test-only relay pause/resume;
+this is cooperative-boundary coverage, not a full fairness scheduling eval.
 """
 import http.server,json,logging,os,signal,sqlite3,sys,tempfile,threading
 from pathlib import Path
@@ -23,6 +25,7 @@ from assist import sandbox_manager as sm
 from assist.browser.manager import BrowserManager
 from assist.hermes_runtime import HermesRuntimeManager
 from assist.hermes_steering import offer_followups
+from assist.hermes_provider_relay import HermesProviderRelay
 from assist.model_manager import OpenAIConfig
 from assist.pi_preview import PiPreviewPolicy
 from assist.thread_queue import ThreadAffinityQueue
@@ -98,6 +101,20 @@ def stop(tid):
  if turn is not None:(ROOT/(tid+'-tail.log')).write_bytes(turn.diagnostic)
  return original_stop(tid)
 threads._HERMES_RUNTIME.stop=stop
+# Exercise both real worker startup branches at the existing relay pause fence.
+startup_pauses=set();startup_timers=[];boundary=HermesProviderRelay.boundary
+def paused_startup(relay,value):
+ if value.get('kind')=='tool' and value.get('tool')=='thread_metadata':
+  holder=threads.THREAD_QUEUE.current_handle()
+  run=next(r for r in threads._runs().list(holder.thread_id) if r.status=='running')
+  kind='title' if run.origin=='hermes-title' else 'ordinary'
+  if kind not in startup_pauses:
+   startup_pauses.add(kind)
+   assert relay.request_pause()
+   relay.confirm_parked()
+   timer=threading.Timer(.1,relay.resume);startup_timers.append(timer);timer.start()
+ return boundary(relay,value)
+HermesProviderRelay.boundary=paused_startup
 signal.signal(signal.SIGTERM,lambda *_:sys.exit(124))
 def new_thread():
  tid=threads.MANAGER.reserve_visible('hermes');threads._create_empty_pi_workspace(tid)
@@ -199,10 +216,14 @@ try:
  finally:connection.close()
  assert state._thread_title(owned)==phone_api._stored_thread_title(owned)==expected
  events.append('canonical-character-sanitation-matched-actual-native-search-title-and-ui')
+ assert startup_pauses=={'ordinary','title'},startup_pauses
+ events.append('ordinary-and-title-startup-metadata-waited-through-relay-pause')
  assert not errors,errors
  print(json.dumps({'status':'PASS','events':events,'title_model_requests':len(title_calls),'artifacts':str(ROOT)}),flush=True)
 finally:
  release.set()
+ HermesProviderRelay.boundary=boundary
+ for timer in startup_timers:timer.join(1)
  for tid in threads.MANAGER.list():
   try:threads._HERMES_RUNTIME.stop(tid)
   except Exception:pass

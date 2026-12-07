@@ -236,6 +236,15 @@ class _ThreadMetadata:
                             "Canonical title saved; native session title synchronization rejected")
             return record
 
+    def startup(self):
+        """Wait through cooperative parking before the initial host metadata sync."""
+        operation = uuid.uuid4().hex
+        control("/boundary", {"operation": operation, "kind": "tool", "tool": "thread_metadata"})
+        try:
+            return self.exchange()
+        finally:
+            control("/settled", {"operation": operation})
+
     def propose(self, title, source):
         self.exchange("propose", title=title, source=source)
 
@@ -386,7 +395,7 @@ def main(request_path: str) -> None:
         if request.get("title_only"):
             if metadata is None:
                 raise RuntimeError("Native title work requires its host metadata binding")
-            record = metadata.exchange()
+            record = metadata.startup()
             title_failures = []
             if (record["source"] in {"initial", "derived"}
                     and database.get_session(session_id) is not None):
@@ -413,7 +422,7 @@ def main(request_path: str) -> None:
         if metadata is not None:
             metadata.agent = agent
             agent._on_session_title = metadata.propose
-            metadata.exchange()
+            metadata.startup()
         steering = _Steering(agent, request.get("work_id"))
         try:
             result = agent.run_conversation(request["prompt"], conversation_history=history,

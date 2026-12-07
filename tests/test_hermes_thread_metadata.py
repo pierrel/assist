@@ -428,3 +428,105 @@ def test_web_native_rename_sanitizes_before_bound_and_rejects_empty(native_title
             assert response.status_code == 303
             assert state.hermes_thread_title(tid) == {"title": "Garden plan", "source": "user"}
     asyncio.run(scenario())
+
+
+def test_title_cleanup_orders_logical_work_not_physical_resume_rows(native_titles):
+    tid = native_titles
+    owner = threads._create_run(tid, "An older ordinary task", user_origin=True)
+    threads._runs().claim(tid, owner.id)
+    follower = threads._create_run(tid, "A later unconsumed follow-up", user_origin=True,
+                                  interjection_work_id=owner.work_id)
+    threads._runs().transition(tid, owner.id, "interrupted")
+    resumed = threads._create_run(tid, None, resume=True, work_id=owner.work_id,
+                                  user_event_id=owner.user_event_id, pending_text=owner.text)
+    threads._runs().claim(tid, resumed.id)
+    threads._runs().transition(tid, resumed.id, "success", result="Older task answered")
+    threads._runs().claim(tid, follower.id)
+    threads._runs().transition(tid, follower.id, "error", error="Later follow-up failed")
+    with threads._RUN_ADMISSION_LOCK:
+        threads._restore_hermes_title_status(tid)
+    status = threads._get_status(tid)
+    assert status["stage"] == "error" and status["error"] == "Later follow-up failed"
+
+
+def test_restart_uses_actual_fair_paused_title_successor(native_titles, monkeypatch):
+    from types import SimpleNamespace
+    from assist.thread_queue import ThreadAffinityQueue, ThreadPauseRequested
+    tid = native_titles
+    parent = threads._create_run(tid, "An already answered task")
+    threads._runs().claim(tid, parent.id)
+    threads._runs().transition(tid, parent.id, "success", result="Done")
+    state.hermes_thread_title(tid, "propose", "An answered task", "derived")
+    title = threads._create_run(tid, parent.text, origin="hermes-title")
+
+    def pause(*_a, **_k):
+        raise ThreadPauseRequested()
+
+    monkeypatch.setattr(threads, "THREAD_QUEUE", ThreadAffinityQueue())
+    monkeypatch.setattr(threads, "_HERMES_RUNTIME", SimpleNamespace(
+        run_slice=pause, release_slice=lambda *_: None, stop_work=lambda *_: True))
+    monkeypatch.setattr(threads.HERMES_PREVIEW, "admits", lambda *_: True)
+    monkeypatch.setattr(threads._RESUME_SCHEDULER, "reserve", lambda rid, *_a, **_k: rid)
+    monkeypatch.setattr(threads._RESUME_SCHEDULER, "commit", lambda *_: None)
+    threads._execute_hermes_run(title, user_priority=False)
+    before = threads._runs().list(tid)
+    successor = next(run for run in before if run.work_id == title.work_id and run.resume)
+    produced = threads._get_status(tid)
+    assert produced["stage"] == "paused"
+    scheduled = []
+    monkeypatch.setattr(threads._RESUME_SCHEDULER, "submit", lambda rid, *_a, **_k: scheduled.append(rid))
+    monkeypatch.setattr(threads, "_recovery_decision", lambda *_: pytest.fail("Answered opener reached checkpoint replay"))
+    threads.queue_recovery_runs()
+    assert scheduled == [successor.id]
+    assert threads._runs().list(tid) == before
+    assert produced["pending_run_id"] == successor.id
+
+
+@pytest.mark.parametrize("ending", ["resume", "stop", "cancelled"])
+def test_startup_metadata_waits_for_resume_and_rejects_stop(native_titles, tmp_path, ending):
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location("metadata_worker_fixture", Path(__file__).parents[1] / "assist/hermes_runtime/worker.py")
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    directory = tmp_path / "paused-metadata"
+    directory.mkdir()
+    allowed = {"value": True}
+    relay = HermesProviderRelay(directory, "http://127.0.0.1:1/v1", "fixture", "fixture", 8192,
+                                lambda: allowed["value"], metadata=lambda **v: state.hermes_thread_title(native_titles, **v))
+    relay.start()
+    worker._CONTROL = str(relay.socket_path)
+    database = SimpleNamespace(get_compression_tip=lambda value: value, get_session=lambda *_: None)
+    metadata = worker._ThreadMetadata(database, "synthetic-session")
+    outcome = []
+
+    def invoke():
+        try:
+            outcome.append(getattr(metadata, "startup", metadata.exchange)())
+        except Exception as error:
+            outcome.append(error)
+
+    assert relay.request_pause()
+    relay.confirm_parked()
+    thread = threading.Thread(target=invoke)
+    thread.start()
+    try:
+        thread.join(.1)
+        assert thread.is_alive(), "Startup sync failed instead of waiting at the cooperative boundary"
+        if ending == "stop":
+            relay.stop_admission()
+        else:
+            allowed["value"] = ending != "cancelled"
+            relay.resume()
+        thread.join(3)
+        assert not thread.is_alive()
+        assert len(outcome) == 1
+        if ending != "resume":
+            assert isinstance(outcome[0], httpx.HTTPStatusError)
+        else:
+            assert outcome[0] == state.hermes_thread_title(native_titles)
+    finally:
+        relay.stop_admission()
+        thread.join(3)
+        relay.close()

@@ -3271,7 +3271,11 @@ def _restore_hermes_title_status(tid: str) -> None:
             or owner is not None and owner.status in {"pending", "interrupted"}
             and status.get("stage") in BUSY_STAGES | {"paused"}):
         return
-    latest = next((run for run in reversed(ordinary)
+    # Dict insertion order is logical work admission, not later resume creation.
+    work = {}
+    for run in ordinary:
+        work[run.work_id] = run
+    latest = next((run for run in reversed(list(work.values()))
                    if run.status in {"success", "error", "timeout", "cancelled"}), None)
     if latest is not None and latest.status in {"error", "timeout"}:
         _set_status(tid, "error", error=latest.error or "Turn failed",
@@ -3457,7 +3461,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                                     pending_text=run.text or run.pending_text, rider=run.rider,
                                     origin=run.origin)
             _set_status(tid, "paused", pending_message=run.text or run.pending_text,
-                        accumulated_active_ms=carry)
+                        pending_run_id=successor.id, accumulated_active_ms=carry)
             ticket = _RESUME_SCHEDULER.reserve(successor.id, tid)
         _RESUME_SCHEDULER.commit(ticket)
         return
