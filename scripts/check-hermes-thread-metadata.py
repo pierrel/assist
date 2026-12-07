@@ -7,10 +7,12 @@ real host Unix-socket relay. No model inference, paid calls or live state.
 The fixture replaces proxy publication/client-map writes only in this process.
 It covers stop-before-reply/title ordering, user priority, transcript identity,
 manual rename precedence, worker loss, provider failure, later ordinary-task
-failure preservation and unread state. Ordinary failure is injected into a real
-accepted Run to isolate auxiliary completion behavior.
+failure preservation despite consumed steering receipts, character sanitation
+alignment and unread state. Ordinary failure is injected into a real accepted Run
+to isolate auxiliary completion behavior. A saved Unicode name is synchronized
+through an actual native turn and checked in its read-only SessionDB and UI.
 """
-import http.server,json,logging,os,signal,sys,tempfile,threading
+import http.server,json,logging,os,signal,sqlite3,sys,tempfile,threading
 from pathlib import Path
 ROOT=Path(tempfile.mkdtemp(prefix='managed-title-proof-'))
 for name in ('threads','runtime','maps','approvals'):(ROOT/name).mkdir(mode=0o700)
@@ -20,6 +22,7 @@ from manage.web import threads,state,phone_api
 from assist import sandbox_manager as sm
 from assist.browser.manager import BrowserManager
 from assist.hermes_runtime import HermesRuntimeManager
+from assist.hermes_steering import offer_followups
 from assist.model_manager import OpenAIConfig
 from assist.pi_preview import PiPreviewPolicy
 from assist.thread_queue import ThreadAffinityQueue
@@ -161,11 +164,21 @@ try:
  # A prioritized ordinary failure must survive either auxiliary completion path.
  for failure in (False,True):
   fail_title=failure
-  owned=new_thread();answered=ordinary(owned)
+  owned=new_thread()
+  enqueue=threads._queue_hermes_title;deferred=[]
+  threads._queue_hermes_title=lambda run:deferred.append(run)
+  try:answered=ordinary(owned)
+  finally:threads._queue_hermes_title=enqueue
+  # Model the admission gap after reply publication, before title enqueue.
+  failed=threads._create_run(owned,'A subsequent ordinary task',user_origin=True)
+  assert len(deferred)==1 and deferred[0].id==answered.id
+  enqueue(deferred[0])
   auxiliary=next(r for r in threads._runs().list(owned) if r.origin=='hermes-title')
-  failed=threads._create_run(owned,'A subsequent ordinary task')
   threads._runs().claim(owned,failed.id)
-  threads._runs().transition(owned,failed.id,'error',error='Synthetic ordinary task failure')
+  receipt=threads._create_run(owned,'A consumed follow-up',user_origin=True,interjection_work_id=failed.work_id)
+  with threads._RUN_ADMISSION_LOCK:
+   assert offer_followups(threads._runs(),failed,threads._runs().list(owned),[receipt.id])==[]
+   threads._runs().transition(owned,failed.id,'error',error='Synthetic ordinary task failure')
   threads._set_status(owned,'error',error='Synthetic ordinary task failure',pending_run_id=failed.id)
   state._clear_unseen_response(owned)
   execute(auxiliary)
@@ -174,7 +187,18 @@ try:
   assert threads._runs().get(owned,auxiliary.id).status==('error' if failure else 'success')
   assert threads._runs().get(owned,answered.id).status=='success'
   assert not state._has_unseen_response(owned)
- events.append('title-success-and-failure-preserved-latest-ordinary-error')
+ events.append('title-success-and-failure-preserved-failed-owner-despite-consumed-receipt')
+ # The canonical host writer and actual native exchange agree on character cleanup.
+ raw='  Garden\u200b\x00\u202e  plan\ud800\t next  '
+ expected='Garden plan\ufffd next'
+ assert state.hermes_thread_title(owned,'rename',raw)['title']==expected
+ ordinary(owned,FOLLOWUP)
+ database=Path(threads.MANAGER.thread_agent_dir(owned))/'hermes/session.db'
+ connection=sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)
+ try:assert connection.execute('SELECT 1 FROM sessions WHERE title=?',(expected,)).fetchone()
+ finally:connection.close()
+ assert state._thread_title(owned)==phone_api._stored_thread_title(owned)==expected
+ events.append('canonical-character-sanitation-matched-actual-native-search-title-and-ui')
  assert not errors,errors
  print(json.dumps({'status':'PASS','events':events,'title_model_requests':len(title_calls),'artifacts':str(ROOT)}),flush=True)
 finally:

@@ -363,3 +363,68 @@ def test_skipped_title_restores_owned_stale_busy_status(native_titles, monkeypat
     assert threads._runs().get(tid, job.id).status == "success"
     assert threads._get_status(tid)["stage"] == "ready"
     assert not state._has_unseen_response(tid)
+
+
+def test_multiple_titles_dispatch_egress_instead_of_each_other(native_titles, monkeypatch):
+    tid = native_titles
+    titles = [threads._create_run(tid, "Earlier task", origin="hermes-title") for _ in range(2)]
+    egress = threads._create_run(tid, "Approved destination", origin="egress")
+    scheduled = []
+    monkeypatch.setattr(threads._RESUME_SCHEDULER, "submit", lambda rid, *_a, **_k: scheduled.append(rid))
+    for title in titles:
+        threads._dispatch_pending_after(tid, title.id)
+    assert scheduled == [egress.id, egress.id]
+
+
+def test_consumed_followup_receipt_does_not_hide_failed_owner(native_titles):
+    from assist.hermes_steering import offer_followups
+    tid = native_titles
+    owner = threads._create_run(tid, "Ordinary task", user_origin=True)
+    threads._runs().claim(tid, owner.id)
+    receipt = threads._create_run(tid, "A consumed follow-up", user_origin=True,
+                                  interjection_work_id=owner.work_id)
+    with threads._RUN_ADMISSION_LOCK:
+        assert offer_followups(threads._runs(), owner, threads._runs().list(tid), [receipt.id]) == []
+        threads._runs().transition(tid, owner.id, "error", error="Owning ordinary task failed")
+        threads._restore_hermes_title_status(tid)
+    assert threads._runs().get(tid, receipt.id).consumed_by == owner.id
+    status = threads._get_status(tid)
+    assert status["stage"] == "error" and status["error"] == "Owning ordinary task failed"
+
+
+@pytest.mark.parametrize("value", ["\u200b", "\x00\u202e\ufeff"])
+def test_native_empty_after_sanitation_keeps_canonical_name(native_titles, value):
+    tid = native_titles
+    state.set_description(tid, "A deliberate existing name")
+    for write in [lambda: state.hermes_thread_title(tid, "rename", value),
+                  lambda: state.set_description(tid, value)]:
+        with pytest.raises(ValueError, match="empty"):
+            write()
+        assert state.hermes_thread_title(tid) == {"title": "A deliberate existing name", "source": "user"}
+
+
+def test_native_sanitation_matches_pinned_character_rules(native_titles):
+    value = "  Garden\u200b\x00\u202e  plan\ud800\t next  "
+    expected = "Garden plan\ufffd next"
+    assert state.hermes_thread_title(native_titles, "rename", value)["title"] == expected
+    assert state.hermes_thread_title(native_titles)["title"] == expected
+
+
+def test_web_native_rename_sanitizes_before_bound_and_rejects_empty(native_titles):
+    import asyncio
+    tid = native_titles
+    state.set_description(tid, "Existing name")
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=threads.app),
+                                     base_url="http://fixture") as client:
+            for value in ["", " ", "\u200b", "\x00\u202e"]:
+                response = await client.post(f"/thread/{tid}/rename", data={"description": value})
+                assert response.status_code == 422
+                assert "current title was kept" in response.json()["detail"]
+                assert state.hermes_thread_title(tid)["title"] == "Existing name"
+            value = "\u200b" * 150 + "  Garden\x00  plan  "
+            response = await client.post(f"/thread/{tid}/rename", data={"description": value})
+            assert response.status_code == 303
+            assert state.hermes_thread_title(tid) == {"title": "Garden plan", "source": "user"}
+    asyncio.run(scenario())

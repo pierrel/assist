@@ -3262,7 +3262,8 @@ def _queue_hermes_title(run: Run) -> None:
 def _restore_hermes_title_status(tid: str) -> None:
     """Under admission, restore the latest ordinary outcome without new unread state."""
     runs = _runs().list(tid)
-    ordinary = [run for run in runs if run.mode == "turn" and run.origin != "hermes-title"]
+    ordinary = [run for run in runs if run.mode == "turn" and run.origin != "hermes-title"
+                and run.consumed_by is None]
     # A newer ordinary invocation owns its visible state, not this title job.
     status = _get_status(tid)
     owner = next((run for run in ordinary if run.id == status.get("pending_run_id")), None)
@@ -3571,7 +3572,7 @@ def _execute_pi_run(run: Run, *, user_priority: bool) -> None:
 
 
 def _dispatch_pending_after(tid: str, run_id: str | None = None) -> None:
-    """Queue approvals, paused head successors, user turns, then other FIFO work."""
+    """Queue approvals, paused successors, users and ordinary FIFO before title work."""
     session = BrowserManager.current_session(tid)
     if session is not None and (session.human_requested or session.human_active):
         return
@@ -3605,7 +3606,8 @@ def _dispatch_pending_after(tid: str, run_id: str | None = None) -> None:
         recovery = next((run for run in pending_runs if run.work_id in interrupted_work), None)
         if approval is None and recovery is None and interrupted_work:
             return
-    selected = approval or recovery or user or pending_runs[0]
+    ordinary = next((run for run in pending_runs if run.origin != "hermes-title"), None)
+    selected = approval or recovery or user or ordinary or pending_runs[0]
     if status.get("stage") in {"initializing", "cloning"}:
         _INITIALIZATION_SCHEDULER.submit(
             selected.id, tid, status.get("domain") or None)
@@ -7567,12 +7569,24 @@ def _delete_thread_after_browser_stop(tid: str) -> None:
 @app.post("/thread/{tid}/rename")
 async def rename_thread(tid: str, description: str = Form("")):
     _existing_thread_dir(tid)
-    new = description.strip()[:120]
-    if new:  # ignore an empty rename — keep the existing title
+    new = description.strip()
+
+    def save():
         try:
-            await run_in_threadpool(set_description, tid, new)
-        except FileNotFoundError as error:
-            raise HTTPException(status_code=404, detail="Thread not found") from error
+            native = read_thread_engine(MANAGER.thread_dir(tid)).name == "hermes"
+        except ThreadEngineError:
+            native = False
+        if native:
+            set_description(tid, new)
+        elif new:  # Preserve the ordinary web assistant's empty-rename behavior.
+            set_description(tid, new[:120])
+
+    try:
+        await run_in_threadpool(save)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Thread not found") from error
     return RedirectResponse(url=f"/thread/{tid}", status_code=303)
 
 

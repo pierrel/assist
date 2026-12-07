@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -826,6 +827,16 @@ def _description_record(tid: str) -> dict:
     return {"title": title, "source": "legacy"}
 
 
+def _normalize_hermes_title(title: str) -> str:
+    """Match pinned native character sanitation, then apply the host's 100-char bound."""
+    title = re.sub(r"[\ud800-\udfff]", "\ufffd", title)
+    title = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufffc\ufff9-\ufffb]", "", title)
+    title = " ".join(title.split())[:100]
+    if not title:
+        raise ValueError("The title cannot be empty; the current title was kept")
+    return title
+
+
 def hermes_thread_title(tid: str, operation: str = "read", title: str = "",
                         source: str = "") -> dict:
     """Apply a native proposal or deliberate rename to this host-bound thread only."""
@@ -834,9 +845,7 @@ def hermes_thread_title(tid: str, operation: str = "read", title: str = "",
     if operation != "read":
         if not isinstance(title, str):
             raise ValueError("The title must be text")
-        title = " ".join(title.split())[:100]
-        if not title:
-            raise ValueError("The title cannot be empty; the current title was kept")
+        title = _normalize_hermes_title(title)
         if operation == "rename":
             source = "user"
         elif not isinstance(source, str) or source not in {"derived", "llm"}:
@@ -883,8 +892,7 @@ def _write_description(tid: str, description: str, *, source: str = "user") -> N
     except ThreadEngineError:
         native = False  # A saved name is independent of unavailable execution.
     if native:
-        # Match the pinned native SessionDB limit for newly written names.
-        description = " ".join(description.split())[:100]
+        description = _normalize_hermes_title(description)
     # Publish protection before the title. If interrupted between replacements,
     # the hash mismatch protects the authoritative text from any later auto-title.
     _atomic_write(os.path.join(directory, "description.meta.json"), json.dumps({
