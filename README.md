@@ -373,10 +373,10 @@ client launches its GTK viewer using the configured phone API origin and CA.
 It controls the existing headed Chromium session through authenticated WSS and
 the stock native RFB filter. Return drains input before restoring agent control;
 a dropped connection keeps control held until explicit reconnect or Return.
-The current candidate has demonstrated native rendering of the same Chromium
-session and two tabs. Ordinary input and Return remain unproved; stock desktop
-memory admission currently blocks further GUI validation. Physical phone input
-and aarch64 behavior remain unverified.
+An isolated virtual-phone run has demonstrated native form/slider input and
+Return with both original Chromium tabs and exact edited state preserved.
+Final input fidelity and candidate/composition GUI validation remain pending.
+Physical phone input and aarch64 behavior remain unverified.
 See the [native takeover boundary](docs/architecture.org) for lifecycle ownership.
 
 ### Operating the Hermes preview

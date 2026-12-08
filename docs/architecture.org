@@ -541,4 +541,6 @@ invocation has no takeover offer, and a completed result wins a race against
 new takeover. During takeover, result publication waits so native cleanup
 cannot destroy the controlled browser.
 
-Current GUI validation is limited to same-session rendering; see [[file:../README.md][current validation boundaries]].
+Isolated GUI validation established core same-browser input/Return continuity.
+Final input fidelity and candidate/composition GUI validation remain pending;
+see [[file:../README.md][current validation boundaries]].
