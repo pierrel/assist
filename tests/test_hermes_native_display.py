@@ -319,3 +319,39 @@ def test_defer_rechecks_current_owner_under_lock(owned, replacement):
     assert not previous.held_runs
     if replacement is not None:
         assert list(replacement.held_runs) == [('run', 'thread')]
+
+
+@pytest.mark.parametrize('registered', [False, True])
+def test_unavailable_offer_does_not_wait_for_unrelated_runtime_lock(registered):
+    manager = HermesRuntimeManager()
+    if registered:
+        manager.turns['thread'] = SimpleNamespace(backend=None)
+    completed = threading.Event()
+    result = []
+    def snapshot():
+        result.append(display.offer(manager, 'thread'))
+        completed.set()
+    worker = threading.Thread(target=snapshot)
+    try:
+        with manager.lock:
+            worker.start()
+            assert completed.wait(1), 'An unavailable offer cannot delay an unrelated snapshot'
+    finally:
+        worker.join(2)
+    assert result == [None]
+
+
+@pytest.mark.parametrize('removed', [False, True])
+def test_available_offer_rechecks_generation_under_lock(owned, monkeypatch, removed):
+    manager, turn, _events = owned
+    turn.screen_path = 'fixture-screen'
+    monkeypatch.setattr(display.Path, 'is_socket', lambda _path: True)
+    class RetiringGeneration:
+        def __enter__(self):
+            if removed:
+                manager.turns.pop('thread')
+            else:
+                turn.backend = None
+        def __exit__(self, *_): pass
+    manager.lock = RetiringGeneration()
+    assert display.offer(manager, 'thread') is None

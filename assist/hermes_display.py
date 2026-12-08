@@ -100,6 +100,9 @@ class NativeStream:
 
 
 def offer(runtime, tid):
+    turn = runtime.turns.get(tid)
+    if turn is None or turn.backend is None:
+        return None
     with runtime.lock:
         turn = runtime.turns.get(tid)
         if (turn is None or turn.backend is None or turn.finished.is_set()
