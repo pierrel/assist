@@ -176,3 +176,44 @@ def test_public_text_uses_real_control_transport_and_stops_with_its_owner(tmp_pa
             "First public text", " after resume"]
     finally:
         relay.close()
+
+
+def test_public_text_rechecks_admission_after_real_condition_contention(tmp_path):
+    """Admission lost while the real relay lock is held cannot publish later."""
+    attempting_lock = threading.Event()
+    main_thread = threading.current_thread()
+    allowed = True
+    published, responses, errors = [], [], []
+
+    class ObservedCondition(threading.Condition):
+        def __enter__(self):
+            if threading.current_thread() is not main_thread:
+                attempting_lock.set()
+            return super().__enter__()
+
+    relay = HermesProviderRelay(tmp_path, "http://127.0.0.1:1/v1", "fixture",
+        "fixture", 131072, lambda: allowed, on_text=published.append)
+    relay.condition = ObservedCondition()
+    relay.start()
+
+    def publish():
+        try:
+            with httpx.Client(transport=httpx.HTTPTransport(uds=str(relay.socket_path)),
+                              timeout=3, trust_env=False) as client:
+                responses.append(client.post("http://relay/text", json={"text": "stale"}).status_code)
+        except Exception as error:
+            errors.append(error)
+
+    worker = threading.Thread(target=publish)
+    try:
+        with relay.condition:
+            worker.start()
+            assert attempting_lock.wait(2), "Real HTTP handler did not reach the held relay lock"
+            allowed = False
+        worker.join(3)
+        assert not worker.is_alive() and not errors, errors
+        assert responses == [409]
+        assert published == []
+    finally:
+        worker.join(3)
+        relay.close()

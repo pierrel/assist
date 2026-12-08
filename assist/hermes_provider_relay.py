@@ -140,9 +140,9 @@ class HermesProviderRelay:
         text = value.get("text")
         if not isinstance(text, str):
             raise HermesRelayError("Invalid native text")
-        if not self.admitted():
-            raise HermesRelayError("Native text does not own admission")
         with self.condition:
+            if not self.admitted():
+                raise HermesRelayError("Native text does not own admission")
             if self.stopped or self.parked or self.result is not None:
                 raise HermesRelayError("Native text has ended")
             # The sink only updates the bounded in-memory observation journal.

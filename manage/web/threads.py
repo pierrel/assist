@@ -3274,7 +3274,8 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
             return
         run = _runs().get(tid, run.id)
         if run.status != "pending":
-            RUN_STREAMS.finish(tid, run.work_id)
+            if run.status in {"success", "error", "cancelled"}:
+                RUN_STREAMS.finish(tid, run.work_id)
             _dispatch_pending_after(tid, run.id)
             return
     if run.status != "pending":
