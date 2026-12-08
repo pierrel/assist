@@ -3087,6 +3087,9 @@ def _release_browser_waiters(session) -> None:
 
 def _defer_to_browser_viewer(run) -> bool:
     """Keep pending work in the existing session until human ownership ends."""
+    from assist.hermes_display import defer
+    if defer(_HERMES_RUNTIME, run):
+        return True
     tid = run.parent_thread_id if run.mode == "child" else run.thread_id
     with BrowserManager.bounded_thread_gate(tid):
         session = BrowserManager.current_session(tid)

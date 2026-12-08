@@ -33,6 +33,9 @@ class _Turn:
     error: Exception | None = None
     diagnostic: bytes = b""
     paused: bool = False
+    screen_path: Path | None = None
+    human: object = None
+    returned_viewer: str | None = None
 
 
 class HermesRuntimeManager:
@@ -62,6 +65,7 @@ class HermesRuntimeManager:
             shutil.rmtree(directory)
             raise
         turn = _Turn(run.work_id, work_dir, directory, relay, run.id, thread_scope)
+        turn.screen_path = Path(agent_dir) / "hermes" / "bot-desktop" / "rfb.sock"
         relay.admitted = lambda: self._provider_admitted(turn, admitted)
         with self.lock:
             if run.thread_id in self.turns or run.thread_id in self.retired:
@@ -145,6 +149,8 @@ class HermesRuntimeManager:
             turn.relay.extraction_allowed = extraction_allowed
             if self.sandboxes.current_container(work_dir) is not turn.backend.container:
                 raise HermesRuntimeError("Retained Hermes generation changed")
+            if turn.human is not None:
+                raise ThreadPauseRequested()
             turn.relay.resume()
             turn.paused = False
         while True:
@@ -242,6 +248,9 @@ class HermesRuntimeManager:
             if turn is None:
                 return
             turn.relay.stop_admission()
+            if turn.human is not None and turn.human.stream is not None:
+                turn.human.stream.close()
+                turn.human.stream = None
             if turn.backend is not None:
                 self.sandboxes.cleanup_verified(turn.work_dir, turn.backend.container)
                 # Preserve completed teardown if relay drain needs another attempt.

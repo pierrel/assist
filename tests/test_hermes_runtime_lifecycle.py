@@ -30,7 +30,7 @@ def test_paused_proof_serializes_retirement_before_competitor_admission(tmp_path
         cleanup_verified=lambda *_args: removed.set()))
     control = tmp_path / "control"
     control.mkdir()
-    manager.turns["native"] = SimpleNamespace(work_id="work", work_dir="workspace", paused=True,
+    manager.turns["native"] = SimpleNamespace(human=None, work_id="work", work_dir="workspace", paused=True,
         backend=SimpleNamespace(container=container), control_dir=control,
         relay=Relay())
     queue = ThreadAffinityQueue()
@@ -95,7 +95,7 @@ def test_retirement_retry_keeps_verified_container_stop_after_cleanup_failure(
 
     runtime = HermesRuntimeManager()
     runtime.turns["native"] = SimpleNamespace(
-        backend=SimpleNamespace(container=container), work_dir=work_dir,
+        human=None, backend=SimpleNamespace(container=container), work_dir=work_dir,
         control_dir=control, relay=SimpleNamespace(stop_admission=lambda: None, close=close))
     with pytest.raises(RuntimeError if failure == "relay" else ValueError,
                        match="cleanup unconfirmed" if failure == "relay" else "invalid proxy client map"):

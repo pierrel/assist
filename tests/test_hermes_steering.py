@@ -323,6 +323,7 @@ def test_failed_conversation_restores_hooks_before_close(monkeypatch, tmp_path, 
         "hermes_yaml": yaml,
         "hermes_cli.config_defaults": SimpleNamespace(DEFAULT_CONFIG={}),
         "tools.skills_sync": SimpleNamespace(sync_skills=lambda **_kw: None),
+        "tools.bot_desktop": SimpleNamespace(lease=SimpleNamespace(release=lambda: None)),
         "run_agent": SimpleNamespace(AIAgent=lambda **_kw: agent),
         "hermes_state": SimpleNamespace(SessionDB=lambda _path: database),
         "tools.delegate_tool_config": SimpleNamespace(gateway_delegation_inline_scope=lambda _: nullcontext()),
@@ -330,7 +331,7 @@ def test_failed_conversation_restores_hooks_before_close(monkeypatch, tmp_path, 
     }.items():
         monkeypatch.setitem(sys.modules, name, value)
     monkeypatch.setattr(worker.http.server, "ThreadingHTTPServer", lambda *_a: bridge)
-    monkeypatch.setattr(worker, "_register_boundaries", lambda *_a: None)
+    monkeypatch.setattr(worker, "_register_boundaries", lambda *_a, **_kw: None)
     request = tmp_path / "request.json"
     request.write_text(json.dumps({"session_id": "synthetic", "model": "synthetic",
                                    "toolsets": [], "prompt": "Synthetic turn"}))

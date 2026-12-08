@@ -368,6 +368,17 @@ Snapshot reads and background probes do not clear notifications.
   Existing Pi threads remain readable and can create a Deep Agents continuation
   from a visible summary. Pi execution and new Pi threads are retired.
 
+A live retained Hermes browser also offers native phone takeover. The Emacs
+client launches its GTK viewer using the configured phone API origin and CA.
+It controls the existing headed Chromium session through authenticated WSS and
+the stock native RFB filter. Return drains input before restoring agent control;
+a dropped connection keeps control held until explicit reconnect or Return.
+The current candidate has demonstrated native rendering of the same Chromium
+session and two tabs. Ordinary input and Return remain unproved; stock desktop
+memory admission currently blocks further GUI validation. Physical phone input
+and aarch64 behavior remain unverified.
+See the [native takeover boundary](docs/architecture.org) for lifecycle ownership.
+
 ### Operating the Hermes preview
 
 Build `make egress-proxy-build hermes-runtime-build` before enabling the preview. The image includes

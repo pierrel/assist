@@ -603,6 +603,8 @@ def _snapshot(tid: str, before: str | None = None) -> dict[str, Any]:
     status = state._get_status(tid)
     session = threads.BrowserManager.current_session(tid)
     browser_control_url = session.handoff_url if session is not None and not session.closed else None
+    from assist.hermes_display import offer as native_offer
+    native_browser = native_offer(threads._HERMES_RUNTIME, tid)
     messages: list[dict[str, Any]] = []
     total_bytes = 0
     truncated = False
@@ -648,7 +650,7 @@ def _snapshot(tid: str, before: str | None = None) -> dict[str, Any]:
         last_consumed_raw = raw, ordinal
     messages.reverse()
     revision = hashlib.sha256(json.dumps(
-        [status.get("stage", "ready"), notification_revision, browser_control_url,
+        [status.get("stage", "ready"), notification_revision, browser_control_url, native_browser,
          *[(item["id"], item["role"], item["state"]) for item in messages]],
         separators=(",", ":")
     ).encode("utf-8")).hexdigest()[:24]
@@ -669,6 +671,7 @@ def _snapshot(tid: str, before: str | None = None) -> dict[str, Any]:
             "harness": read_thread_engine(_thread_dir(tid)).name,
             "status": status.get("stage", "ready"),
             "browser_control_url": browser_control_url,
+            "native_browser": native_browser,
             "active_run": _active_thread_run(tid),
             "approval_count": approval_count,
             "approval_results": approval_results,

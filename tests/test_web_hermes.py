@@ -145,7 +145,7 @@ def test_queue_admission_failure_stops_only_matching_work_before_terminal_or_dis
     tid = threads.MANAGER.reserve_visible("hermes")
     run = threads._create_run(tid, None, resume=True, pending_text="Retained work")
     runtime = HermesRuntimeManager()
-    runtime.turns[tid] = SimpleNamespace(work_id=run.work_id if same_work else "unrelated-work", paused=True)
+    runtime.turns[tid] = SimpleNamespace(human=None, work_id=run.work_id if same_work else "unrelated-work", paused=True)
     events = []
     def stopped(_tid):
         assert threads._runs().get(tid, run.id).status == "running"
@@ -207,7 +207,7 @@ def test_failed_parking_proof_then_verified_stop_releases_model_slot(hermes_thre
         cleanup_verified=lambda _work, generation: stopped.append(generation)))
     control = tmp_path / "private-control"
     control.mkdir()
-    manager.turns[tid] = SimpleNamespace(work_id=run.work_id, work_dir="fixture", paused=True,
+    manager.turns[tid] = SimpleNamespace(human=None, work_id=run.work_id, work_dir="fixture", paused=True,
         backend=SimpleNamespace(container=container), control_dir=control,
         relay=SimpleNamespace(parked=False, connections={},
                               stop_admission=lambda: None, close=lambda: None))
@@ -266,7 +266,7 @@ def test_duplicate_running_native_notification_does_not_interrupt_live_work(
     service.claim(tid, run.id)
     runtime = HermesRuntimeManager()
     if retained:
-        runtime.turns[tid] = SimpleNamespace(work_id=run.work_id)
+        runtime.turns[tid] = SimpleNamespace(human=None, work_id=run.work_id)
     queue = ThreadAffinityQueue()
     monkeypatch.setattr(threads, "_HERMES_RUNTIME", runtime)
     monkeypatch.setattr(threads, "THREAD_QUEUE", queue)
@@ -314,7 +314,7 @@ def test_duplicate_recovery_does_not_wait_on_runtime_teardown_lock(hermes_thread
     run = threads._create_run(tid, "Still retained")
     threads._runs().claim(tid, run.id)
     runtime = HermesRuntimeManager()
-    runtime.turns[tid] = SimpleNamespace(work_id=run.work_id)
+    runtime.turns[tid] = SimpleNamespace(human=None, work_id=run.work_id)
     monkeypatch.setattr(threads, "_HERMES_RUNTIME", runtime)
     done = threading.Event()
     errors = []
@@ -391,7 +391,7 @@ def test_recovered_relay_drain_failure_releases_exact_model_slot(
             raise RuntimeError("fixture provider drain unconfirmed")
 
     manager = HermesRuntimeManager()
-    manager.turns[tid] = SimpleNamespace(work_id=run.work_id, work_dir=work_dir, paused=True,
+    manager.turns[tid] = SimpleNamespace(human=None, work_id=run.work_id, work_dir=work_dir, paused=True,
         backend=SimpleNamespace(container=container), control_dir=control,
         relay=SimpleNamespace(stop_admission=lambda: None, close=close))
 
@@ -448,7 +448,7 @@ def test_first_message_cleanup_failure_preserves_running_head_and_pending_follow
     container = SimpleNamespace(id="private-generation", kill=unconfirmed)
     monkeypatch.setattr(SandboxManager, "_containers", {work_dir: container})
     manager = HermesRuntimeManager()
-    manager.turns[tid] = SimpleNamespace(work_id=first.work_id, work_dir=work_dir, paused=False,
+    manager.turns[tid] = SimpleNamespace(human=None, work_id=first.work_id, work_dir=work_dir, paused=False,
         backend=SimpleNamespace(container=container), control_dir=control,
         relay=SimpleNamespace(stop_admission=lambda: None, close=drain))
     manager.run_slice = lambda *_args, **_kwargs: unconfirmed()
@@ -504,7 +504,7 @@ def test_stale_pending_notification_timeout_cannot_stop_claimed_live_work(
     stale = threads._create_run(tid, "Keep working on the note")
     queue = ThreadAffinityQueue(wait_timeout_s=0.02)
     runtime = HermesRuntimeManager()
-    runtime.turns[tid] = SimpleNamespace(work_id=stale.work_id)
+    runtime.turns[tid] = SimpleNamespace(human=None, work_id=stale.work_id)
     stops, dispatches, errors = [], [], []
     runtime.stop = lambda _tid: stops.append(_tid)
     monkeypatch.setattr(threads, "THREAD_QUEUE", queue)

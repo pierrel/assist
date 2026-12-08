@@ -507,3 +507,38 @@ those workflows or external client internals. The component names describe
 current responsibilities. The linked browser view describes this branch's
 implemented compatibility delta; separately deployed features need their own
 source-specific views.
+
+* Native Hermes browser takeover
+
+The phone snapshot projects =native_browser= only for a live retained Hermes
+invocation with its private RFB socket. Its generation is the exact container
+ID. [[file:../manage/web/native_browser.py][native_browser.py]] authenticates
+control and WSS with the existing phone bearer before resolving a thread.
+[[file:../assist/hermes_display.py][hermes_display.py]] parks C25/C24, retains
+the same browser and issues a single-use attachment with a 30-second redemption
+window. That window does not limit the human session.
+
+The fixed [[file:../assist/hermes_runtime/display.py][container helper]] uses
+stock Bot Desktop lease and =RfbClientFilter=. The browser stays inside C26's
+native shared profile and Unix RFB socket; no additional network listener or
+shell command is selected by the client. Normal native tool boundaries must
+settle before the human lease is acquired. Return closes and proves the exact
+stream helper stopped before releasing the native lease and waking held Runs.
+Disconnect keeps human ownership; reopening explicitly replaces the viewer.
+Dedicated per-attachment stream workers keep indefinitely blocked RFB reads
+outside the shared HTTP worker pool used by Return and disconnect cleanup.
+Handback stamps a changed-screen event. Execution middleware adds its native
+steering row to a copy of the first resumed provider payload, including a
+request assembled before takeover, and queues the same event for ordinary
+native history. Old planned tool batches remain fenced until that model call.
+A retried Return acknowledgment cannot release a newer viewer's lease.
+
+This is native same-user tool coordination. It does not introduce the separate
+browser UID or sealed CDP worker described for the Deep Agents path. Managed
+Hermes enables headed shared Chromium, Bot Desktop auto-start, and disables
+its idle shutdown; exact-generation retirement remains host-owned. A finished
+invocation has no takeover offer, and a completed result wins a race against
+new takeover. During takeover, result publication waits so native cleanup
+cannot destroy the controlled browser.
+
+Current GUI validation is limited to same-session rendering; see [[file:../README.md][current validation boundaries]].
