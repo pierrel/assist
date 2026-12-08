@@ -76,6 +76,55 @@ def test_phone_git_status_unavailable_is_not_a_cached_ref(tmp_path, monkeypatch)
     assert response.json()["observed_at"]
 
 
+def test_phone_git_refresh_confirms_exact_commit_after_delayed_merge(tmp_path, monkeypatch):
+    """A later read proves incorporation even after the thread branch advances."""
+    source, _thread, seed = _setup(tmp_path, monkeypatch)
+    confirmed = _git("-C", str(seed), "rev-parse", "HEAD")
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-token",
+               "X-Assist-Expected-Commit": confirmed}
+    path = "/api/v1/phone/threads/thread-a/git"
+    before = client.get(path, headers=headers).json()
+    assert before["merge_check"] == {"commit": confirmed, "main_revision":
+        _git("--git-dir", str(source), "rev-parse", "main"), "incorporated": False}
+    # Publication happens after the client has already stopped waiting for POST.
+    _git("-C", str(seed), "push", str(source), "HEAD:main")
+    (seed / "later.txt").write_text("later\n")
+    _git("-C", str(seed), "add", "later.txt")
+    _git("-C", str(seed), "commit", "-m", "later thread work")
+    _git("-C", str(seed), "push", str(source), "assist/thread-a")
+    after = client.get(path, headers=headers).json()
+    assert after["merge_check"] == {"commit": confirmed,
+                                  "main_revision": confirmed, "incorporated": True}
+    assert after["published_revision"] != confirmed
+    assert _git("-C", str(seed), "status", "--porcelain") == ""
+
+
+def test_phone_git_refresh_rejects_invalid_expected_commit(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    response = TestClient(app).get("/api/v1/phone/threads/thread-a/git", headers={
+        "Authorization": "Bearer test-token", "X-Assist-Expected-Commit": "--all"})
+    assert response.status_code == 422
+
+
+def test_phone_git_refresh_missing_commit_or_failed_fetch_remains_unknown(tmp_path, monkeypatch):
+    source, _thread, seed = _setup(tmp_path, monkeypatch)
+    from assist.local_git import LocalGit
+    from assist.git_sync import GitSyncError
+    before = _git("--git-dir", str(source), "show-ref")
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-token",
+               "X-Assist-Expected-Commit": "f" * 40}
+    path = "/api/v1/phone/threads/thread-a/git"
+    assert client.get(path, headers=headers).json()["merge_check"]["incorporated"] is None
+    def unavailable(_self, _branch):
+        raise GitSyncError("source unavailable")
+    monkeypatch.setattr(LocalGit, "fetch", unavailable)
+    headers["X-Assist-Expected-Commit"] = _git("-C", str(seed), "rev-parse", "HEAD")
+    assert client.get(path, headers=headers).json()["merge_check"]["incorporated"] is None
+    assert _git("--git-dir", str(source), "show-ref") == before
+
+
 def test_phone_git_status_remote_failure_never_reuses_a_published_sha(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     from assist.git_sync import GitSyncError

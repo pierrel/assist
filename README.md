@@ -245,6 +245,9 @@ where reliability is harder than with frontier APIs.
   thread ref and invoke the same explicit server Merge & Push operation as the
   web button, conditional on the displayed published commit still being the
   fetched tip. It never merges local device work or selects a caller-supplied ref.
+  After an uncertain response, the same Git status read can verify whether the
+  exact confirmed commit is an ancestor of freshly fetched source main. Failed
+  verification stays unknown and never retries the merge.
 
 The authenticated phone thread catalog includes urgent, unread, and nullable
 unmerged indicators. A rendered snapshot revision can be acknowledged through
