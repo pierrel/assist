@@ -55,7 +55,7 @@ def _control(tid, token, body):
     with BrowserManager.bounded_thread_gate(tid), session._lock:
         session._viewer_check(token)
         return {"requested": session.human_requested, "active": session.human_active,
-                "owner": session.human_client == client,
+                "owner": session.human_active and session.human_client is not None,
                 "unclaimed": bool(session.handoff_url and session.human_client is None)}
 
 

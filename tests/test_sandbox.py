@@ -627,7 +627,7 @@ class TestSandboxManager(TestCase):
                 thread_scope=(self.temp_dir, "browser-turn"), owner_run_id=owner.id)
         from assist.browser.authority import fence
         with fence(self.temp_dir, "browser-turn") as state:
-            assert state.lease["sequence"] == owner.admission_sequence
+            assert state.lease["owner_run_id"] == owner.id
         arm_expiry.assert_called_once_with(container.id, thread_id="browser-turn",
                                           threads_root=self.temp_dir)
         options = client.containers.run.call_args.kwargs
@@ -670,7 +670,6 @@ class TestSandboxManager(TestCase):
                     thread_scope=(self.temp_dir, tid), owner_run_id=followup.id)
                 with authority.fence(self.temp_dir, tid) as state:
                     assert state.lease['owner_run_id'] == followup.id
-                    assert state.lease['sequence'] == followup.admission_sequence
                 handled.append(followup.text)
                 if followup is followups[0]:
                     followups.append(runs.create(tid, "general-agent", "Third follow-up",

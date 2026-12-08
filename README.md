@@ -61,6 +61,9 @@ where reliability is harder than with frontier APIs.
   Fresh scheduled/background work on that thread waits for the retained logical
   turn to finish. A duplicate resume timeout cannot retire another dispatcher's
   ticket or the generation currently borrowed by a child.
+  Whole-task delegates borrow browser tools and live pages while their parent
+  retains a session. After parent cleanup, a fresh delegate uses the ordinary
+  child backend and receives no rendered-browser tools through this path.
   Trusted children share persistent `/agent` files; the separate browser-worker
   UID cannot traverse that directory. Ordinary owner follow-ups reach an active
   DeepAgents turn at its next model boundary after the current tool finishes,
@@ -134,16 +137,15 @@ where reliability is harder than with frontier APIs.
   Capture errors stay visible during status polling until a frame succeeds or
   the selected page changes; Refresh view retries capture.
   **Return to Assist** ends human input, freezes execution until its same-work
-  checkpoint resumes, and requires the agent to observe changed state before
-  further browser effects. A failed Return errors the retained work only after
+  checkpoint resumes. A failed Return errors the offering parent or child work only after
   cleanup proves the browser stopped. Unrelated threads can progress during human control;
   trusted child work waits. Fairness pause and takeover share one ownership
   decision under the existing locks, so an active viewer has a running container.
   The shared container's background processes keep
   running while the human controls it.
-  If tabs were closed or replaced, the handback reports current page IDs or an
-  empty website set. A fresh empty state permits reopening only after another
-  model response; transport failure does not count as an observation.
+  If an observed tab was closed or replaced, the browser reports current page
+  IDs or an empty website set. Commands can continue after Return without an
+  extra observation/model-response gate. Authorized viewer tabs can share control.
   Cancellation and replacement requests
   retire the old viewer/session through normal exact-stop cleanup. The existing
   ownership-aware age check retains active human work. A service restart ends
@@ -161,8 +163,7 @@ where reliability is harder than with frontier APIs.
   the phone/Emacs thread snapshot so a reload keeps the current offer visible; choose
   **Take over** to claim the offered browser. Ordinary follow-ups to this
   explicit offer stay queued for the same work until **Return to Assist**,
-  then enter its resumed model step. The agent must observe the changed page
-  before further effects. The offer retains its generation until Return,
+  then enter its resumed model step. The offer retains its generation until Return,
   cancellation, deletion or service restart; the ownership-aware age check
   does not impose a separate offer timeout. A manual viewer takeover keeps its
   existing direct-message reset behavior. This capability is available on the

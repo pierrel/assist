@@ -92,7 +92,6 @@ class BrowserWorker:
         self.pages = {}
         self.page_ids = {}
         self.web_pages = set()
-        self.snapshots = {}
         self.targets = {}
         self.downloads = {}
         self.errors = []
@@ -159,7 +158,6 @@ class BrowserWorker:
                 del self.pages[ident]
                 self.page_ids.pop(page, None)
                 self.web_pages.discard(page)
-                self.snapshots.pop(ident, None)
                 self.targets.pop(ident, None)
                 self.requests.pop(ident, None)
                 self.request_partial.discard(ident)
@@ -168,10 +166,6 @@ class BrowserWorker:
         self._prune_pages()
         if page in self.page_ids:
             return self.page_ids[page]
-        if len(self.pages) >= 5:
-            page.close()
-            self._error("<popup>", "document", "page_limit")
-            return None
         page_id = f"{self.page_namespace}-{uuid4().hex[:12]}"
         self.pages[page_id] = page
         self.page_ids[page] = page_id
@@ -358,7 +352,6 @@ class BrowserWorker:
                 break
             kept[target["ref"]] = targets[target["ref"]]
         self._check_page_url(page)
-        self.snapshots[page_id] = snapshot_id
         self.targets[page_id] = kept
         return result
 
@@ -371,11 +364,8 @@ class BrowserWorker:
                 raise BrowserInputError("invalid page ID to reuse")
             page_id = reuse_page_id
             page = self._page(page_id)
-            self.snapshots.pop(page_id, None)
             self.targets.pop(page_id, None)
         else:
-            if len(self.pages) >= 5:
-                raise BrowserInputError("browser page limit reached")
             page = self.context.new_page()
             page_id = self._register_page(page)
         try:
@@ -458,14 +448,11 @@ class BrowserWorker:
         else:
             raise BrowserInputError("unsupported viewer action")
         # Human interaction invalidates the agent's old semantic target binding.
-        self.snapshots.pop(page_id, None)
         self.targets.pop(page_id, None)
         return {"applied": True}
 
     def act(self, page_id, snapshot_id, action, target):
         page = self._page(page_id)
-        if self.snapshots.get(page_id) != snapshot_id:
-            raise BrowserInputError("stale page observation")
         if action not in {"click", "fill"} or not isinstance(target, dict):
             raise BrowserInputError("unsupported browser action")
         ref, href = target.get("ref"), target.get("href")
@@ -683,7 +670,6 @@ class BrowserWorker:
             self.context = self.browser = self.playwright = None
             self.chromium = None
             self.pages.clear()
-            self.snapshots.clear()
         return {"revoked": True}
 
 

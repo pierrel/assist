@@ -224,9 +224,6 @@ class BrowserSession:
         self.user_request = user_request
         self.work_id = work_id
         self.run_service = run_service or RunService(threads_root)
-        if (user_request is not None and work_id is not None
-                and user_request.work_id != work_id):
-            raise BrowserUnavailable("browser request belongs to another work")
         self.token = uuid4().hex
         self.identity: _ContainerIdentity | None = None
         self.startup_uncertain = False
@@ -237,11 +234,9 @@ class BrowserSession:
         self.viewer_token = uuid4().hex
         self.human_client = None
         self.handoff_url = None
+        self.handoff_owner = None
         self.held_runs = {}
         self.on_control_end = lambda: None
-        self.needs_observation = False
-        self.handoff_observed = False
-        self._viewer_at = 0.0
         self.viewer_error = None
         self._lock = threading.RLock()
 
@@ -323,18 +318,12 @@ class BrowserSession:
         self.identity = None
 
     def _latest_direct_sequence(self) -> int:
-        try:
-            return authority.execution_sequence(
-                self.run_service.list(self.thread_id), self.run_id)
-        except RuntimeError as error:
-            raise BrowserUnavailable(str(error)) from error
+        return max((run.admission_sequence for run in self.run_service.list(self.thread_id)
+                    if run.user_event_id == run.id), default=0)
 
     def _begin_lease(self) -> None:
         with authority.fence(self.threads_root, self.thread_id) as state:
-            sequence = self._latest_direct_sequence()
-            if (self.user_request is not None
-                    and self.user_request.admission_sequence != sequence):
-                raise BrowserUnavailable("newer user message revoked browser startup")
+            sequence = state.lease["sequence"] if state.lease else self._latest_direct_sequence()
             state.begin(self.run_id, sequence)
 
     def _fence_command(self) -> None:
@@ -342,10 +331,12 @@ class BrowserSession:
             self._check_fenced_command(state)
 
     def _check_fenced_command(self, state) -> None:
-        sequence = self._latest_direct_sequence()
+        if any(run.cancel_cleanup is not None
+               and (run.id == self.run_id or run.work_id == self.work_id)
+               for run in self.run_service.list(self.thread_id)):
+            raise BrowserUnavailable("browser work was cancelled")
         lease = state.lease
         if (lease is None or lease["owner_run_id"] != self.run_id
-                or lease["sequence"] != sequence
                 or self.sandbox_generation not in lease["generations"]):
             raise BrowserUnavailable("browser turn generation changed")
 
@@ -365,16 +356,14 @@ class BrowserSession:
         """Request a cooperative boundary; ownership changes only after unwind."""
         with BrowserManager.bounded_thread_gate(self.thread_id), self._lock:
             self._viewer_check(token)
-            if self.human_client not in (None, client):
-                raise BrowserUnavailable("another viewer controls this browser")
             if self.paused:
                 BrowserManager.resume_session(self.thread_id, self.work_id, self.user_request)
                 self.human_active = True
             self.human_client = client
             self.human_requested = True
 
-    def offer_control(self):
-        """Offer the current direct owner's live pages without claiming a viewer."""
+    def offer_control(self, execution_owner=None):
+        """Offer the current thread's live pages without claiming a viewer."""
         base = os.environ.get("ASSIST_BASE_URL", "")
         try:
             parsed = urlsplit(base)
@@ -390,17 +379,16 @@ class BrowserSession:
             raise BrowserUnavailable("the server's browser-control address is not configured")
         with BrowserManager.bounded_thread_gate(self.thread_id), self._lock:
             self._viewer_check(self.viewer_token)
-            if self.user_request is None or self.user_request.work_id != self.work_id:
-                raise BrowserUnavailable("live control requires a direct user-owned turn")
             if not self._handoff_pages():
                 raise BrowserUnavailable("no live website page is available for control")
             if self.human_active:
                 raise BrowserUnavailable("a human viewer already controls this browser")
+            self.handoff_owner = execution_owner or (self.thread_id, self.work_id)
             self.handoff_url = base.rstrip("/") + "/thread/" + quote(self.thread_id, safe="") + "/browser"
             self.human_requested = True
             return {"handoff_url": self.handoff_url,
                     "status": "waiting_for_user",
-                    "continuation": "The host pauses before the next model step. When execution resumes, the user has returned control; observe the live page before continuing."}
+                    "continuation": "The host pauses before the next model step. When execution resumes, the user has returned control."}
 
     def _viewer_check(self, token):
         if self.closed or self.identity is None or not hmac.compare_digest(self.viewer_token, token):
@@ -419,12 +407,8 @@ class BrowserSession:
     def _viewer_command_locked(self, token, client, action, **args):
         with self._lock:
             self._viewer_check(token)
-            if not self.human_active or self.human_client != client:
+            if not self.human_active:
                 raise BrowserUnavailable("this viewer does not own browser control")
-            now = time.monotonic()
-            if now - self._viewer_at < 0.05:
-                raise BrowserUnavailable("viewer is busy; wait before another request")
-            self._viewer_at = now
             payload = json.dumps({"session": self.token, "operation": "viewer",
                                   "args": {"action": action, **args}}).encode()
             if len(payload) > 12000:
@@ -437,7 +421,7 @@ class BrowserSession:
         """Freeze before making the same checkpoint eligible for the model slot."""
         with BrowserManager.bounded_thread_gate(self.thread_id), self._lock:
             self._viewer_check(token)
-            if not self.human_active or self.human_client != client:
+            if not self.human_active:
                 raise BrowserUnavailable("this viewer does not own browser control")
             try:
                 self.pause()
@@ -460,9 +444,8 @@ class BrowserSession:
             self.human_client = None
             self.handoff_url = None
             self.viewer_token = uuid4().hex
-            self.needs_observation = True
-            self.handoff_observed = False
             self.on_control_end()
+            self.handoff_owner = None
 
     def _capture_storage(self):
         if self.identity is None or self.paused:
@@ -540,13 +523,6 @@ class BrowserSession:
                 raise BrowserUnavailable(
                     "browser startup outcome is unconfirmed for this Run")
             self._fence_command()
-            if self.needs_observation and operation != "observe":
-                pages = self._handoff_pages()
-                if not pages:
-                    self.handoff_observed = True
-                return {"error": ("Human control changed this browser. Observe a current page before further actions."
-                                  if pages else "No live website pages remain after human control. Reconsider the next browser action using this fresh state."),
-                        "pages": pages}
             if operation in {"open", "preflight"}:
                 _url_target(args["url"])
                 if self.identity is None:
@@ -565,21 +541,19 @@ class BrowserSession:
                     timeout=20, in_sandbox=True))
                 if not isinstance(parsed, dict):
                     raise BrowserUnavailable("browser worker returned invalid data")
-                if (operation == "observe" and self.needs_observation
+                if (operation == "observe"
                         and parsed.get("error") == "unknown or closed page ID"):
                     pages = self._handoff_pages()
                     parsed = ({"error": parsed["error"], "pages": pages} if pages else
                               {"result": {"page_id": None, "pages": [],
                                           "snapshot": "No live website pages remain after human control."}})
-                if operation == "observe" and "result" in parsed:
-                    self.handoff_observed = True
                 return parsed
             except Exception:
                 self._stop()
                 raise
 
     def _handoff_pages(self):
-        """Read bounded worker metadata; transport failures never release the barrier."""
+        """Read current page IDs from the worker."""
         reply = json.loads(_docker_exec(self.identity.generation, json.dumps({
             "session": self.token, "operation": "viewer", "args": {"action": "tabs"}
         }).encode(), timeout=10, in_sandbox=True))
@@ -587,13 +561,6 @@ class BrowserSession:
         if not isinstance(pages, list):
             raise BrowserUnavailable("current browser pages could not be observed")
         return pages
-
-    def model_boundary(self):
-        """Only a new model response after fresh observation can authorize effects."""
-        with self._lock:
-            if self.handoff_observed:
-                self.needs_observation = False
-                self.handoff_observed = False
 
     def save_download(self, download_id: str, filename: str | None = None):
         with BrowserManager.bounded_thread_gate(self.thread_id), self._lock:
@@ -681,7 +648,7 @@ class BrowserManager:
     @classmethod
     def resume_session(cls, thread_id: str, work_id: str,
                        request: BrowserUserRequest | None) -> BrowserSession | None:
-        """Reuse a retained session/backend for the same admitted logical turn."""
+        """Resume the thread's retained session/backend."""
         with cls.bounded_thread_gate(thread_id):
             session = cls.current_session(thread_id)
             if session is None:
@@ -691,9 +658,7 @@ class BrowserManager:
                     from assist.thread_queue import ThreadPauseRequested
                     raise ThreadPauseRequested("human browser control owns this execution")
                 if (session.closed
-                        or session.sandbox_backend is None
-                        or session.work_id != work_id
-                        or session.user_request != request):
+                        or session.sandbox_backend is None):
                     cls.cleanup(thread_id, session)
                     return None
                 session._fence_command()
@@ -963,8 +928,8 @@ class BrowserManager:
                     state.mark_covered()
 
 
-def browser_tools(session: BrowserSession):
-    """The web main sees typed operations, never Docker or general code execution."""
+def browser_tools(session: BrowserSession, *, execution_owner=None):
+    """Expose operations; the host binds the logical actor offering a handoff."""
     def invoke(operation, **args):
         try:
             response = session.command(operation, **args)
@@ -974,8 +939,8 @@ def browser_tools(session: BrowserSession):
                 if (operation in {"open", "observe", "act", "wait"}
                         and isinstance(source_url, str)
                         and "navigation_failed" not in observation.get("observation_errors", [])):
-                    from assist.thread_datastore import ThreadDataStore, register_source
-                    store = ThreadDataStore(os.path.join(
+                    from assist.thread_datastore import ThreadDataStore, _current_store, register_source
+                    store = _current_store() or ThreadDataStore(os.path.join(
                         session.threads_root, session.thread_id, "thread-data.sqlite"))
                     source_id = register_source(store, source_url)
                     if source_id:
@@ -1018,7 +983,7 @@ def browser_tools(session: BrowserSession):
     def browser_handoff() -> str:
         """Give the user a live control link and pause this work until they return control."""
         try:
-            return json.dumps(session.offer_control())
+            return json.dumps(session.offer_control(execution_owner))
         except BrowserUnavailable as error:
             return f"Browser handoff unavailable: {error}"
         except Exception as error:

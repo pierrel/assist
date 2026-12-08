@@ -120,7 +120,7 @@ class _BrowserSite:
         self.form_values = {}
         self.turn += 1
 
-    def offer_control(self):
+    def offer_control(self, execution_owner=None):
         self.calls.append(("handoff", {}))
         if not self.session_open:
             return {"error": "No live website page is available."}

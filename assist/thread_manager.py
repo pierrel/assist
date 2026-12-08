@@ -355,7 +355,7 @@ class ThreadManager:
         # A triage turn (untrusted inbound message) gets reply + reasoned phone alert tools and
         # its distinct reply HITL gate; normal turns get the full web tools and mail HITL.
         tools = (_web_triage_tools if triage else
-                 _web_tools + (browser_tools if assistant_id == "general-agent" else ()))
+                 _web_tools + browser_tools)
         interrupt_on = _web_triage_interrupt_on if triage else _web_interrupt_on
         specialized = None
         if assistant_id == "context-agent":
@@ -394,7 +394,10 @@ class ThreadManager:
             # self-delegation are simply absent.
             return Thread(
                 working_dir, **thread_kwargs,
-                spec=AgentSpec(role="delegate", async_subagent_tools=None))
+                spec=AgentSpec(role="delegate", tools=browser_tools,
+                    skill_sources=({_BROWSER_SKILL_ROUTE: web_main_skill_sources(browser=True)[_BROWSER_SKILL_ROUTE]}
+                                   if browser_tools else {}),
+                    async_subagent_tools=None))
         agent_dir = self.thread_agent_dir(thread_id)
         os.makedirs(agent_dir, exist_ok=True)
         thread_kwargs["agent_dir"] = agent_dir

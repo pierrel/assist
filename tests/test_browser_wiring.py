@@ -1,4 +1,4 @@
-"""The typed browser surface belongs only to the visible web main agent."""
+"""Browser tools follow the existing shared execution."""
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -22,6 +22,29 @@ def test_browser_observation_registers_exact_current_url(tmp_path):
     assert source_url(ThreadDataStore(str(tmp_path / "thread" / "thread-data.sqlite")), record_id) == exact
 
 
+
+def test_delegate_browser_source_resolves_in_executing_store(tmp_path):
+    (tmp_path / 'parent').mkdir()
+    (tmp_path / 'child').mkdir()
+    url = 'https://synthetic.example/shows'
+    session = SimpleNamespace(thread_id='parent', threads_root=str(tmp_path),
+        command=lambda *_a, **_k: {'result': {'url': url, '_source_url': url}})
+    def observe(_state):
+        return json.loads(browser_tools(session)[0](url))
+    from langgraph.graph import StateGraph, START, END
+    from assist.thread_datastore import resolve_references
+    graph = StateGraph(dict)
+    graph.add_node('observe', observe)
+    graph.add_edge(START, 'observe')
+    graph.add_edge('observe', END)
+    result = graph.compile().invoke({}, {'configurable': {
+        'thread_datastore_path': str(tmp_path / 'child' / 'thread-data.sqlite')}})
+    source = result['result']['source_id']
+    rendered = resolve_references('[Show](' + source + ')',
+        ThreadDataStore(str(tmp_path / 'child' / 'thread-data.sqlite')))
+    assert url in rendered, rendered
+
+
 def test_failed_browser_navigation_does_not_register_attempted_url(tmp_path):
     (tmp_path / "thread").mkdir()
     session = SimpleNamespace(thread_id="thread", threads_root=str(tmp_path),
@@ -32,7 +55,7 @@ def test_failed_browser_navigation_does_not_register_attempted_url(tmp_path):
     assert "source_id" not in observed["result"]
 
 
-def test_browser_tools_and_skill_route_are_web_main_only(tmp_path):
+def test_browser_tools_and_skill_route_are_shared_with_delegates(tmp_path):
     manager = ThreadManager(str(tmp_path))
     manager._model = object()
     (tmp_path / "thread" / "domain").mkdir(parents=True)
@@ -52,8 +75,8 @@ def test_browser_tools_and_skill_route_are_web_main_only(tmp_path):
     assert "/browser-skill/" in main.skill_sources
     assert browser_open not in triage.tools
     assert "/browser-skill/" not in triage.skill_sources
-    assert browser_open not in delegate.tools
-    assert "/browser-skill/" not in delegate.skill_sources
+    assert browser_open in delegate.tools
+    assert "/browser-skill/" in delegate.skill_sources
 
 
 def test_managed_execution_binds_authority_and_persistent_agent_mount(tmp_path, monkeypatch):

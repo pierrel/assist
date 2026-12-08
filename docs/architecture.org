@@ -108,7 +108,7 @@ in both views. An ID shown in only one view keeps that meaning.
   exact host/port grants.
   The thread-scoped [[file:../manage/web/browser_viewer.py][browser viewer]] adds
   human pixel/input control through C2 and C8. It retains the existing session,
-  lease, worker and generation, with a single host-owned controller capability.
+  lease, worker and generation through the existing authorized viewer.
 - *C10 Execution sandbox.* [[file:../assist/sandbox.py][DockerSandboxBackend]]
   sends file and shell tools to one restricted container shared by a logical
   parent turn and its eligible children, with a bound workspace, scratch and
@@ -116,7 +116,10 @@ in both views. An ID shown in only one view keeps that meaning.
   same native mounts; no parent-only host route exists in Docker mode.
   The =/agent= directory is mode 0700 for their shared execution UID, so the
   separate browser-worker UID cannot traverse it. Generic application
-  environment and browser tools remain outside child execution.
+  environment remains outside child execution. Whole-task delegates borrow
+  the retained parent session's browser tools and skill. Without that session,
+  fresh delegates use the ordinary child backend; fresh rendered-browser
+  startup is outside this shared-session path.
   [[file:../assist/sandbox_manager.py][SandboxManager]] creates and cleans it.
   Non-Git web work can fall back to a host backend when Docker is unavailable;
   Git-bound turns fail closed. The CLI is host-backed.
@@ -127,30 +130,26 @@ in both views. An ID shown in only one view keeps that meaning.
   with software rendering and a sealed private CDP channel; see the
   [[file:browser-site-compatibility.org][browser compatibility view]].
   A fairness successor reuses its exact session/backend after C8 freezes the
-  container with Docker pause. C8 unpauses only the same logical work, direct
-  user event and generation against its stable execution admission snapshot.
+  container with Docker pause. C8 resumes the retained thread session using its
+  current container identity, without a work/direct-event provenance veto.
   Ordinary owner follow-ups to active DeepAgents work are pending journal
   entries targeted by =interjection_work_id=, distinct from the later
   =consumed_by= checkpoint claim. C2 admission and C8's existing =before_model=
   interjection path preserve the current tool, owner and browser generation
-  through startup and fairness resumes. One host authority predicate checks
-  that snapshot in sandbox startup, browser session and worker launch;
-  terminal owners, cancellation receipts, replacement reset debt and changed
-  generations remain denied. No new delivery channel or component is added.
+  through startup and fairness resumes. Browser startup and commands retain
+  container identity and explicit cancellation checks, without using Run state
+  or admission sequences to forbid otherwise available browser operations.
   Unconsumed follow-ups aimed at the same completed owner retain separate
-  fallback executions in journal order. A later sibling cannot revoke the
-  earlier fallback's startup snapshot; unrelated replacements still can.
+  fallback executions in journal order.
   After a consuming turn fails, C2 journals fresh retries targeted at their
-  consumed source work, retaining the same FIFO authority rule.
+  consumed source work, retaining FIFO delivery.
   Steering admitted during a fallback likewise stays queued for its own
-  target. Only host-assigned targets referring to an earlier known work are
-  exempt from replacement ordering; missing or forward targets remain denied.
+  target. The interjection journal continues to own delivery ordering.
   A requested human takeover uses the same cooperative boundary but retains
   the container running after releasing the model slot. Parent/child dispatch
   defers in that existing session. Return revokes human input, freezes the
-  container and releases the same-work pending continuation. Fresh observation
-  followed by a new model response is required before further browser effects,
-  so buffered pre-handoff actions cannot silently overwrite human changes.
+  container and releases the pending continuation. Browser commands are
+  available after Return without an extra observation/model-response gate.
   An explicit agent-offered handoff uses =browser_handoff= and a trusted
   =ASSIST_BASE_URL= to generate the control link. C8 yields before the next
   model node after the tool result checkpoint, and C2 publishes the link through
@@ -160,17 +159,16 @@ in both views. An ID shown in only one view keeps that meaning.
   owner follow-ups to this explicit offer retain their steering target while
   human control is active; a racing follower cannot start before the retained
   resume. Return clears the offer and resumes the pending model node through
-  the existing fresh-observation barrier. Cancel, deletion, restart and exact
+  normal browser commands. Cancel, deletion, restart and exact
   generation/authority fences retain their responsibilities. There is no new
   lifecycle store, timer or native-engine browser path.
-  Failed Return before successor publication settles the original Run only
+  Failed Return before successor publication settles the offering parent or child execution only
   after captured-generation cleanup; closed flags or registry absence alone
   never prove stop. Independent accepted followers remain dispatchable afterward.
   Parent and child fairness pause decisions share the takeover thread gate and
   session lock, so human activation and container freezing cannot interleave.
   Read-only worker metadata discovers replacement page IDs. A verified empty
-  website set is also fresh state for the next model response; an unknown page
-  or a failed transport by itself does not authorize effects.
+  website set is also reported directly; transport failures remain visible.
   The viewer carries bounded JPEG pixels and fixed input operations, never raw
   CDP or website DOM under the host origin. Session/generation checks and
   same-origin control tokens cover viewing and input; reset/cleanup retires both.
@@ -207,8 +205,8 @@ in both views. An ID shown in only one view keeps that meaning.
   session under the browser gate and Run admission lock before retiring it.
   Fresh background work waits behind a retained different-work session; direct
   owner input retains its existing revocation path.
-  An eligible child borrows the same backend after its durable parent work and
-  user event match the owner. Child execution refreezes it before releasing the
+  An eligible child borrows the retained parent backend without a work/event
+  provenance veto. Child execution refreezes it before releasing the
   model/checkout scopes. Parent background processes and page JavaScript run
   during that shared slice; unrelated work keeps them frozen. Child Git
   publication is deferred until the parent stops the writable generation.

@@ -323,3 +323,64 @@ def test_continuity_eval_requires_a_successful_review(
             case.test_v1_form_continues_after_fair_yield()
     else:
         case.test_v1_form_continues_after_fair_yield()
+
+
+def test_music_site_fixture_supports_file_urls_and_link_navigation(monkeypatch):
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain.tools.tool_node import ToolCallRequest
+    from assist import tools
+    from assist.middleware.url_provenance import UrlProvenanceMiddleware
+    from edd.eval.test_music_lifecycle import _music_page
+
+    def deny_network(*_args, **_kwargs):
+        raise AssertionError('network attempted')
+
+    monkeypatch.setattr('socket.socket.connect', deny_network)
+    monkeypatch.setattr('socket.socket.connect_ex', deny_network)
+    monkeypatch.setattr(tools.url_fetch, 'get', _music_page)
+    monkeypatch.setattr('assist.middleware.url_provenance.get_config', lambda: {})
+    base = 'https://aster.example/'
+    messages = [
+        AIMessage(content='', tool_calls=[{'name': 'read_file',
+            'args': {'file_path': '/favorite-musicians.org'}, 'id': 'file'}]),
+        ToolMessage(content=base, name='read_file', tool_call_id='file'),
+    ]
+    middleware = UrlProvenanceMiddleware()
+    for index, url in enumerate((base, base + 'shows')):
+        call = {'name': 'read_url', 'args': {'url': url}, 'id': str(index)}
+        request = ToolCallRequest(tool_call=call, tool=None,
+                                  state={'messages': messages}, runtime=None)
+        result = middleware.wrap_tool_call(request, lambda req: ToolMessage(
+            content=tools.read_url(req.tool_call['args']['url']),
+            name='read_url', tool_call_id=req.tool_call['id']))
+        assert result.status != 'error'
+        assert 'Glass Harbor' in result.content and 'Lantern Hall' in result.content
+        messages.extend([AIMessage(content='', tool_calls=[call]), result])
+
+
+@pytest.mark.parametrize('case', ['valid', 'missing_show', 'wrong_date', 'wrong_city', 'duplicate_show', 'duplicate_release', 'wrong_group'])
+def test_music_outcome_checks_complete_records_and_groups(case):
+    from edd.eval.test_music_lifecycle import _assert_music_outcome
+    shows = ('* Tracked shows\n- Aster Choir, Lantern Hall, San Francisco, 2027-01-18\n'
+             '- Beacon Trio, Cedar Room, Oakland, 2027-01-20\n')
+    releases = '* Tracked releases\n- Glass Harbor, Aster Choir, EP, 2026-12-01\n'
+    summary = ('**San Francisco shows**\nAster Choir, Lantern Hall, Jan 18, 2027\n'
+               '**Nearby shows**\nBeacon Trio, Cedar Room, Oakland, Jan 20, 2027\n'
+               '**New releases**\nGlass Harbor, Dec 1, 2026\n')
+    if case == 'missing_show':
+        shows = shows[:shows.index('- Beacon')]
+    elif case == 'wrong_date':
+        shows = shows.replace('2027-01-20', '2027-02-20')
+    elif case == 'wrong_city':
+        shows = shows.replace('Oakland', 'Berkeley')
+    elif case == 'duplicate_show':
+        shows += '- Beacon Trio, Cedar Room, Oakland, 2027-01-20\n'
+    elif case == 'duplicate_release':
+        releases += '- Glass Harbor, Aster Choir, EP, 2026-12-01\n'
+    elif case == 'wrong_group':
+        summary = summary.replace('San Francisco shows', 'temporary').replace('Nearby shows', 'San Francisco shows').replace('temporary', 'Nearby shows')
+    if case == 'valid':
+        _assert_music_outcome(summary, shows, releases)
+    else:
+        with pytest.raises(AssertionError):
+            _assert_music_outcome(summary, shows, releases)

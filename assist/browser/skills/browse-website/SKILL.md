@@ -1,14 +1,13 @@
 ---
 name: browse-website
-description: "Use when a named website needs rendered JavaScript, menus, forms, or page interactions that read_url cannot expose, or the user needs to interact with the live page personally. Examples: 'open the dashboard and find the report link', 'use the site's filters to locate the manual', 'check what this interactive page says'. The browser belongs to this visible web turn, not a delegate."
+description: "Use when a named website needs rendered JavaScript, menus, forms, or page interactions that read_url cannot expose, or the user needs to interact with the live page personally. Examples: 'open the dashboard and find the report link', 'use the site's filters to locate the manual', 'check what this interactive page says'."
 allowed-tools: browser_open browser_close browser_observe browser_act browser_wait browser_preflight browser_save_download browser_handoff
 ---
 
 # Browse a website
 
 For an information request, start with `read_url` for a simple static page. If it omits the needed content
-or controls, use this turn's browser tools yourself. Do not delegate browser
-navigation to a child agent. Live pages and targets survive fair-scheduler
+or controls, use the browser tools. Live pages and targets survive fair-scheduler
 yields within this logical user turn, including eligible child work in its
 shared execution container. Reopen a page after a later turn or approval pause.
 Ordinary completion ends the browser process and live pages with this turn's sandbox. Before
@@ -34,8 +33,7 @@ deliver it: execution pauses at
 the tool checkpoint, retaining the same live browser without holding the model
 slot. Keep its pages open. This is remote control in the user's browser, not
 a transfer into a native website tab. On Return to Assist, execution resumes
-after that tool result: observe the current page before continuing with the
-user's instructions. If the handoff tool reports an error, report that actual
+after that tool result with the user's instructions. If the handoff tool reports an error, report that actual
 limitation; do not invent a link or claim the page will remain available.
 
 `browser_open(url)` renders one HTTP(S) page and returns a page ID, URL,
@@ -44,7 +42,7 @@ IDs, download IDs, and network errors. A failed navigation can return the
 attempted URL, an empty snapshot, and a closed page ID. For another visit, pass
 an observed live page ID as `reuse_page_id` to navigate that page in place; its old snapshot and
 targets become invalid. `browser_close(page_id)` releases a finished page or
-popup. The limit is five concurrently live pages, not five total visits.
+popup.
 
 Only operator-allowlisted or approved hosts are reachable. Before a blocked
 visit, `browser_preflight(url)` checks the top-level origin's current policy

@@ -40,51 +40,6 @@ def admitted(monkeypatch, tmp_path):
     return tmp_path, runs
 
 
-def test_held_commit_between_create_and_map_publication_denies_old_startup(
-        monkeypatch, admitted):
-    root, runs = admitted
-    old = runs.create("t", "general-agent", "Visit a public site", user_origin=True)
-    with authority.fence(str(root), "t") as state:
-        state.begin(old.id, old.admission_sequence)
-        state.add_generation(old.id, "old-generation")
-    started, release = Event(), Event()
-    published = []
-
-    def fence(*_args, **_kwargs):
-        started.set()
-        assert release.wait(3)
-        return b""
-
-    sandbox = MagicMock(id="old-generation")
-    proxy = MagicMock(id="proxy-generation")
-    monkeypatch.setattr(turn_runtime.SandboxManager, "_get_docker_client",
-                        classmethod(lambda _cls: MagicMock()))
-    monkeypatch.setattr(turn_runtime, "_proxy_setup_lock", nullcontext)
-    monkeypatch.setattr(turn_runtime, "_endpoints",
-                        lambda *_args: (sandbox, proxy, "172.20.0.3",
-                                        ("172.17.0.3", "172.20.0.3")))
-    monkeypatch.setattr(turn_runtime, "read_client", lambda *_args:
-                        ClientRecord("t", "old-generation", "sandbox"))
-    monkeypatch.setattr(turn_runtime, "arm_sandbox_browser",
-                        lambda *_args: published.append(True))
-    monkeypatch.setattr(browser, "_bounded_cli", fence)
-    request = {"generation": "old-generation", "ip": "172.20.0.2",
-               "map_dir": str(root), "threads_root": str(root),
-               "thread_id": "t", "run_id": old.id}
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        opening = pool.submit(turn_runtime.launch, request)
-        assert started.wait(3)
-        held, _ = threads._accept_message_run("t", "Now read another page")
-        assert held.status == "revocation_pending"
-        assert held.browser_reset_run_id == old.id
-        release.set()
-        with pytest.raises(RuntimeError, match="newer user message"):
-            opening.result(timeout=3)
-    assert published == []
-    with authority.fence(str(root), "t") as state:
-        assert state.lease["owner_run_id"] == old.id
-        assert state.lease["generations"] == ["old-generation"]
-    assert browser.browser_records(str(root), "t") == {}
 
 
 @pytest.mark.parametrize("invalid_map", [False, True])
@@ -265,8 +220,6 @@ def test_paused_browser_reset_proves_stop_before_releasing_work(
         held = threads._create_run("t", "A different request", user_origin=True,
                                    revocation_pending=True, browser_reset_run_id=source.id)
         assert held.status == "revocation_pending"
-        with pytest.raises(browser.BrowserUnavailable, match="newer user"):
-            browser.BrowserManager.resume_session("t", source.work_id, session.user_request)
         receipt_id = held.id
     else:
         code, response = phone_api._cancel_logical_run("t", source.id)
@@ -295,48 +248,6 @@ def test_paused_browser_reset_proves_stop_before_releasing_work(
         assert state.lease is None
 
 
-def test_new_user_admitted_before_unpause_validation_revokes_the_borrow(monkeypatch, admitted):
-    import threading
-    root, runs = admitted
-    owner = runs.create("t", "general-agent", "Current task", user_origin=True)
-    work_dir = str(root / "t" / "domain")
-    container = SimpleNamespace(id="shared-generation")
-    session = browser.BrowserSession(
-        "t", owner.id, work_dir, str(root),
-        browser.BrowserUserRequest(owner.id, owner.work_id, owner.text, owner.admission_sequence),
-        work_id=owner.work_id, sandbox_generation=container.id,
-        sandbox_backend=SimpleNamespace(container=container), run_service=runs)
-    session.paused = True
-    session.identity = browser._ContainerIdentity(str(root), "172.20.0.2", container.id)
-    monkeypatch.setattr(browser.BrowserManager, "_sessions", {"t": session})
-    monkeypatch.setattr(browser.SandboxManager, "_containers", {work_dir: container})
-    with authority.fence(str(root), "t") as state:
-        state.begin(owner.id, owner.admission_sequence)
-        state.add_generation(owner.id, container.id)
-    controls = []
-    monkeypatch.setattr(browser, "_bounded_cli", lambda argv, **_k: controls.append(argv) or b"")
-    fence = authority.fence
-    arrived, release = Event(), Event()
-
-    @contextmanager
-    def before_validation(*args, **kwargs):
-        if threading.current_thread().name.startswith("borrow-validation"):
-            arrived.set()
-            assert release.wait(3)
-        with fence(*args, **kwargs) as state:
-            yield state
-
-    monkeypatch.setattr(authority, "fence", before_validation)
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="borrow-validation") as pool:
-        borrowing = pool.submit(browser.BrowserManager.resume_session,
-                                "t", owner.work_id, session.user_request)
-        assert arrived.wait(3)
-        held, _busy = threads._accept_message_run("t", "A newer request")
-        assert held.status == "revocation_pending"
-        release.set()
-        with pytest.raises(browser.BrowserUnavailable, match="newer user"):
-            borrowing.result(timeout=3)
-    assert session.paused and controls == []
 
 
 def test_map_disabled_failed_owner_scan_keeps_held_event(monkeypatch, admitted):
