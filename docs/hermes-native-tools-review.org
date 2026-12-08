@@ -1,5 +1,10 @@
 #+title: Native Hermes tools: implementation and review
 
+This document records the accepted native-tools predecessor through =3ac8026b=.
+Its implementation and test observations below are historical. The current
+host-only Tavily route, shared proxy policy and exposed vision group are mapped in
+[[file:architecture.org][the current architecture]] and [[file:../README.md][README]].
+
 * Outcome
 
 The native preview selects web (search/extract), browser, TODO and session-search groups in

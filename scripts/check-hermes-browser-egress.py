@@ -78,9 +78,35 @@ print(json.dumps({"denied": browser_exec(
     timeout_s=20)}), flush=True)
 '''
 
+ORDINARY_SCRIPT = r'''import importlib.util
+import json
+import os
+from pathlib import Path
+os.environ.update(BROWSER_RUNTIME_DIR="/tmp/ordinary-browser", BROWSER_PROXY_HOST=os.environ["PROXY_NAME"],
+                  BROWSER_PROXY_PORT="8889", TMPDIR="/tmp")
+Path(os.environ["BROWSER_RUNTIME_DIR"]).mkdir()
+spec = importlib.util.spec_from_file_location("runner", "/fixture/runner.py")
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+worker = runner.BrowserWorker()
+try:
+    worker.start_engine()
+    observed = worker.open("http://http.fixture.test:8080/")
+    page = worker.pages[observed["page_id"]]
+    page.wait_for_load_state("load")
+    state = page.evaluate("({script:window.fixtureScript===true,color:getComputedStyle(document.body).color,resources:performance.getEntriesByType('resource').map(x=>({name:x.name,status:x.responseStatus}))})")
+    print(json.dumps(state), flush=True)
+    assert state["script"] and state["color"] == "rgb(12, 34, 56)", state
+    resources = {item["name"].rsplit("/", 1)[-1]: item["status"] for item in state["resources"]}
+    assert all(resources.get(f"{name}?i={i}") == 200 for name in ("app.js", "style.css") for i in range(8)), state
+finally:
+    worker.revoke()
+'''
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--proxy-image", required=True)
 parser.add_argument("--runtime-image", required=True)
+parser.add_argument("--harness", choices=["hermes", "ordinary"], default="hermes")
 args = parser.parse_args()
 signal.signal(signal.SIGTERM, lambda *_args: sys.exit(124))
 client = docker.from_env(timeout=15)
@@ -116,15 +142,27 @@ try:
             extra_hosts={"http.fixture.test": server_ip, "https.fixture.test": server_ip},
             volumes={str(directory): {"bind": "/client-map", "mode": "ro"}})
         (directory / "browser.py").write_text(BROWSER_SCRIPT)
+        (directory / "ordinary.py").write_text(ORDINARY_SCRIPT)
+        (directory / "runner.py").write_text((Path(__file__).parents[1] / "assist/browser/runner.py").read_text())
         box = start(args.runtime_image, entrypoint="sleep", command=["120"], init=True,
+                    security_opt=["seccomp=" + (Path(__file__).parents[1] / "dockerfiles/browser-seccomp.json").read_text()],
                     environment={"HTTP_PROXY": f"http://{proxy.name}:8888",
                                  "HTTPS_PROXY": f"http://{proxy.name}:8888",
+                                 "PROXY_NAME": proxy.name,
                                  "NO_PROXY": "localhost,127.0.0.1"}, volumes=fixture_mount)
         box_ip = box.attrs["NetworkSettings"]["Networks"][network.name]["IPAddress"]
         mapping = directory / "client-map.json"
         mapping.write_text(json.dumps({box_ip: {
-            "thread_id": "fixture", "generation": box.id, "kind": "hermes"}}))
+            "thread_id": "fixture", "generation": box.id,
+            "kind": "hermes" if args.harness == "hermes" else "sandbox",
+            **({"browser_armed": True} if args.harness == "ordinary" else {})}}))
         mapping.chmod(0o644)
+        if args.harness == "ordinary":
+            result = box.exec_run(["/opt/assist-browser/bin/python", "/fixture/ordinary.py"])
+            assert result.exit_code == 0, result.output.decode(errors="replace")
+            print(result.output.decode(), flush=True)
+            print(json.dumps({"status": "PASS", "harness": "ordinary", "proxy_image": proxy.image.id}), flush=True)
+            sys.exit(0)
         result = box.exec_run(["/opt/hermes/.venv/bin/python", "/fixture/browser.py"])
         assert result.exit_code == 0, result.output.decode(errors="replace")
         outcomes = [json.loads(line) for line in result.output.decode().splitlines() if line.startswith("{")]
