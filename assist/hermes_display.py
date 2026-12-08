@@ -192,3 +192,16 @@ def defer(runtime, run):
             return False
         turn.human.held_runs[(run.id, run.thread_id)] = None
         return True
+
+
+def stop_waiting_work(runtime, run):
+    """Stop exact timed-out work, or return None while a human owns it.
+
+    The caller restores its claimed Run to pending before registering its wake.
+    Other stop_work callers retain unconditional cancellation and hard stops.
+    """
+    with runtime.lock:
+        turn = runtime.turns.get(run.thread_id)
+        if turn is not None and turn.work_id == run.work_id and turn.human is not None:
+            return None
+        return runtime.stop_work(run.thread_id, run.work_id)

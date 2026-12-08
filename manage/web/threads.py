@@ -3405,6 +3405,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
         return
     except Exception as error:
         dispatch_followers = False
+        waiting_timeout = not claimed and isinstance(error, QueueWaitTimeout)
         if not claimed:
             with _RUN_ADMISSION_LOCK:
                 current = _runs().get(tid, run.id)
@@ -3421,7 +3422,24 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
         # A failed release fence retains the captured slot. Retry exact-work
         # teardown before preserving files and releasing that same handle.
         try:
-            stopped = _HERMES_RUNTIME.stop_work(tid, run.work_id)
+            if waiting_timeout:
+                from assist.hermes_display import stop_waiting_work
+                stopped = stop_waiting_work(_HERMES_RUNTIME, run)
+                if stopped is None:
+                    # Keep the old claim fence against duplicate dispatch, then
+                    # restore this same ticket without reviving cancelled work.
+                    with _RUN_ADMISSION_LOCK:
+                        current = _runs().get(tid, run.id)
+                        if current.status != "running":
+                            return
+                        pending = _runs().transition(tid, run.id, "pending")
+                    # Return may have happened before the journal restoration.
+                    # Register now, or dispatch normally if human ownership ended.
+                    if not _defer_to_browser_viewer(pending):
+                        _RESUME_SCHEDULER.submit(pending.id, tid)
+                    return
+            else:
+                stopped = _HERMES_RUNTIME.stop_work(tid, run.work_id)
         except Exception:
             # Failed cleanup retains the Run and generation. Other threads need
             # only this work's relay revoked and drained before model access.

@@ -473,3 +473,57 @@ def test_cancel_while_native_cleanup_waits_for_shared_capacity(monkeypatch, fail
             limiter.total_tokens = capacity
             await asyncio.gather(task, return_exceptions=True)
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('takeover_first', [False, True])
+def test_wait_timeout_and_takeover_share_exact_generation_fence(owned, monkeypatch, takeover_first):
+    manager, turn, _events = owned
+    run = SimpleNamespace(thread_id='thread', work_id=turn.work_id, id='pending')
+    entered, release, competing = threading.Event(), threading.Event(), threading.Event()
+    outcomes = []
+    command = display.native_command
+    def acquire(*args, **kwargs):
+        if takeover_first:
+            entered.set()
+            assert release.wait(2)
+        return command(*args, **kwargs)
+    def stop(tid):
+        entered.set()
+        assert release.wait(2)
+        manager.turns.pop(tid)
+    monkeypatch.setattr(display, 'native_command', acquire)
+    monkeypatch.setattr(manager, 'stop', stop)
+    def takeover():
+        competing.set()
+        try:
+            outcomes.append(display.control(manager, 'thread', 'takeover', 'generation')['state'])
+        except display.NativeDisplayUnavailable:
+            outcomes.append('retired')
+    def timeout():
+        competing.set()
+        outcomes.append(display.stop_waiting_work(manager, run))
+    first = threading.Thread(target=takeover if takeover_first else timeout)
+    second = threading.Thread(target=timeout if takeover_first else takeover)
+    first.start()
+    assert entered.wait(2)
+    competing.clear()
+    second.start()
+    assert competing.wait(2)
+    release.set()
+    first.join(2)
+    second.join(2)
+    assert not first.is_alive() and not second.is_alive()
+    assert set(outcomes) == ({'human', None} if takeover_first else {True, 'retired'})
+    assert ('thread' in manager.turns) == takeover_first
+
+
+def test_timeout_fence_keeps_unrelated_work_and_explicit_human_stop(owned, monkeypatch):
+    manager, turn, _events = owned
+    stopped = []
+    monkeypatch.setattr(manager, 'stop', lambda tid: stopped.append(tid))
+    assert display.stop_waiting_work(manager, SimpleNamespace(
+        thread_id='thread', work_id='other', id='stale')) is False
+    assert stopped == []
+    display.control(manager, 'thread', 'takeover', 'generation')
+    assert manager.stop_work('thread', turn.work_id) is True
+    assert stopped == ['thread']

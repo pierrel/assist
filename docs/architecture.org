@@ -529,6 +529,14 @@ It conditionally releases the current viewer even if acquisition committed
 without an acknowledgment, and requires confirmed agent ownership before
 waking work. Retained worker resume shares the takeover lock, so model
 admission cannot resume through a concurrent human acquisition.
+A retained successor already waiting for the model slot can outlive takeover.
+On queue-wait timeout the existing validation and claim fence still excludes
+stale duplicate dispatch. The runtime's exact-work lock then chooses retirement
+or human deferral. Deferral restores that same Run to pending outside the
+runtime lock; this briefly passes through running without starting execution.
+It then registers the held Run, or submits it normally if Return already won.
+No journal operation runs under the runtime lock. Explicit cancellation and
+hard stops retain unconditional exact-work teardown.
 Dispatch without a human holder and snapshots without a native generation
 avoid this global runtime lock. Recording held work and publishing available
 offers still recheck the current owner or generation under the lock.
