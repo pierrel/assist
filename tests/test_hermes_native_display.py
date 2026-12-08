@@ -283,3 +283,39 @@ def test_failed_websocket_accept_detaches_consumed_stream(monkeypatch, cancel_ac
             await task
         assert detached == [stream]
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('registered', [False, True])
+def test_unheld_dispatch_does_not_wait_for_unrelated_runtime_lock(registered):
+    manager = HermesRuntimeManager()
+    if registered:
+        manager.turns['thread'] = SimpleNamespace(human=None)
+    completed = threading.Event()
+    result = []
+    def dispatch():
+        result.append(display.defer(manager, SimpleNamespace(id='run', thread_id='thread')))
+        completed.set()
+    worker = threading.Thread(target=dispatch)
+    try:
+        with manager.lock:
+            worker.start()
+            assert completed.wait(1), 'Unrelated native operations must not block unheld dispatch'
+    finally:
+        worker.join(2)
+    assert result == [False]
+
+
+@pytest.mark.parametrize('replacement', [None, display.HumanControl()])
+def test_defer_rechecks_current_owner_under_lock(owned, replacement):
+    manager, turn, _events = owned
+    previous = display.HumanControl()
+    turn.human = previous
+    class ChangingOwner:
+        def __enter__(self): turn.human = replacement
+        def __exit__(self, *_): pass
+    manager.lock = ChangingOwner()
+    run = SimpleNamespace(id='run', thread_id='thread')
+    assert display.defer(manager, run) is (replacement is not None)
+    assert not previous.held_runs
+    if replacement is not None:
+        assert list(replacement.held_runs) == [('run', 'thread')]

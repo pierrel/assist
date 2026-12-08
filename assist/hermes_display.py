@@ -180,6 +180,9 @@ def detach(runtime, tid, stream):
 
 
 def defer(runtime, run):
+    turn = runtime.turns.get(run.thread_id)
+    if turn is None or turn.human is None:
+        return False
     with runtime.lock:
         turn = runtime.turns.get(run.thread_id)
         if turn is None or turn.human is None:
