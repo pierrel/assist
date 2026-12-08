@@ -38,7 +38,11 @@ in both views. An ID shown in only one view keeps that meaning.
 - *C1a HTTP clients.* The browser talks to [[file:../manage/web/threads.py][web
   routes]]. Authenticated phone requests enter through
   [[file:../manage/web/phone_api.py][phone_api.py]]. Their client
-  implementations are outside this map. The Agent Protocol used by C7 is a
+  implementations are outside this map. The existing notification adapter reads
+  the same independent approval projections as the phone approval endpoint,
+  publishing opaque navigation identities without changing approval authority.
+  This extends C1a/C2's existing interface; it adds no collector or execution
+  component. See [[file:2026-12-01-approval-notifications.org][approval notification boundaries]]. The Agent Protocol used by C7 is a
   private in-process adapter, not a public web route. Phone snapshots project
   the live session's control link independently of streamed prose, and include
   offer changes in their revision so reload and Return update the client.

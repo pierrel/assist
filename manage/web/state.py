@@ -685,7 +685,7 @@ def _mark_urgent(tid: str, reason: str | None = None) -> str:
 _PHONE_NOTIFICATION_CURSOR = ""
 
 
-def _phone_notifications() -> dict:
+def _phone_notifications(limit: int = 16) -> dict:
     """Rotate bounded pending batches so a failed phone receipt cannot starve others."""
     global _PHONE_NOTIFICATION_CURSOR
     with _NOTIFICATION_LOCK:
@@ -701,7 +701,7 @@ def _phone_notifications() -> dict:
                 continue
             if value is not None and not value['phone_ack']:
                 pending.append({'thread_id': tid, 'id': value['id'], 'reason': value['reason']})
-                if len(pending) == 16:
+                if len(pending) == limit:
                     break
         return {'notifications': pending}
 
