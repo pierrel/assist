@@ -76,7 +76,10 @@ where reliability is harder than with frontier APIs.
   existing egress proxy. The host seals new browser-debugging connections
   before any page command; agent tools cannot use that control channel.
   Approved browser resources can make up to eight parallel connections per
-  shared host backoff window; ordinary shell connections retain their limit.
+  shared host backoff window. Positively attributed Hermes turn containers
+  bypass this connection throttle for native Chromium and terminal traffic;
+  other shell clients retain their single-connection limit. Destination
+  approvals and model/control denials still apply to every native connection.
   Browser and shell destinations follow the same
   operator allowlist and exact thread/host/port grants, subject to the permanent
   control-service destination denial; page content
@@ -295,7 +298,39 @@ Snapshot reads and background probes do not clear notifications.
   A first-turn cleanup failure does not discard accepted
   follow-up messages. Git diffs and Merge remain available;
   the Deep Agents Review action is not offered for native threads.
-  Available tools are files, terminal, skills, memory and helpers. When egress
+  Native tools include files, terminal, skills, memory, helpers, native web search/extraction,
+  browser automation, TODOs and session search within this thread's Hermes
+  profile. Native search and extraction temporarily use keyed Tavily because
+  live SearXNG queries returned no results under upstream rate limits/CAPTCHAs.
+  Prefer a proven reliable replacement; the exit criteria are in `roadmap.org`.
+  Only `TAVILY_API_KEY` is passed as a native search credential. The official
+  Tavily endpoint and host key override saved provider routing without editing
+  the saved dotenv file; missing keys do not select anonymous/keyless service.
+  Host proxy and `NO_PROXY` settings also override saved routing, including
+  lowercase aliases, so profile exclusions cannot bypass attributed egress.
+  Saved Chromium PAC and proxy auto-detection flags yield to the host proxy,
+  alongside other explicit proxy overrides.
+  Native external fallback/rescue is disabled. Page reading can use native
+  Tavily extraction or browser/terminal tools. Chromium
+  runs inside the turn container through its existing egress proxy, with a
+  1365×900 window unless the native profile already selects a window size.
+  Native input helpers remain unchanged. The pinned runtime has no native
+  minimum action-spacing setting; no pacing guarantee is added.
+  The pinned image tool is named `vision_analyze`; its native `vision` group
+  is not currently advertised. Its auxiliary-model timeout is configured to
+  600 seconds. The main-model pixel-attachment fast path does not use that
+  deadline; this setting does not change that path or expose the tool.
+  For local SearXNG and model URLs, the proxy admits only the distinct configured
+  search host/port for attributed Hermes clients. Other host-gateway ports and
+  Assist control APIs remain denied. Missing, invalid or overlapping service
+  configuration retains the ordinary-only host-gateway rule.
+  The search service must also listen on an address reachable from the proxy.
+  A host-loopback-only Docker publish is insufficient for the host-gateway
+  route. `scripts/searxng.sh up` (also used by `make deploy-searxng`) discovers
+  the existing default bridge gateway and publishes there alongside loopback,
+  without binding search on LAN or public interfaces. Discovery failure stops
+  before removal of the current container.
+  When egress
   approvals are configured, native tools can list destinations, request one or
   up to three exact host/port grants, and revoke a thread grant. Requests use the
   existing browser and phone-API approval cards. **Deployment of native egress
@@ -314,8 +349,8 @@ Snapshot reads and background probes do not clear notifications.
   carries the recorded task and decisions. Native helpers share their parent
   thread's cards; they finish rather than waiting on a Deep Agents checkpoint.
   Grants are thread scoped and may be used by later turns of that thread.
-  Internal host-model access remains unavailable. Native browser, web search and
-  interactive command approvals are unavailable; commands requiring approval
+  Internal host-model access remains unavailable. Native interactive command
+  approvals and `execute_code` are unavailable; commands requiring approval
   are denied. Turn completion and accepted cancellation stop the entire sandbox before Git
   publication, including still-running background jobs marked `persist_on_release`.
   Those jobs can survive native agent cleanup, but cannot outlive this preview's
@@ -325,7 +360,7 @@ Snapshot reads and background probes do not clear notifications.
 
 ### Operating the Hermes preview
 
-Build `make hermes-runtime-build` before enabling the preview. The image includes
+Build `make egress-proxy-build hermes-runtime-build` before enabling the preview. The image includes
 Hermes `ec3249919accf7bc51f780dcff663e8f19a0e176` with its frozen dependencies,
 layered on the ordinary sandbox. `make deploy` also builds this image. Code-only
 updates to the native worker require rebuilding it. The archive checksum is
@@ -363,7 +398,12 @@ python scripts/check-hermes-native.py
 docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
   -v "$PWD/scripts/check-hermes-skills.py:/tmp/check.py:ro" \
   assist-hermes-runtime /tmp/check.py
+docker run --init --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
+  -v "$PWD/scripts/check-hermes-tools.py:/tmp/check.py:ro" \
+  assist-hermes-runtime /tmp/check.py
 python dockerfiles/check-native-model-egress.py --proxy-image assist-egress-proxy
+timeout 150 python scripts/check-hermes-browser-egress.py \
+  --proxy-image assist-egress-proxy --runtime-image assist-hermes-runtime
 docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
   -v "$PWD/scripts/check-hermes-compression.py:/tmp/check.py:ro" \
   assist-hermes-runtime /tmp/check.py

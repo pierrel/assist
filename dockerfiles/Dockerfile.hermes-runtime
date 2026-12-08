@@ -4,6 +4,7 @@ FROM ${SANDBOX_BASE}
 USER root
 WORKDIR /opt/hermes
 ENV HERMES_DISABLE_LAZY_INSTALLS=1 UV_PYTHON_DOWNLOADS=never PYTHONDONTWRITEBYTECODE=1
+RUN mkdir -p /etc/hermes && command -v chromium > /etc/hermes/chromium-executable-path
 
 # Keep the whole upstream runtime and its locked dependencies. The archive
 # checksum is from the selected source pin, not a moving release or branch.

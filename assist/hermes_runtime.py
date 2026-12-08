@@ -84,7 +84,10 @@ class HermesRuntimeManager:
                 "work_id": run.work_id,
                 "system_message": os.environ.get("ASSIST_HERMES_SYSTEM_MESSAGE", ""),
                 "egress_tools": schemas,
-                "toolsets": ["file", "terminal", "skills", "memory", "delegation"]
+                # Native groups keep availability checks and child inheritance.
+                # Native web includes extraction now that Tavily supplies its transport.
+                "toolsets": ["file", "terminal", "skills", "memory", "delegation",
+                             "web", "browser", "todo", "session_search"]
                             + (["assist_egress"] if schemas else [])}))
             relay.start()
             turn.backend = self.sandboxes.get_hermes_sandbox_backend(

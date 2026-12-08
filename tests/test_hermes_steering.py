@@ -301,6 +301,7 @@ def test_failed_conversation_restores_hooks_before_close(monkeypatch, tmp_path, 
     import yaml
     worker = load_worker()
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
     events = []
     def flush(_rows):
         return True

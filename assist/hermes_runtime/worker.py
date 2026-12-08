@@ -21,6 +21,12 @@ import httpx
 
 _MAX_BODY = 2 * 1024 * 1024
 _CONTROL = "/run/assist-hermes/provider.sock"
+# Capture host routing before native imports load the persistent profile .env.
+_HOST_SEARXNG_URL = os.environ.get("SEARXNG_URL", "")
+_HOST_TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "")
+_HOST_PROXY_ENV = {name: os.environ.get(name) for name in (
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy")}
 
 
 def control(path: str, payload: dict) -> dict:
@@ -253,10 +259,36 @@ def main(request_path: str) -> None:
     config.setdefault("compression", {})["context_timeout_seconds"] = 0
     config.setdefault("delegation", {})["child_timeout_seconds"] = None
     config.setdefault("auxiliary", {}).setdefault("background_review", {})["defer"] = "never"
+    # Supported native deadline for vision_analyze's auxiliary branch, not pixel attachment.
+    config["auxiliary"].setdefault("vision", {})["timeout"] = 600
     # This client has no native interactive approval transport. Use Hermes's
     # unattended denial policy instead of waiting on an invisible stdin prompt.
     config.setdefault("approvals", {}).update(mode="manual", unattended_mode="deny")
     config["command_allowlist"] = []
+    # Tavily is temporary: SearXNG's upstream engines returned rate limits and
+    # CAPTCHAs. Prefer a proven reliable replacement; track the exit in roadmap.org.
+    # Use the native keyed provider without multi-vendor or keyless rescue.
+    # Native extraction and browser/terminal reading keep their upstream workflows.
+    config.setdefault("web", {}).update(backend="tavily", search_backend="tavily",
+                                       extract_backend="tavily",
+                                       keyless_fallback=False, keyless_rescue=False)
+    config["web"].setdefault("provider_tier", {})["tavily"] = "paid"
+    if "browser" in request.get("toolsets", ()):
+        # Native Chromium stays container-local and uses the same attributed egress
+        # route as shell tools. Its CDP client reaches loopback independently.
+        browser = config.setdefault("browser", {})
+        browser.update(cloud_provider="local", cdp_url="", engine="auto")
+        chromium_args = browser.get("chromium_args") or []
+        if isinstance(chromium_args, str):
+            chromium_args = chromium_args.replace("\n", ",").split(",")
+        chromium_args = [str(arg).strip() for arg in chromium_args if str(arg).strip()]
+        browser["chromium_args"] = [
+            arg for arg in chromium_args
+            if not arg.startswith(("--proxy-server", "--proxy-bypass-list", "--no-proxy-server",
+                                   "--proxy-pac-url", "--proxy-auto-detect"))
+        ] + ["--proxy-server=" + _HOST_PROXY_ENV["HTTP_PROXY"], "--proxy-bypass-list=<-loopback>"]
+        if not any(arg.startswith("--window-size=") for arg in browser["chromium_args"]):
+            browser["chromium_args"].append("--window-size=1365,900")
     os.environ["HERMES_SESSION_PLATFORM"] = "api_server"
     # Host admission covers every native model call. Preserve task preferences
     # and deadlines, but select the same host route for children and side work.
@@ -283,6 +315,18 @@ def main(request_path: str) -> None:
     # Native manifest handling preserves customizations, deletions and opt-outs.
     sync_skills(quiet=True)
     from run_agent import AIAgent
+    # Native startup loads this profile's .env. Keep its saved preferences, but
+    # do not let saved routing replace host search or attach a remote browser.
+    os.environ["SEARXNG_URL"] = _HOST_SEARXNG_URL
+    os.environ["TAVILY_API_KEY"] = _HOST_TAVILY_API_KEY
+    os.environ["TAVILY_BASE_URL"] = "https://api.tavily.com"
+    for name, value in _HOST_PROXY_ENV.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    for name in ("BROWSER_CDP_URL", "BU_CDP_URL", "BU_CDP_WS"):
+        os.environ[name] = ""
     from hermes_state import SessionDB
     from tools.delegate_tool_config import gateway_delegation_inline_scope
     from agent import title_generator

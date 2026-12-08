@@ -1,0 +1,217 @@
+#+title: Native Hermes tools: implementation and review
+
+* Outcome
+
+The native preview selects web (search/extract), browser, TODO and session-search groups in
+addition to its existing file, terminal, skill, memory and delegation groups.
+It retains the pinned Hermes prompts, bundled research skills, native tool
+descriptions, availability checks, deferred discovery and inline children.
+
+This implements the research/browser subset proposed in
+[[file:2026-12-03-hermes-capability-audit.org][the historical audit]]. The audit remains unchanged. No upstream upgrade,
+autonomous scheduler or interactive approval adapter is introduced. Tavily is
+now an explicitly temporary native search/extract provider; ordinary live
+SearXNG queries returned no results under upstream rate limits/CAPTCHAs. Native =execute_code= proved unavailable under
+the existing unattended-deny policy, so it is excluded; terminal Python remains
+available through its existing native command checks.
+
+* Ownership and configuration
+
+[[file:../assist/hermes_runtime.py][The host request]] selects supported native groups rather than the full
+=hermes-api-server= composite. The original =search= group deliberately excluded
+=web_extract= because SearXNG has no extraction backend. Native Tavily supplies
+both transports, so =web= now restores the stock research source-reading path.
+[[file:../assist/sandbox_manager.py][SandboxManager]] passes only =TAVILY_API_KEY= as the native search credential;
+there is no broad application environment or credentials mount. The worker
+restores the host key after dotenv loading, pins the official Tavily endpoint
+and selects the native keyed tier. Only =api.tavily.com= is added to the existing
+egress allowlist. Prefer replacing this temporary dependency when the
+observable search/extraction exit criteria in [[file:../roadmap.org][the roadmap]] pass.
+
+The first managed check of the actual search service returned HTTP 403:
+the proxy's ordinary-only host-gateway rule also blocked SearXNG. The correction
+derives a credential/path-free authority from trusted local search/model URLs
+only when both name the gateway and their ports differ. The exact authority is
+fingerprinted and sent to the proxy. Only positively attributed Hermes can use
+that exception; allowlist and permanent control-service checks still apply.
+Other ports, Pi/unattributed clients and search/model collisions remain denied.
+This changes the host/proxy route, not the native provider or research workflow.
+The actual service was also published only on host loopback, which the proxy
+cannot reach through the bridge gateway. Deployment therefore requires a
+private bridge-gateway listener in addition to loopback, without a LAN/public
+bind. The existing SearXNG launcher now discovers that gateway and publishes
+both bindings; discovery must succeed before container removal. The policy
+check alone does not establish that this listener is available.
+Four real-launcher fixture cases verify exact loopback/bridge publish arguments
+and failure before container removal for empty/missing gateway data or failed
+Docker inspection. They run a recording Docker executable, without a service
+restart. Focused correctness/security and separate documentation review found
+no defects. These checks establish bind configuration, not host firewall policy
+or actual service reachability.
+
+[[file:../assist/hermes_runtime/worker.py][The worker]] selects native keyed Tavily and disables keyless fallback/rescue.
+Native extraction and browser/terminal tools read pages. It selects local Chromium and clears
+effective CDP environment overrides after native dotenv loading, preserving
+the profile file. The host search URL is captured before native imports and
+restored afterward so saved dotenv routing cannot replace it. The same applies
+to both cases of HTTP/HTTPS/ALL/NO_PROXY settings, removing aliases absent from
+the host environment. Chromium arguments use the captured host proxy even when
+native modules were already imported. Browser routing
+configuration is applied only when the request enables the browser group;
+browser-free checks do not require a browser proxy. Native argument normalization is retained before replacing
+proxy-routing arguments. [[file:../dockerfiles/Dockerfile.hermes-runtime][The image]] records its existing Chromium binary
+at Hermes's supported baked-executable path; no browser download is needed.
+All processes remain inside the existing turn container and its exact teardown.
+
+The native Chromium argument interface supplies an ordinary 1365×900 window
+unless the profile already chooses a size. Native =fill_input= uses keyboard
+events with its existing framework compatibility events. No native action
+interval/slow-motion setting was found in the pin or browser-harness 0.1.13.
+The similarly named =human_delay= setting concerns messaging delivery, not
+browser actions. There is no minimum site-observable interval guarantee,
+fingerprint spoofing, challenge solver or custom retry/pacing layer here.
+The existing headless mode and native session continuity remain intact.
+
+* Verification
+
+The pinned image tool is =vision_analyze= in the native =vision= group, which
+the current host tool selection does not advertise. Its auxiliary branch uses
+=vision_analyze_tool= → =_aux_call_kwargs= → =async_call_llm= and reads the
+supported =auxiliary.vision.timeout= field, just as the CLI does. The host sets
+that field to 600 seconds rather than the native 120-second default. The main
+model pixel-attachment fast path bypasses this auxiliary request; its behavior,
+image-download timeout and tool exposure are unchanged. The deterministic
+native-handler check replaces preparation, encoding and the model call, captures
+the effective auxiliary timeout, and requires other vision preferences to
+survive. It performs no download, pixel encoding or inference.
+The existing worker image captured 120 seconds; corrected image =1bd5a5cdf6c2=
+captures 600 seconds through that handler and the auxiliary timeout selector.
+All 37 focused worker/runtime tests pass. Focused code/security/liveness and
+separate documentation review found no defects.
+
+[[file:../scripts/check-hermes-tools.py][The isolated native check]] runs the actual worker configuration and
+constructor with metadata-only model responses. It checks native tool visibility
+and inherited child tools, recalled fixture history, native Tavily success and
+503 without external rescue, native extraction, actual Chromium JavaScript and input, viewport and
+proxy denial. Synthetic stale search/CDP settings and string-form Chromium arguments
+exercise profile compatibility. It uses Docker =network:none=, a local synthetic
+HTTP proxy, temporary profile data and no inference. Tavily transport and the
+fixture extraction URL's DNS safety result are synthetic, so this never uses a
+paid account. It checks the native request endpoint/keyed mode and host-key
+precedence; actual paid search/extract through the managed generation is a
+separate deployment acceptance check. Container removal is owned
+by =docker run --init --rm=; the outer invocation must have a bounded timeout.
+
+The initial affected mocked Hermes and sandbox panel passed 99 tests. The native
+action check passed against image =8d9b58d060aa=, including recalled history,
+rendered text, entered =Sam=, observed width 1365 and proxy-denied navigation.
+The native skill check passed 13 worker startups covering customizations,
+deletions, opt-out, filters and trust. The existing native lifecycle check passed
+with scripted providers, including two fairness parks, retained child/parent
+continuity, steering, command denial and verified generation cleanup.
+The lifecycle run emitted existing dependency finalization warnings after its
+PASS result; its exit status was 0. Mypy is configured but not installed in the
+available project environment; no type-check success is claimed.
+
+Independent correctness/security/liveness review found two important defects:
+native string argument handling and a saved CDP environment override bypassing
+the intended local route. Both were corrected, covered by the action fixture
+and passed scoped rereview. A separate documentation/design/simplicity pass
+found no defects. The endpoint correction received an additional focused
+security/correctness and separate documentation pass with no findings. Three
+local rounds ran in total; no findings were rejected.
+Real configured SearXNG access, natural model behavior and deployment are not
+established by synthetic checks. The deployment owner verifies the exact live
+composition and configured service route separately.
+
+The search-route correction adds direct policy tests and a private-network proxy
+check with fake model/search/control listeners. It requires Hermes search 200,
+model/control/other-port 403 and missing/Pi attribution 403, while retaining the
+ordinary and external-base-allowlist controls. It does not contact live services.
+The final endpoint-policy plus affected Hermes panel passed 220 tests, and the
+isolated proxy check passed against image =baf8791372bc=. The earlier native
+action fixture used a synthetic proxy without the real host-gateway policy;
+that fixture alone could not establish the configured service route. The new
+check exercises the actual proxy implementation on a disposable internal network.
+
+The first external review found two additional runtime defects: browser-free
+requests unnecessarily required =HTTP_PROXY=, and a saved profile search URL
+could replace the host route. The browser-group guard and post-import host URL
+restoration correct them. The stale-profile native action fixture passed, as
+did the browser-free native compression/rotation check and 99 affected mocked
+tests. The compression fixture's obsolete zero-argument hook stub was also
+aligned with the worker's existing egress-schema argument. Focused correctness,
+security/liveness and separate documentation/simplicity review found no further
+defects in these changes.
+
+Natural model discovery, source reading and adjacent file/delegation behavior
+remain unmeasured for this expanded tool surface. Scripted capability checks
+do not substitute for that behavioral comparison. Model work requires normal
+production-priority admission; no such run is claimed here.
+
+Actual-proxy testing subsequently found that the ordinary single-connection
+budget caused HTTP script/style429 responses and an HTTPS HTTP/1.1 second
+CONNECT failure. Reusing the existing eight-connection allowance corrected the small fixture,
+but a sixteen-resource HTTP page still lost scripts to429 responses. Native
+Hermes turn containers therefore bypass the connection throttle on the current
+listener when their host-owned attribution row is valid. This includes native terminal connections because
+they share the container. Destination approvals and model/control denials remain unchanged; other
+clients retain their existing shared host windows; no new route or browser framework is
+introduced. Missing, malformed, ordinary and Pi attribution do not receive the
+native exemption. The proxy fingerprint changes with this policy.
+
+[[file:../scripts/check-hermes-browser-egress.py][The actual-proxy browser check]] creates a disposable internal Docker network,
+serves HTTP and HTTPS HTTP/1.1 pages with sixteen external same-host
+script/stylesheet resources, and runs native Chromium. It requires script/CSS effects, resource
+200 responses and a denied destination403. The known fixture certificate is
+allowed only in its temporary profile, never in product configuration. This is
+mechanism coverage with no model inference or public service access; it does
+not establish universal website compatibility. Ten additional socket-level
+cases admit twelve native connections versus one for each other client type for
+both HTTP and CONNECT.
+The initial two-resource actual-browser checker failed on the original proxy
+and passed on intermediate proxy =4b811bd66904= with native runtime
+=99e4a05c230b=. The strengthened sixteen-resource checker also detects that
+intermediate proxy's remaining HTTP limitation. The actual-proxy search/model/
+control matrix and expanded 234-test related panel passed for that intermediate
+change. The final native-only exemption passes the strengthened HTTP/HTTPS
+checker on proxy =6f60592830da= with native runtime =99e4a05c230b=, the
+actual-proxy search/model/control matrix and all 234 related tests (9.59 seconds).
+Focused correctness/security/liveness and separate documentation/simplicity
+review of the exemption and strengthened fixture found no additional defects.
+
+The next external review identified saved proxy exclusions overriding host
+routing and the fixture key's caller-dependent ownership. A profile containing
+stale proxy aliases and wildcard =no_proxy= failed the native search fixture
+before host proxy restoration. The TLS fixture server now runs with the
+caller's UID/GID so it can read the generated owner-only key without broader
+permissions. An isolated ownership probe confirmed mismatch PermissionError
+and success with the caller's identity. The corrected worker image
+=26e45b42f9b5= passes the stale-profile native fixture, the actual-proxy
+sixteen-resource HTTP/HTTPS check and all 234 related tests (9.61 seconds).
+Neither correction changes native prompts, destination policy or the
+native-only throttle exemption.
+
+Actual native Chromium testing also established that saved PAC and proxy
+auto-detection flags override the explicit host proxy flag. A local DIRECT PAC
+was fetched while the approved page never reached the proxy; auto-detection
+independently produced the same routing failure. Both flags now yield to the
+host route alongside the existing proxy overrides. The native fixture includes
+both saved flags, a local PAC endpoint, successful page interaction and a denied
+destination; it additionally requires that the PAC endpoint was never fetched.
+This is normalization of host routing, not a new browser workflow or constraint
+on destination approvals.
+The corrected image =d2cba3d9ed44= passes that native fixture and the actual-proxy
+sixteen-resource HTTP/HTTPS check; all 234 related tests pass (9.62 seconds).
+Focused correctness/security/liveness and separate documentation/simplicity
+review found no additional defects.
+
+The temporary Tavily follow-up passes 310 related mocked tests (9.78 seconds),
+including native credential scoping. Image =b4bec7da6eee= passes the native
+constructor/provider fixture and actual-proxy sixteen-resource HTTP/HTTPS
+check. The fixture covers saved extraction-backend/free-tier conflicts,
+host-key precedence, keyed search/extraction, backend failure and missing-key
+refusal without anonymous requests. Local review corrected one important
+saved-extraction override and two stale descriptions; affected rereview is
+clear. Real paid search/extraction and deployment qualification remain separate
+deployment-owner work; no model or paid account call was made for these tests.

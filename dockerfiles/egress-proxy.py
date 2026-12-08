@@ -7,6 +7,8 @@ to host.docker.internal:8000 (the local model endpoint) both flow
 through the same gate. The local-model host exception requires a valid ordinary
 sandbox attribution record; native Hermes/Pi and unattributed clients cannot
 use it, including legacy deployments without a client map.
+Hermes has a separate exact configured search-authority exception; permanent
+control denial and the ordinary allowlist still apply to that search route.
 
 Why custom Python instead of tinyproxy / squid:
   - The codebase prefers audit-friendly pieces (see the C git shim that
@@ -51,6 +53,8 @@ Host throttling:
   a local HTTP 429 before reaching the host. The browser listener allows up
   to eight connections per such window so approved parallel scripts can load;
   that allowance is shared per hostname across turns, not per page or tool.
+  Positively attributed Hermes clients are exempt from this connection throttle:
+  native Chromium and terminal traffic still require destination authorization.
   The local model bridge
   ``host.docker.internal`` is excluded: it is not remote egress and normal
   model execution opens many connections through that name.  CONNECT remains
@@ -78,6 +82,7 @@ BROWSER_LISTEN_PORT = 8889
 PIPE_TIMEOUT = 600  # seconds of idle on a tunnel before tearing down
 APPROVALS_DIR = os.environ.get("APPROVALS_DIR", "/approvals")
 CLIENT_MAP_DIR = os.environ.get("CLIENT_MAP_DIR", "/client-map")
+NATIVE_SEARCH_TARGET = os.environ.get("EGRESS_NATIVE_SEARCH_TARGET", "")
 APPROVALS_MAX_BYTES = 65536
 REVOKED_ONLY = "revoked-only"
 # Repeated connections to one host start quickly, then reach the one-minute
@@ -177,11 +182,11 @@ class HostThrottleBusy(Exception):
 HOST_THROTTLE = HostThrottle()
 
 
-def admit_host(host: str, *, browser_listener: bool = False) -> None:
+def admit_host(host: str, *, browser_burst: bool = False, native_client: bool = False) -> None:
     """Apply the shared remote-host admission boundary before connect."""
-    if host in _UNTHROTTLED_HOSTS:
+    if native_client or host in _UNTHROTTLED_HOSTS:
         return
-    if browser_listener:
+    if browser_burst:
         HOST_THROTTLE.admit(host, burst=8)
     else:
         HOST_THROTTLE.admit(host)
@@ -189,9 +194,9 @@ def admit_host(host: str, *, browser_listener: bool = False) -> None:
 
 def connect_upstream(host: str, port: int,
                      dial_addresses: tuple[str, ...], *,
-                     browser_listener: bool = False) -> socket.socket:
+                     browser_burst: bool = False, native_client: bool = False) -> socket.socket:
     """Admit once, then try vetted numeric addresses without resolving again."""
-    admit_host(host, browser_listener=browser_listener)
+    admit_host(host, browser_burst=browser_burst, native_client=native_client)
     for address in dial_addresses:
         try:
             return socket.create_connection((address, port), timeout=10)
@@ -364,9 +369,13 @@ def target_policy(host: str, port: int, client_ip: str,
         record = client_record(client_ip, "hermes")
     # Native model access belongs to the host relay. Requiring positive
     # ordinary attribution also closes this route when the map is absent,
-    # malformed or unreadable. The permanent control-service denial below also
-    # applies to ordinary clients and operator base entries.
-    if host == "host.docker.internal" and (record is None or record["kind"] != "sandbox"):
+    # malformed or unreadable. Hermes may reach only the host-configured search
+    # authority, which SandboxManager proves distinct from the local model.
+    # The allowlist and permanent control-service denial still apply below.
+    native_search = (record is not None and record["kind"] == "hermes"
+                     and f"{host}:{port}" == NATIVE_SEARCH_TARGET)
+    if (host == "host.docker.internal" and (record is None or record["kind"] != "sandbox")
+            and not native_search):
         return None, "host_requires_ordinary_attribution"
     if browser_listener:
         if record is None or record.get("browser_armed") is not True:
@@ -441,6 +450,9 @@ def handle(client: socket.socket, addr, browser_listener: bool = False) -> None:
             deny(client, "<malformed>", "bad_request")
             return
         method, target, _ = parts
+        # Native Chromium shares the turn container with terminal tools. Exempt
+        # only a valid host-owned Hermes row from the connection throttle.
+        native_client = client_record(addr[0], "hermes") is not None
 
         if method in {"CONNECT", "POLICY"}:
             if method == "POLICY" and not browser_listener:
@@ -475,7 +487,7 @@ def handle(client: socket.socket, addr, browser_listener: bool = False) -> None:
                 return
             try:
                 upstream = connect_upstream(host, port, dial_addresses,
-                                            browser_listener=browser_listener)
+                                            browser_burst=browser_listener, native_client=native_client)
             except HostThrottleBusy as e:
                 throttle(client, addr[0], host, e.retry_after_s, correlation)
                 return
@@ -536,7 +548,7 @@ def handle(client: socket.socket, addr, browser_listener: bool = False) -> None:
         new_request += "\r\n"
         try:
             upstream = connect_upstream(host, port, dial_addresses,
-                                            browser_listener=browser_listener)
+                                            browser_burst=browser_listener, native_client=native_client)
         except HostThrottleBusy as e:
             throttle(client, addr[0], host, e.retry_after_s, correlation)
             return

@@ -231,6 +231,10 @@ in both views. An ID shown in only one view keeps that meaning.
   operator-controlled migration after their attached generations stop. The
   [[file:browser-site-compatibility.org][browser view]] describes this branch's
   bounded browser connection burst and the retained destination policy.
+  Positively attributed native Hermes turn containers bypass connection
+  throttling on the existing listener, covering native Chromium and terminal
+  traffic. Other shell clients retain their existing
+  single-connection allowance; destination authorization remains unchanged.
 - *C14 Domain Git remote.* [[file:../assist/thread_git.py][ThreadGit]] and
   [[file:../assist/git_sync.py][git_sync.py]] prepare and verify publication of
   a thread branch. The remote is optional for non-Git threads.
@@ -441,6 +445,20 @@ their explicit summary handoff creates an independent Deep Agents thread.
 - *C26 Pinned native Hermes.* [[file:../assist/hermes_runtime/worker.py][The worker]]
   runs the complete pinned upstream runtime inside C10, with native prompts,
   file/terminal tools, skills, memory, compression and joined delegation.
+  Native web search/extraction, Chromium browsing, TODOs and same-profile session search are
+  selected through native toolsets and retain native availability/deferral.
+  C10 supplies only the selected Tavily key as a search credential and the
+  attributed proxy. C26 temporarily selects native keyed Tavily search/extract
+  without keyless fallback/rescue; current SearXNG upstream rate limits and
+  CAPTCHAs motivate this temporary dependency (exit criteria in roadmap.org).
+  Native Chromium and browser/terminal reading remain available through C13. No separate native browser lifecycle or human-control
+  adapter is introduced. The default native window is 1365×900; input helpers
+  remain native, without a minimum action-spacing guarantee.
+  C10 passes C13 a trusted exact local search authority only when it is distinct
+  from the configured local model authority. This is part of C13's replacement
+  fingerprint. A positive Hermes client record, ordinary allowlist and permanent
+  control-service denial still apply; neither thread grants nor this exception
+  open other host-gateway ports.
   Native SessionDB and preferences persist in C9's isolated =/agent/hermes=.
   Before agent construction, native =sync_skills= seeds the bundled library into
   that profile using Hermes's manifest and preference-preserving update rules.
@@ -464,8 +482,8 @@ their explicit summary handoff creates an independent Deep Agents thread.
   separate queue, receipt store or native model loop is introduced.
   No native worker starts another Run. Resolved egress cards may enqueue one
   host-owned native follow-up through C4; native helpers share the parent thread's
-  cards and do not use Deep Agents checkpoints. Browser/search/interactive command approval
-  transports are not enabled; native unattended command approval denies a
+  cards and do not use Deep Agents checkpoints. Interactive command approval
+  transport and =execute_code= are not enabled; native unattended command approval denies a
   gated operation instead of waiting on an invisible prompt.
 
 The native image is built with [[file:../dockerfiles/Dockerfile.hermes-runtime][Dockerfile.hermes-runtime]].

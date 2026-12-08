@@ -171,7 +171,8 @@ deploy-service:
 	@echo "✓ Service installed"
 
 # --- Self-hosted SearXNG metasearch (search backend) ---------------------
-# Local: bring the container up / down (localhost-only, JSON API).  Prod:
+# Local: JSON API on loopback and the discovered private Docker bridge gateway.
+# No LAN/public bind; gateway discovery must succeed before container removal. Prod:
 # deploy-searxng pulls the image and (re)starts the container idempotently;
 # it's folded into the `deploy` chain.  search_internet has NO fallback — if
 # SearXNG is down, search fails loudly rather than silently degrading — so the

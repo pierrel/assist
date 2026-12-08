@@ -1,4 +1,4 @@
-"""Check ordinary/native model attribution on a disposable internal Docker network.
+"""Check native search access and model/control denial on a private Docker network.
 
 No host ports, real model, production proxy, or external destinations are used.
 Run with --proxy-image naming the exact candidate egress image. The fake model
@@ -41,11 +41,14 @@ def main():
 
             provider = start(args.proxy_image, entrypoint="python3", command=["-u", "-c", """
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
         self.send_response(200); self.end_headers(); self.wfile.write(b'fixture')
-HTTPServer(('0.0.0.0', 8000), Handler).serve_forever()
+for port in (8000, 8890):
+    threading.Thread(target=HTTPServer(('0.0.0.0', port), Handler).serve_forever, daemon=True).start()
+HTTPServer(('0.0.0.0', 5050), Handler).serve_forever()
 """])
             provider_ip = provider.attrs["NetworkSettings"]["Networks"][network.name]["IPAddress"]
             box = start(args.sandbox_image, command=["sleep", "120"])
@@ -55,6 +58,7 @@ HTTPServer(('0.0.0.0', 8000), Handler).serve_forever()
                 return start(args.proxy_image,
                              environment={"ASSIST_PORT": "5050",
                                           "EGRESS_ALLOWLIST": "host.docker.internal,fixture-external.test",
+                                          "EGRESS_NATIVE_SEARCH_TARGET": "host.docker.internal:8890",
                                           "EGRESS_SANDBOX_CIDR": cidr},
                              extra_hosts={"host.docker.internal": provider_ip,
                                           "fixture-external.test": provider_ip},
@@ -62,11 +66,11 @@ HTTPServer(('0.0.0.0', 8000), Handler).serve_forever()
 
             mapped = proxy(True)
 
-            def status(proxy_container, host):
+            def status(proxy_container, host, port=8000):
                 result = box.exec_run([
                     "curl", "--noproxy", "", "--proxy", f"http://{proxy_container.name}:8888",
                     "--retry", "3", "--retry-connrefused", "--retry-delay", "1", "--max-time", "3",
-                    "-sS", "-o", "/dev/null", "-w", "%{http_code}", f"http://{host}:8000/v1/models"], demux=True)
+                    "-sS", "-o", "/dev/null", "-w", "%{http_code}", f"http://{host}:{port}/fixture"], demux=True)
                 stdout, stderr = result.output
                 assert result.exit_code == 0, (stderr or b"").decode(errors="replace")
                 return int(stdout)
@@ -77,9 +81,18 @@ HTTPServer(('0.0.0.0', 8000), Handler).serve_forever()
                 path.chmod(0o644)
                 results[kind] = status(mapped, "host.docker.internal")
                 assert results[kind] == expected, results
+                if kind in {"hermes", "pi"}:
+                    results[kind + "_search"] = status(mapped, "host.docker.internal", 8890)
+                    assert results[kind + "_search"] == (200 if kind == "hermes" else 403), results
+                if kind == "hermes":
+                    for port in (5050, 8891):
+                        results[f"hermes_denied_{port}"] = status(mapped, "host.docker.internal", port)
+                        assert results[f"hermes_denied_{port}"] == 403, results
             path.unlink()
             results["missing"] = status(mapped, "host.docker.internal")
             assert results["missing"] == 403
+            results["missing_search"] = status(mapped, "host.docker.internal", 8890)
+            assert results["missing_search"] == 403
             path.write_text("not-json")
             path.chmod(0o644)
             results["malformed"] = status(mapped, "host.docker.internal")
