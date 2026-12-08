@@ -406,3 +406,70 @@ def test_cancel_during_attachment_drains_worker_result_despite_repeated_cancel(m
             drained.set()
             await asyncio.gather(task, return_exceptions=True)
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('failed_accept', [False, True])
+@pytest.mark.parametrize('cleanup_fails', [False, True])
+def test_cancel_while_native_cleanup_waits_for_shared_capacity(monkeypatch, failed_accept, cleanup_fails):
+    import asyncio
+    import anyio
+    from starlette.concurrency import run_in_threadpool
+    from starlette.websockets import WebSocketDisconnect, WebSocketState
+    from manage.web import native_browser as route
+    detached = []
+    stream = SimpleNamespace(read=lambda: b'', write=lambda _data: None)
+    monkeypatch.setenv('ASSIST_PHONE_API_TOKEN', 'synthetic-token')
+    monkeypatch.setattr(route, '_thread_dir', lambda _tid: '/synthetic')
+    monkeypatch.setattr(route.hermes_display, 'attach', lambda *_args: stream)
+    def detach(*args):
+        detached.append(args[-1])
+        if cleanup_fails:
+            raise RuntimeError('fixture cleanup failed')
+    monkeypatch.setattr(route.hermes_display, 'detach', detach)
+    async def scenario():
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        capacity = limiter.total_tokens
+        limiter.total_tokens = 1
+        borrower = object()
+        queued = asyncio.Event()
+        borrowed = False
+        async def offload(function, *args):
+            if function is route.hermes_display.detach:
+                queued.set()
+                return await run_in_threadpool(function, *args)
+            return function(*args)
+        monkeypatch.setattr(route, 'run_in_threadpool', offload)
+        class Socket:
+            headers = {'authorization': 'Bearer synthetic-token', 'x-browser-attachment': 'token'}
+            client_state = application_state = WebSocketState.CONNECTING
+            async def accept(self):
+                nonlocal borrowed
+                await limiter.acquire_on_behalf_of(borrower)
+                borrowed = True
+                if failed_accept:
+                    raise RuntimeError('fixture acceptance failed')
+                self.client_state = self.application_state = WebSocketState.CONNECTED
+            async def receive_bytes(self):
+                self.client_state = WebSocketState.DISCONNECTED
+                raise WebSocketDisconnect(1000)
+            async def close(self, **_kwargs):
+                self.application_state = WebSocketState.DISCONNECTED
+        task = asyncio.create_task(route.native_stream('thread', Socket()))
+        try:
+            await asyncio.wait_for(queued.wait(), 2)
+            task.cancel()
+            await asyncio.sleep(0)  # Deliver cancellation while worker admission is blocked.
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done(), 'Cancellation abandoned the registered stream cleanup'
+            limiter.release_on_behalf_of(borrower)
+            borrowed = False
+            with pytest.raises(RuntimeError if cleanup_fails else asyncio.CancelledError):
+                await asyncio.wait_for(task, 3)
+            assert detached == [stream]
+        finally:
+            if borrowed:
+                limiter.release_on_behalf_of(borrower)
+            limiter.total_tokens = capacity
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(scenario())

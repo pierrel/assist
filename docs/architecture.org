@@ -537,6 +537,9 @@ An unsuccessful WebSocket acceptance still detaches its consumed stream.
 Cancellation during attachment waits for that worker's result and detaches
 the exact stream before finishing, even if cancellation is repeated. Human
 ownership stays held; an attachment failure without a stream needs no detach.
+The same exact-task drain protects normal disconnect and failed-acceptance
+cleanup while waiting for shared worker capacity. Repeated cancellation cannot
+abandon teardown; cleanup failures remain visible after the task settles.
 Dedicated per-attachment stream workers keep indefinitely blocked RFB reads
 outside the shared HTTP worker pool used by Return and disconnect cleanup.
 Handback stamps an invocation-specific changed-screen event, so history from

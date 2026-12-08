@@ -15,6 +15,19 @@ from manage.web.phone_api import (
 from pydantic import Field
 
 
+async def _drain_cleanup(task):
+    """Finish this exact cleanup task despite repeated request cancellation."""
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    task.result()  # Cleanup failures remain visible after cancellation.
+    if cancelled:
+        raise asyncio.CancelledError
+
+
 class _Control(_StrictModel):
     generation: str = Field(min_length=1, max_length=128)
     viewer: str | None = Field(default=None, max_length=128)
@@ -64,14 +77,7 @@ async def native_stream(tid: str, websocket: WebSocket):
                 return  # Failed attachment registered no stream.
             await run_in_threadpool(hermes_display.detach, threads._HERMES_RUNTIME, tid, acquired)
 
-        cleanup = asyncio.create_task(cleanup_acquisition())
-        # Repeated request cancellation cannot abandon either cleanup await.
-        while not cleanup.done():
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                continue
-        cleanup.result()
+        await _drain_cleanup(asyncio.create_task(cleanup_acquisition()))
         raise
     except hermes_display.NativeDisplayUnavailable:
         await websocket.close(code=4403)
@@ -98,15 +104,18 @@ async def native_stream(tid: str, websocket: WebSocket):
         tasks = [asyncio.create_task(output()), asyncio.create_task(input())]
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        # Shutdown wakes blocked Docker reads before cancelling their awaiters.
-        try:
-            await run_in_threadpool(hermes_display.detach, threads._HERMES_RUNTIME, tid, stream)
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            if io is not None:
-                io.shutdown(wait=False, cancel_futures=True)
-            if (websocket.client_state != WebSocketState.DISCONNECTED
-                    and websocket.application_state != WebSocketState.DISCONNECTED):
-                await websocket.close()
+        async def cleanup_stream():
+            # Shutdown wakes blocked Docker reads before cancelling their awaiters.
+            try:
+                await run_in_threadpool(hermes_display.detach, threads._HERMES_RUNTIME, tid, stream)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                if io is not None:
+                    io.shutdown(wait=False, cancel_futures=True)
+                if (websocket.client_state != WebSocketState.DISCONNECTED
+                        and websocket.application_state != WebSocketState.DISCONNECTED):
+                    await websocket.close()
+
+        await _drain_cleanup(asyncio.create_task(cleanup_stream()))
