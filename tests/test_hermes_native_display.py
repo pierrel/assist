@@ -11,7 +11,7 @@ from assist.hermes_runtime import _Turn, HermesRuntimeManager
 @pytest.fixture
 def owned(tmp_path, monkeypatch):
     events = []
-    relay = SimpleNamespace(result=None, parked=True, condition=threading.Condition(),
+    relay = SimpleNamespace(result=None, stopped=False, parked=True, condition=threading.Condition(),
                             human_epoch=1, handoff_epoch=0,
                             request_pause=lambda **kw: events.append(('pause', kw)))
     turn = _Turn('work', str(tmp_path), tmp_path, relay, 'run', ('root', 'thread'))
@@ -146,3 +146,26 @@ def test_idle_stream_leaves_request_and_cleanup_workers_available(monkeypatch):
             disconnect.set()
             await asyncio.gather(task, return_exceptions=True)
     asyncio.run(scenario())
+
+
+def test_failed_retirement_revokes_offer_control_and_unredeemed_attachment(owned, monkeypatch):
+    manager, turn, events = owned
+    turn.relay.stopped = False
+    turn.relay.stop_admission = lambda: setattr(turn.relay, 'stopped', True)
+    turn.screen_path = 'retained-native-socket'
+    monkeypatch.setattr(display.Path, 'is_socket', lambda _path: True)
+    def unavailable_cleanup(*_args):
+        raise RuntimeError('fixture stop unconfirmed')
+    manager.sandboxes = SimpleNamespace(cleanup_verified=unavailable_cleanup)
+    first = display.control(manager, 'thread', 'takeover', 'generation')
+    assert display.offer(manager, 'thread') is not None
+    with pytest.raises(RuntimeError, match='fixture stop unconfirmed'):
+        manager.stop('thread')
+    assert manager.turns['thread'] is turn and turn.backend is not None
+    previous = list(events)
+    with pytest.raises(display.NativeDisplayUnavailable):
+        display.attach(manager, 'thread', first['attachment'])
+    with pytest.raises(display.NativeDisplayUnavailable):
+        display.control(manager, 'thread', 'status', 'generation', first['viewer'])
+    assert display.offer(manager, 'thread') is None
+    assert events == previous, 'A canceled retained generation cannot run another display helper'

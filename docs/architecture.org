@@ -532,6 +532,9 @@ steering row to a copy of the first resumed provider payload, including a
 request assembled before takeover, and queues the same event for ordinary
 native history. Old planned tool batches remain fenced until that model call.
 A retried Return acknowledgment cannot release a newer viewer's lease.
+Retirement's existing stopped-admission fence also rejects new offers,
+controls and attachment redemption while failed container cleanup retains
+that generation for a retry.
 
 This is native same-user tool coordination. It does not introduce the separate
 browser UID or sealed CDP worker described for the Deep Agents path. Managed

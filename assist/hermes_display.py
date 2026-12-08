@@ -103,7 +103,7 @@ def offer(runtime, tid):
     with runtime.lock:
         turn = runtime.turns.get(tid)
         if (turn is None or turn.backend is None or turn.finished.is_set()
-                or turn.relay.result is not None or not turn.screen_path
+                or turn.relay.stopped or turn.relay.result is not None or not turn.screen_path
                 or not Path(turn.screen_path).is_socket()):
             return None
         return {"generation": turn.backend.container.id, "kind": "hermes-rfb"}
@@ -113,8 +113,8 @@ def control(runtime, tid, action, generation, viewer=None):
     with runtime.lock:
         turn = runtime.turns.get(tid)
         if (turn is None or turn.backend is None or turn.backend.container.id != generation
-                or turn.finished.is_set() or turn.relay.result is not None):
-            raise NativeDisplayUnavailable("This native browser generation has ended")
+                or turn.finished.is_set() or turn.relay.stopped or turn.relay.result is not None):
+            raise NativeDisplayUnavailable("This native browser generation is no longer available")
         if (action == "return" and turn.human is None and viewer is not None
                 and turn.returned_viewer is not None
                 and hmac.compare_digest(viewer, turn.returned_viewer)):
@@ -161,7 +161,8 @@ def attach(runtime, tid, token):
     with runtime.lock:
         turn = runtime.turns.get(tid)
         human = turn.human if turn else None
-        if (human is None or human.epoch is None or human.attachment is None
+        if (turn is None or turn.relay.stopped or human is None
+                or human.epoch is None or human.attachment is None
                 or time.monotonic() - human.attachment_at >= 30
                 or not hmac.compare_digest(token, human.attachment)):
             raise NativeDisplayUnavailable("Browser attachment is no longer available")
