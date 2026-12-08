@@ -461,8 +461,9 @@ their explicit summary handoff creates an independent Deep Agents thread.
   C26 temporarily selects native keyed Tavily search/extract
   without keyless fallback/rescue; current SearXNG upstream rate limits and
   CAPTCHAs motivate this temporary dependency (exit criteria in roadmap.org).
-  Native Chromium and browser/terminal reading remain available through C13. No separate native browser lifecycle or human-control
-  adapter is introduced. The default native window is 1365×900; input helpers
+  Native Chromium and browser/terminal reading remain available through C13.
+  The takeover adapter below reuses its native browser lifecycle and lease.
+  The default native window is 1365×900; input helpers
   remain native, without a minimum action-spacing guarantee.
   C10 passes C13 a trusted exact local search authority only when it is distinct
   from the configured local model authority. This is part of C13's replacement
@@ -524,10 +525,17 @@ native shared profile and Unix RFB socket; no additional network listener or
 shell command is selected by the client. Normal native tool boundaries must
 settle before the human lease is acquired. Return closes and proves the exact
 stream helper stopped before releasing the native lease and waking held Runs.
+It conditionally releases the current viewer even if acquisition committed
+without an acknowledgment, and requires confirmed agent ownership before
+waking work. Retained worker resume shares the takeover lock, so model
+admission cannot resume through a concurrent human acquisition.
 Disconnect keeps human ownership; reopening explicitly replaces the viewer.
+An unsuccessful WebSocket acceptance still detaches its consumed stream.
 Dedicated per-attachment stream workers keep indefinitely blocked RFB reads
 outside the shared HTTP worker pool used by Return and disconnect cleanup.
-Handback stamps a changed-screen event. Execution middleware adds its native
+Handback stamps an invocation-specific changed-screen event, so history from
+an earlier invocation cannot suppress a later turn's notification.
+Execution middleware adds its native
 steering row to a copy of the first resumed provider payload, including a
 request assembled before takeover, and queues the same event for ordinary
 native history. Old planned tool batches remain fenced until that model call.
@@ -535,6 +543,9 @@ A retried Return acknowledgment cannot release a newer viewer's lease.
 Retirement's existing stopped-admission fence also rejects new offers,
 controls and attachment redemption while failed container cleanup retains
 that generation for a retry.
+An unconfirmed stream drain does not prevent exact-container retirement;
+failed retirement retains the stream, while proved retirement also proves
+the contained helper stopped.
 
 This is native same-user tool coordination. It does not introduce the separate
 browser UID or sealed CDP worker described for the Deep Agents path. Managed
@@ -544,7 +555,8 @@ invocation has no takeover offer, and a completed result wins a race against
 new takeover. During takeover, result publication waits so native cleanup
 cannot destroy the controlled browser.
 
-Isolated GUI validation established core same-browser input/Return continuity.
-A startup successor also established keyboard fidelity; final packaged and
-composition GUI validation remains pending;
-see [[file:../README.md][current validation boundaries]].
+Standard isolated and composed virtual-phone builds established the actual
+Emacs offer, native input, same-browser Return and unchanged source draft.
+The composed run used the packaged display helper directly. Scheduling was
+synthetic without a model; physical phone input, real model contention and
+aarch64 behavior remain unverified. See [[file:../README.md][current validation boundaries]].

@@ -141,18 +141,18 @@ class HermesRuntimeManager:
                 # stop cannot finish while a late generation is still starting.
                 turn = self._start(run, work_dir, agent_dir, thread_scope, admitted, egress_tools,
                                    steering, extraction_allowed)
-        if not fresh:
-            if turn.work_id != run.work_id or not run.resume or not turn.paused:
-                raise HermesRuntimeError("Native Hermes invocation does not match this successor")
-            turn.relay.admitted = lambda: self._provider_admitted(turn, admitted)
-            turn.relay.steering = steering
-            turn.relay.extraction_allowed = extraction_allowed
-            if self.sandboxes.current_container(work_dir) is not turn.backend.container:
-                raise HermesRuntimeError("Retained Hermes generation changed")
-            if turn.human is not None:
-                raise ThreadPauseRequested()
-            turn.relay.resume()
-            turn.paused = False
+            if not fresh:
+                if turn.work_id != run.work_id or not run.resume or not turn.paused:
+                    raise HermesRuntimeError("Native Hermes invocation does not match this successor")
+                turn.relay.admitted = lambda: self._provider_admitted(turn, admitted)
+                turn.relay.steering = steering
+                turn.relay.extraction_allowed = extraction_allowed
+                if self.sandboxes.current_container(work_dir) is not turn.backend.container:
+                    raise HermesRuntimeError("Retained Hermes generation changed")
+                if turn.human is not None:
+                    raise ThreadPauseRequested()
+                turn.relay.resume()
+                turn.paused = False
         while True:
             if handle.expired or turn.relay.stopped or not admitted():
                 self.stop(run.thread_id)
@@ -249,13 +249,21 @@ class HermesRuntimeManager:
                 return
             turn.relay.stop_admission()
             if turn.human is not None and turn.human.stream is not None:
-                turn.human.stream.close()
-                turn.human.stream = None
+                try:
+                    turn.human.stream.close()
+                except Exception:
+                    # Exact container retirement also proves this helper stopped.
+                    if turn.backend is None:
+                        raise
+                else:
+                    turn.human.stream = None
             if turn.backend is not None:
                 self.sandboxes.cleanup_verified(turn.work_dir, turn.backend.container)
                 # Preserve completed teardown if relay drain needs another attempt.
                 turn.backend = None
                 turn.paused = False
+                if turn.human is not None:
+                    turn.human.stream = None
             turn.relay.close()
             self.turns.pop(thread_id, None)
             shutil.rmtree(turn.control_dir)

@@ -53,9 +53,7 @@ async def native_stream(tid: str, websocket: WebSocket):
     except (HTTPException, hermes_display.NativeDisplayUnavailable):
         await websocket.close(code=4403)
         return
-    await websocket.accept()
-
-    io = ThreadPoolExecutor(max_workers=2, thread_name_prefix="native-rfb")
+    io = None
     loop = asyncio.get_running_loop()
 
     async def output():
@@ -70,8 +68,11 @@ async def native_stream(tid: str, websocket: WebSocket):
                 raise ValueError("Browser input exceeds its bound")
             await loop.run_in_executor(io, stream.write, data)
 
-    tasks = [asyncio.create_task(output()), asyncio.create_task(input())]
+    tasks = []
     try:
+        await websocket.accept()
+        io = ThreadPoolExecutor(max_workers=2, thread_name_prefix="native-rfb")
+        tasks = [asyncio.create_task(output()), asyncio.create_task(input())]
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
         # Shutdown wakes blocked Docker reads before cancelling their awaiters.
@@ -81,7 +82,8 @@ async def native_stream(tid: str, websocket: WebSocket):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            io.shutdown(wait=False, cancel_futures=True)
+            if io is not None:
+                io.shutdown(wait=False, cancel_futures=True)
             if (websocket.client_state != WebSocketState.DISCONNECTED
                     and websocket.application_state != WebSocketState.DISCONNECTED):
                 await websocket.close()

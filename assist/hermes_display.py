@@ -134,10 +134,10 @@ def control(runtime, tid, action, generation, viewer=None):
             if human.stream is not None:
                 human.stream.close()
                 human.stream = None
-            if human.epoch is not None:
-                result = native_command(turn, "release", viewer=human.viewer, epoch=human.epoch)
-                if result["lease"]["holder"] != "agent":
-                    raise NativeDisplayUnavailable("Another viewer controls this browser")
+            # An acquire may commit even when its acknowledgment was lost.
+            result = native_command(turn, "release", viewer=human.viewer, epoch=human.epoch)
+            if result["lease"]["holder"] != "agent":
+                raise NativeDisplayUnavailable("Another viewer controls this browser")
             waiting = list(human.held_runs)
             with turn.relay.condition:
                 turn.relay.handoff_epoch = turn.relay.human_epoch

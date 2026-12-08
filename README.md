@@ -373,11 +373,13 @@ client launches its GTK viewer using the configured phone API origin and CA.
 It controls the existing headed Chromium session through authenticated WSS and
 the stock native RFB filter. Return drains input before restoring agent control;
 a dropped connection keeps control held until explicit reconnect or Return.
-An isolated virtual-phone run has demonstrated native form/slider input and
-Return with both original Chromium tabs and exact edited state preserved.
-A startup successor also demonstrated exact Unicode, keyboard modifiers and
-focus-loss release. Final packaged/composition GUI and the Emacs draft-return
-flow remain pending; physical phone input and aarch64 behavior are unverified.
+Standard isolated and composed virtual-phone builds have demonstrated the
+actual Emacs offer, native Unicode/wvkbd input, held slider movement and Return,
+with both original Chromium tabs and exact edited state preserved. Emacs
+returned to the same source buffer with its unsent draft unchanged. Earlier
+focused coverage also demonstrated modifiers and focus-loss release. Scheduling
+was synthetic without a model; physical phone input, real model contention and
+aarch64 behavior remain unverified.
 See the [native takeover boundary](docs/architecture.org) for lifecycle ownership.
 
 ### Operating the Hermes preview

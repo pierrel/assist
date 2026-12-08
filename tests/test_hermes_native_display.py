@@ -93,16 +93,20 @@ def test_prepared_request_gets_handoff_context_without_mutating_native_history(m
                                      'display_kind': 'steer'}))
     prepared = {'messages': [{'role': 'user', 'content': 'continue the existing task'}],
                 'model': 'fixture'}
-    unchanged, event = worker._handoff_request(prepared, 0)
+    unchanged, event = worker._handoff_request(prepared, 0, 'first-work')
     assert unchanged is prepared and event is None
-    replacement, event = worker._handoff_request(prepared, 1)
+    replacement, event = worker._handoff_request(prepared, 1, 'first-work')
     assert len(prepared['messages']) == 1
     assert replacement['messages'][:-1] == prepared['messages']
     assert replacement['messages'][-1] == {'role': 'user', 'content': '[steer] ' + event}
     assert 'Observe the current browser' in event
-    assert worker._handoff_request(replacement, 1) == (replacement, None)
-    later, event = worker._handoff_request(replacement, 2)
-    assert len(later['messages']) == 3 and 'handoff 2' in event
+    assert worker._handoff_request(replacement, 1, 'first-work') == (replacement, None)
+    later, event = worker._handoff_request(replacement, 2, 'first-work')
+    assert len(later['messages']) == 3 and 'handoff first-work/2' in event
+    # A later invocation reloads this history but restarts its human epoch.
+    next_turn, event = worker._handoff_request(later, 1, 'second-work')
+    assert len(next_turn['messages']) == 4 and 'handoff second-work/1' in event
+    assert worker._handoff_request(next_turn, 1, 'second-work') == (next_turn, None)
 
 
 def test_idle_stream_leaves_request_and_cleanup_workers_available(monkeypatch):
@@ -169,3 +173,113 @@ def test_failed_retirement_revokes_offer_control_and_unredeemed_attachment(owned
         display.control(manager, 'thread', 'status', 'generation', first['viewer'])
     assert display.offer(manager, 'thread') is None
     assert events == previous, 'A canceled retained generation cannot run another display helper'
+
+
+def test_pending_viewer_return_releases_unacknowledged_native_acquisition(owned, monkeypatch):
+    manager, turn, events = owned
+    turn.paused = False
+    pending = display.control(manager, 'thread', 'takeover', 'generation')
+    turn.paused = True
+    original = display.native_command
+    holder = {'value': 'agent'}
+    def command(turn, action, **values):
+        if action == 'acquire':
+            holder['value'] = 'human'
+            raise display.NativeDisplayUnavailable('fixture lost acquisition acknowledgment')
+        if action == 'release':
+            assert values == {'viewer': pending['viewer'], 'epoch': None}
+            holder['value'] = 'agent'
+        return original(turn, action, **values)
+    monkeypatch.setattr(display, 'native_command', command)
+    with pytest.raises(display.NativeDisplayUnavailable, match='lost acquisition'):
+        display.control(manager, 'thread', 'status', 'generation', pending['viewer'])
+    assert turn.human.epoch is None and holder['value'] == 'human'
+    display.control(manager, 'thread', 'return', 'generation', pending['viewer'])
+    assert holder['value'] == 'agent', 'Return must reconcile an acquisition whose response was lost'
+
+
+def test_retained_model_resume_serializes_with_native_takeover(owned):
+    manager, turn, _events = owned
+    container = turn.backend.container
+    manager.sandboxes = SimpleNamespace(current_container=lambda _work: container)
+    observed = []
+    class Resumed(Exception): pass
+    def resume():
+        def takeover():
+            if manager.lock.acquire(blocking=False):
+                try:
+                    display.control(manager, 'thread', 'takeover', 'generation')
+                finally:
+                    manager.lock.release()
+        contender = threading.Thread(target=takeover)
+        contender.start()
+        contender.join(1)
+        assert not contender.is_alive()
+        observed.append(turn.human is not None)
+        raise Resumed()
+    turn.relay.resume = resume
+    run = SimpleNamespace(thread_id='thread', work_id='work', resume=True)
+    with pytest.raises(Resumed):
+        manager.run_slice(run, work_dir=turn.work_dir, agent_dir='fixture',
+                          thread_scope=turn.thread_scope, handle=None, admitted=lambda: True)
+    assert observed == [False], 'A concurrent takeover cannot own the browser at model resume'
+
+
+@pytest.mark.parametrize('retirement_fails', [False, True])
+def test_failed_stream_drain_still_attempts_exact_container_retirement(owned, retirement_fails):
+    manager, turn, events = owned
+    def drain():
+        raise display.NativeDisplayUnavailable('fixture helper drain unconfirmed')
+    stream = SimpleNamespace(close=drain)
+    turn.human = display.HumanControl(stream=stream)
+    turn.relay.stop_admission = lambda: setattr(turn.relay, 'stopped', True)
+    turn.relay.close = lambda: events.append(('relay-closed', None))
+    container = turn.backend.container
+    retired = []
+    def cleanup(work_dir, captured):
+        retired.append((work_dir, captured))
+        if retirement_fails:
+            raise RuntimeError('fixture container retirement unconfirmed')
+    manager.sandboxes = SimpleNamespace(cleanup_verified=cleanup)
+    if retirement_fails:
+        with pytest.raises(RuntimeError, match='container retirement'):
+            manager.stop('thread')
+        assert manager.turns['thread'] is turn and turn.human.stream is stream
+        assert turn.backend.container is container and turn.relay.stopped
+    else:
+        manager.stop('thread')
+        assert 'thread' not in manager.turns and turn.human.stream is None
+    assert retired == [(turn.work_dir, container)]
+
+
+@pytest.mark.parametrize('cancel_accept', [False, True])
+def test_failed_websocket_accept_detaches_consumed_stream(monkeypatch, cancel_accept):
+    import asyncio
+    from manage.web import native_browser as route
+    from starlette.websockets import WebSocketState
+    stream = object()
+    detached = []
+    monkeypatch.setenv('ASSIST_PHONE_API_TOKEN', 'synthetic-token')
+    monkeypatch.setattr(route, '_thread_dir', lambda _tid: '/synthetic')
+    monkeypatch.setattr(route.hermes_display, 'attach', lambda *_args: stream)
+    monkeypatch.setattr(route.hermes_display, 'detach', lambda *_args: detached.append(_args[-1]))
+    async def scenario():
+        entered = asyncio.Event()
+        class Socket:
+            headers = {'authorization': 'Bearer synthetic-token', 'x-browser-attachment': 'token'}
+            client_state = application_state = WebSocketState.CONNECTING
+            async def accept(self):
+                entered.set()
+                if cancel_accept:
+                    await asyncio.Event().wait()
+                raise RuntimeError('fixture acceptance failed')
+            async def close(self, **kwargs):
+                self.application_state = WebSocketState.DISCONNECTED
+        task = asyncio.create_task(route.native_stream('thread', Socket()))
+        await asyncio.wait_for(entered.wait(), 1)
+        if cancel_accept:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel_accept else RuntimeError):
+            await task
+        assert detached == [stream]
+    asyncio.run(scenario())

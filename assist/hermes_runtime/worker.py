@@ -195,13 +195,13 @@ class _ProviderBridge(http.server.BaseHTTPRequestHandler):
                     self.wfile.flush()
 
 
-def _handoff_request(request, epoch):
-    """Notify the first resumed payload, even if native code assembled it earlier."""
+def _handoff_request(request, epoch, invocation):
+    """Notify this invocation's first resumed payload, including prepared calls."""
     if not epoch:
         return request, None
     from agent.prompt_builder import steer_user_row
 
-    text = (f"Human browser control returned (handoff {epoch}). The page, tabs or form "
+    text = (f"Human browser control returned (handoff {invocation}/{epoch}). The page, tabs or form "
             "state may have changed. Observe the current browser before further browser actions.")
     row = steer_user_row(text)
     if any(message.get("content") == row["content"] for message in request["messages"]):
@@ -215,6 +215,7 @@ def _register_boundaries(egress_tools=(), on_handoff=None):
     from hermes_cli.plugins import PluginContext, PluginManifest, _delivery_manager
 
     context = PluginContext(PluginManifest(name="assist-host", version="1"), _delivery_manager())
+    invocation = uuid.uuid4().hex
 
     def execution(request, next_call, **metadata):
         operation = uuid.uuid4().hex
@@ -222,7 +223,7 @@ def _register_boundaries(egress_tools=(), on_handoff=None):
                               "api_request_id": metadata.get("api_request_id"),
                               "session_id": metadata.get("session_id")})
         try:
-            replacement, event = _handoff_request(request, boundary["handoff_epoch"])
+            replacement, event = _handoff_request(request, boundary["handoff_epoch"], invocation)
             if event is not None and on_handoff is not None:
                 on_handoff(boundary["handoff_epoch"], event)
             return next_call(replacement)

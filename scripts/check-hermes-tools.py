@@ -73,7 +73,7 @@ saved_config["browser"]["chromium_args"] += (
 spec = importlib.util.spec_from_file_location("worker", "/opt/assist/hermes_worker.py")
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
-worker._register_boundaries = lambda *_args: None
+worker._register_boundaries = lambda *_args, **_kwargs: None
 results = []
 worker.control = lambda path, payload: results.append((path, payload))
 
