@@ -23,6 +23,20 @@ later changes.
 
 * Component key
 
+The phone dictation candidate adds *C27 Local CPU speech*. The authenticated
+=POST /api/v1/phone/dictation= route reads at most 30 seconds of 16 kHz mono
+signed 16-bit PCM under an upload deadline, then performs one serialized decode
+off the event loop through [[file:../manage/voice/dictation.py][dictation.py]]. It reuses the existing local-only
+CPU Whisper implementation in [[file:../manage/voice/speech.py][speech.py]] and its configured model path.
+The response includes native word timestamps and segment ends so a phone
+can release confirmed audio while holding up to five minutes without retaining
+a five-minute clip. Each request remains capped at 30 seconds. Audio stays in
+memory. Busy requests fail without a queue. This route creates
+no agent Run and does not call the shared language-model endpoint. Incremental
+agreement and ordinary text insertion belong to the phone client, outside this
+repository's boundary. This is candidate behavior awaiting speech qualification
+and deployment, not a change to the existing voice-call hardware pause.
+
 The overview shows request admission and execution. The second view shows the
 authority boundary around tools and external effects:
 
