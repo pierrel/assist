@@ -542,5 +542,6 @@ new takeover. During takeover, result publication waits so native cleanup
 cannot destroy the controlled browser.
 
 Isolated GUI validation established core same-browser input/Return continuity.
-Final input fidelity and candidate/composition GUI validation remain pending;
+A startup successor also established keyboard fidelity; final packaged and
+composition GUI validation remains pending;
 see [[file:../README.md][current validation boundaries]].
