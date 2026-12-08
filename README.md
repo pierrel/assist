@@ -168,6 +168,40 @@ where reliability is harder than with frontier APIs.
   existing direct-message reset behavior. This capability is available on the
   DeepAgents web path; it does not add browser tools to native engines.
 
+  **Pacing and failed navigation.** Agent navigation, clicks and fills share a
+  750 ms minimum interval after the previous input completes, across all live
+  pages. Host pre-dispatch pacing waits release the control locks and recheck authority
+  before dispatch. Observation and preflight have no artificial delay; human
+  controls do not use the agent timer. Pacing is not evidence that a site will
+  stop presenting challenges.
+
+  A thread retains at most 32 exact normalized hostname failure episodes outside
+  its mounted workspace, across browser generations. Schemes, ports and trailing
+  DNS dots share a hostname key; subdomains are not merged by a guessed public
+  suffix rule. One initial failed main-page navigation and one failed retry are
+  allowed, then further known-target attempts are refused for five minutes.
+  A valid longer `Retry-After` is honored, including on the first failure.
+  Successful main-page navigation clears an open failure episode; asset failures
+  and human navigation do not spend this allowance. Successful next-page visits
+  are not subject to a two-page quota.
+
+  A failed redirect charges its initiating hostname and observed failed final
+  hostname once each. Explicit opens, including new tabs, and exact observed
+  link destinations check the retained allowance before dispatch. This is an
+  agent retry allowance, not a network denylist: unobserved redirects,
+  JavaScript navigation and popups can reach a cooled destination. Observed
+  failures are accounted for, and guidance prohibits trying that destination
+  again via another URL or host. Automatic page traffic is not a general HTTP
+  request-rate bound. At memory capacity, a bounded
+  saturation deadline refuses untracked destinations rather than forgetting
+  their failures or evicting an active episode.
+
+  Refusals give the reason, remaining seconds, retry time and options to wait,
+  use another source or ask the user; no worker sleeps through a cooldown or
+  schedules an automatic retry. Human-verification challenges require prompt
+  live-control handoff and a fresh observation after Return. An uncertain
+  submission or other consequential effect must never be automatically repeated.
+
 - **Thread data and source links.** Managed threads keep host-owned text records
   in a SQLite datastore beside their description, outside the workspace. Host code
   writes non-source text records; the agent can get, list, and search records in

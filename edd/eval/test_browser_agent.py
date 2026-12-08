@@ -105,6 +105,11 @@ class _BrowserSite:
     def __init__(self, scenario, root):
         self.scenario = scenario
         self.root = Path(root)
+        self.threads_root = str(self.root)
+        self.thread_id = "synthetic"
+        self.work_dir = str(self.root / "domain")
+        Path(self.work_dir).mkdir(exist_ok=True)
+        (self.root / self.thread_id).mkdir(exist_ok=True)
         self.calls = []
         self.approved = False
         self.session_open = False

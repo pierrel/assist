@@ -436,6 +436,8 @@ def test_closed_pages_do_not_consume_concurrent_page_quota():
 
 
 def test_six_sequential_visits_reuse_one_page_and_invalidate_old_refs(monkeypatch):
+    from itertools import count
+    monkeypatch.setattr(runner, "monotonic", count(step=1).__next__)
     worker = BrowserWorker()
     worker.browser = object()
     worker.context = SimpleNamespace(new_page=lambda: _Page())
@@ -454,6 +456,8 @@ def test_six_sequential_visits_reuse_one_page_and_invalidate_old_refs(monkeypatc
 
 
 def test_five_page_limit_is_concurrent_and_close_releases_popup_slot(monkeypatch):
+    from itertools import count
+    monkeypatch.setattr(runner, "monotonic", count(step=1).__next__)
     worker = BrowserWorker()
     worker.browser = object()
     worker.context = SimpleNamespace(new_page=lambda: _Page())
@@ -569,3 +573,19 @@ def test_attached_browser_download_stays_in_existing_private_export_boundary(tmp
     info = worker.download_info("download-id")
     assert info == {"path": str(exports / "download-id"), "name": "fixture.txt", "size": 15}
     assert Path(info["path"]).read_bytes() == b"download-canary"
+
+
+
+def test_precommit_failure_does_not_charge_a_reused_pages_previous_host(monkeypatch):
+    worker = BrowserWorker()
+    worker.browser = object()
+    worker.context = object()
+    page = _Page()
+    page.url = "https://previous.test/"
+    worker.pages["page"] = page
+    def failed(*_args, **_kwargs):
+        raise RuntimeError("Synthetic precommit timeout")
+    monkeypatch.setattr(page, "goto", failed)
+    monkeypatch.setattr(worker, "_observe", lambda page_id: {"page_id": page_id, "url": page.url})
+    worker.open("https://FAILED.test./", reuse_page_id="page")
+    assert worker.navigation_results == [{"hosts":["failed.test"], "failed":True, "retry_after":0}]

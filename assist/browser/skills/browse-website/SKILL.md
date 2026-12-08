@@ -65,6 +65,28 @@ ordinary nonsecret text, use `browser_act(..., "fill", {"ref": "...", "text":
 "..."})`. Re-observe after a stale-target error. `browser_wait(page_id, role,
 name)` waits briefly for one named control. Popups return their own page ID.
 
+Agent inputs share a short pacing interval across tabs; observations and human
+controls do not use that timer. This is input pacing, not a way to defeat a
+site's verification or access policy.
+
+For a transient failed main-page navigation, one safe navigation retry is enough.
+Re-observing the same error page is not a new navigation. If retrying a safe GET,
+reuse the current page; successful visits to other pages are not retries. The
+host retains failed attempts across tabs and browser generations. It charges a
+failed redirect to its initiating hostname and observed failed destination.
+When a tool reports a cooldown or full retry memory, stop attempts, state the
+remaining wait, and use an available alternative or ask the user. Do not wait
+in a loop, repeatedly call browser_wait, or re-enter that failed destination
+through another URL, tab, or host. Respect a longer server Retry-After.
+Never repeat a submission or other external effect after an uncertain outcome.
+
+If a page asks for human verification, or a bot challenge leaves you unsure how
+to proceed, stop agent inputs and promptly call browser_handoff. Explain the
+human step needed and use the actual host-published control link described
+above. Do not click verification controls, repeatedly reload the challenge,
+claim it succeeded, or invent a link. After the user returns control, observe
+the current page before continuing.
+
 For a failed network request, preflight the exact origin to inspect current
 policy. Do not treat a failed asset
 as proof the requested page failed; report the page result and material missing
