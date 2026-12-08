@@ -439,8 +439,8 @@ def _thread_workspace(tid: str) -> dict[str, Any]:
     return workspace(state.MANAGER.thread_dir(tid), state.MANAGER.thread_default_working_dir(tid))
 
 
-def _thread_git_status(tid: str) -> dict[str, Any]:
-    """Sample the configured source's thread ref, not a cached tracking ref."""
+def _thread_git_status(tid: str, expected: str | None = None) -> dict[str, Any]:
+    """Sample source refs and optionally prove a confirmed commit is in main."""
     from assist.git_sync import GitSyncError, read_state
     from assist.local_git import LocalGit
 
@@ -450,6 +450,9 @@ def _thread_git_status(tid: str) -> dict[str, Any]:
         "published_revision": None, "state": "unavailable",
         "observed_at": None,
     }
+    if expected is not None:
+        result["merge_check"] = {"commit": expected, "main_revision": None,
+                                 "incorporated": None}
     try:
         binding = read_state(directory)
         if binding is None or binding["source"] not in state.DOMAINS:
@@ -460,6 +463,12 @@ def _thread_git_status(tid: str) -> dict[str, Any]:
         result.update(repo_key=_repo_key(binding["source"]), branch=branch)
         with LocalGit(binding["source"]) as repository:
             published = repository.remote_ref(branch)
+            if expected is not None:
+                main, published = repository.fetch(branch)
+                result["merge_check"] = {
+                    "commit": expected, "main_revision": main,
+                    "incorporated": repository.ancestor(expected, main),
+                }
         result.update(published_revision=published,
                       state="available" if published else "unpublished",
                       observed_at=datetime.now(timezone.utc).isoformat())
@@ -1447,11 +1456,14 @@ async def get_thread(tid: str) -> dict[str, Any]:
 
 
 @router.get("/threads/{tid}/git")
-async def get_thread_git(tid: str) -> dict[str, Any]:
+async def get_thread_git(tid: str, request: Request) -> dict[str, Any]:
+    expected = request.headers.get("x-assist-expected-commit")
+    if expected is not None and not re.fullmatch(r"[0-9a-f]{40}", expected):
+        raise HTTPException(status_code=422, detail="Confirmed Git commit is invalid")
     if not _GIT_STATUS_SLOTS.acquire(blocking=False):
         raise HTTPException(status_code=429, detail="Git status is already being checked")
     try:
-        return await anyio.to_thread.run_sync(_thread_git_status, tid)
+        return await anyio.to_thread.run_sync(_thread_git_status, tid, expected)
     finally:
         _GIT_STATUS_SLOTS.release()
 
