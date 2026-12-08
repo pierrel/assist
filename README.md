@@ -1755,6 +1755,9 @@ URLs are refused before any send; upgrade the phone journal transport before
 changing the host URL. Inbound ingestion and archive tools can be deployed first.
 The normal web profile exposes the `sms-history` skill and bounded search/read
 tools. Untrusted SMS-triage runs do not receive those tools.
+If private archive setup or access fails before a query, the tools report that
+history is unavailable and explain that changing search filters cannot repair
+that storage failure. A failed lookup is not evidence that no messages exist.
 
 Incoming subscription routing uses the original timezone-aware modem SMS source timestamp:
 only subscriptions created strictly before it can match. The inbound endpoint
