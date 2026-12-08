@@ -49,8 +49,31 @@ async def native_stream(tid: str, websocket: WebSocket):
         token = websocket.headers.get("x-browser-attachment", "")
         if not token or len(token) > 128:
             raise hermes_display.NativeDisplayUnavailable("Missing browser attachment")
-        stream = await run_in_threadpool(hermes_display.attach, threads._HERMES_RUNTIME, tid, token)
     except (HTTPException, hermes_display.NativeDisplayUnavailable):
+        await websocket.close(code=4403)
+        return
+    acquisition = asyncio.create_task(run_in_threadpool(
+        hermes_display.attach, threads._HERMES_RUNTIME, tid, token))
+    try:
+        stream = await asyncio.shield(acquisition)
+    except asyncio.CancelledError:
+        async def cleanup_acquisition():
+            try:
+                acquired = await asyncio.shield(acquisition)
+            except Exception:
+                return  # Failed attachment registered no stream.
+            await run_in_threadpool(hermes_display.detach, threads._HERMES_RUNTIME, tid, acquired)
+
+        cleanup = asyncio.create_task(cleanup_acquisition())
+        # Repeated request cancellation cannot abandon either cleanup await.
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                continue
+        cleanup.result()
+        raise
+    except hermes_display.NativeDisplayUnavailable:
         await websocket.close(code=4403)
         return
     io = None

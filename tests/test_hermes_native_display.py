@@ -355,3 +355,54 @@ def test_available_offer_rechecks_generation_under_lock(owned, monkeypatch, remo
         def __exit__(self, *_): pass
     manager.lock = RetiringGeneration()
     assert display.offer(manager, 'thread') is None
+
+
+@pytest.mark.parametrize('attachment_fails', [False, True])
+def test_cancel_during_attachment_drains_worker_result_despite_repeated_cancel(monkeypatch, attachment_fails):
+    import asyncio
+    from manage.web import native_browser as route
+    from starlette.websockets import WebSocketState
+    entered, release = threading.Event(), threading.Event()
+    draining, drained = threading.Event(), threading.Event()
+    stream = object()
+    detached = []
+    def attach(*_):
+        entered.set()
+        assert release.wait(3)
+        if attachment_fails:
+            raise display.NativeDisplayUnavailable('fixture attachment unavailable')
+        return stream
+    def detach(*args):
+        detached.append(args[-1])
+        draining.set()
+        assert drained.wait(3)
+    monkeypatch.setenv('ASSIST_PHONE_API_TOKEN', 'synthetic-token')
+    monkeypatch.setattr(route, '_thread_dir', lambda _tid: '/synthetic')
+    monkeypatch.setattr(route.hermes_display, 'attach', attach)
+    monkeypatch.setattr(route.hermes_display, 'detach', detach)
+    async def scenario():
+        class Socket:
+            headers = {'authorization': 'Bearer synthetic-token', 'x-browser-attachment': 'token'}
+            client_state = application_state = WebSocketState.CONNECTING
+            async def accept(self): pytest.fail('Cancelled acquisition cannot accept')
+            async def close(self, **kwargs):
+                self.application_state = WebSocketState.DISCONNECTED
+        task = asyncio.create_task(route.native_stream('thread', Socket()))
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            task.cancel()
+            await asyncio.sleep(0)  # Deliver cancellation before the second request.
+            task.cancel()
+            release.set()
+            if not attachment_fails:
+                assert await asyncio.to_thread(draining.wait, 1)
+                task.cancel()  # Cleanup itself cannot be abandoned either.
+            drained.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            assert detached == ([] if attachment_fails else [stream])
+        finally:
+            release.set()
+            drained.set()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(scenario())

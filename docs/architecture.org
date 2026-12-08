@@ -534,6 +534,9 @@ avoid this global runtime lock. Recording held work and publishing available
 offers still recheck the current owner or generation under the lock.
 Disconnect keeps human ownership; reopening explicitly replaces the viewer.
 An unsuccessful WebSocket acceptance still detaches its consumed stream.
+Cancellation during attachment waits for that worker's result and detaches
+the exact stream before finishing, even if cancellation is repeated. Human
+ownership stays held; an attachment failure without a stream needs no detach.
 Dedicated per-attachment stream workers keep indefinitely blocked RFB reads
 outside the shared HTTP worker pool used by Return and disconnect cleanup.
 Handback stamps an invocation-specific changed-screen event, so history from
