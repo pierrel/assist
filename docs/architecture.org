@@ -548,6 +548,10 @@ ownership stays held; an attachment failure without a stream needs no detach.
 The same exact-task drain protects normal disconnect and failed-acceptance
 cleanup while waiting for shared worker capacity. Repeated cancellation cannot
 abandon teardown; cleanup failures remain visible after the task settles.
+The shared WebSocket transport admits native RFB messages up to 64 KiB,
+matching the native handler and client. Voice still validates control messages
+at 4 KiB and PCM frames at exactly 640 bytes in its authenticated handler.
+The transport admission bound does not enlarge those voice application limits.
 Dedicated per-attachment stream workers keep indefinitely blocked RFB reads
 outside the shared HTTP worker pool used by Return and disconnect cleanup.
 Handback stamps an invocation-specific changed-screen event, so history from
