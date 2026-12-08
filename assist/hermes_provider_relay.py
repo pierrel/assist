@@ -57,7 +57,7 @@ class HermesProviderRelay:
 
     def __init__(self, directory: Path, upstream_url: str, api_key: str,
                  model: str, context_length: int, admitted, *, egress_tools=(), steering=None,
-                 extraction_allowed=None, container_mounts=()):
+                 extraction_allowed=None, container_mounts=(), on_text=None):
         endpoint = urlsplit(upstream_url)
         if (endpoint.scheme not in {"http", "https"}
                 or endpoint.hostname not in {"127.0.0.1", "::1", "localhost"}
@@ -68,6 +68,7 @@ class HermesProviderRelay:
         self.context_length, self.admitted = context_length, admitted
         self.egress_tools = {tool.__name__: tool for tool in egress_tools}
         self.steering = steering
+        self.on_text = on_text
         self.extraction_allowed = extraction_allowed
         self.container_mounts = tuple(os.path.realpath(path) for path in container_mounts)
         self.condition = threading.Condition()
@@ -133,6 +134,21 @@ class HermesProviderRelay:
         # parking. The callback rechecks the durable logical owner itself.
         tickets = self.steering(consumed) if self.steering is not None else []
         return {"messages": tickets if value.get("peek", True) else []}
+
+    def publish_text(self, value):
+        """Publish native public text only while this invocation owns admission."""
+        text = value.get("text")
+        if not isinstance(text, str):
+            raise HermesRelayError("Invalid native text")
+        if not self.admitted():
+            raise HermesRelayError("Native text does not own admission")
+        with self.condition:
+            if self.stopped or self.parked or self.result is not None:
+                raise HermesRelayError("Native text has ended")
+            # The sink only updates the bounded in-memory observation journal.
+            # Serialize it with stop so a retired worker cannot publish later.
+            if self.on_text is not None:
+                self.on_text(text)
 
     def request_pause(self) -> bool:
         """Close cooperative admission; report when native calls have drained."""
@@ -429,6 +445,8 @@ class _Handler(BaseHTTPRequestHandler):
             elif self.path == "/steering":
                 self._json(self.relay.steer(value))
                 return
+            elif self.path == "/text":
+                self.relay.publish_text(value)
             elif self.path == "/settled":
                 self.relay.settle(value.get("operation"))
             elif self.path == "/result":

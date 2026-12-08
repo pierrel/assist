@@ -140,3 +140,39 @@ def test_waiting_provider_rechecks_admission_after_relay_contention(tmp_path, mo
         relay.close()
         upstream.shutdown()
         upstream.server_close()
+
+
+def test_public_text_uses_real_control_transport_and_stops_with_its_owner(tmp_path):
+    from manage.web.run_stream import RunStreamJournal
+    journal = RunStreamJournal()
+    assert journal.reserve("a", "work") and journal.activate("a", "work")
+    admitted = True
+    relay = HermesProviderRelay(tmp_path, "http://127.0.0.1:1/v1", "fixture",
+        "fixture", 131072, lambda: admitted,
+        on_text=lambda text: journal.publish_delta("a", "work", text))
+    relay.start()
+    try:
+        with httpx.Client(transport=httpx.HTTPTransport(uds=str(relay.socket_path)),
+                          timeout=3, trust_env=False) as client:
+            def post(text):
+                return client.post("http://relay/text", json={"text": text})
+            assert post("First public text").status_code == 200
+            assert journal.read("a", "work")["deltas"][0]["text"] == "First public text"
+            assert journal.read("b", "work") is None
+            assert post({"reasoning": "private"}).status_code == 409
+            admitted = False
+            assert post("stale").status_code == 409
+            admitted = True
+            relay.parked = True
+            assert post("parked").status_code == 409
+            relay.parked = False
+            assert post(" after resume").status_code == 200
+            assert client.post("http://relay/result", json={"failed": False, "reply": "Final"}).status_code == 200
+            assert post("after final").status_code == 409
+            relay.result = None
+            relay.stop_admission()
+            assert post("after stop").status_code == 409
+        assert [d["text"] for d in journal.read("a", "work")["deltas"]] == [
+            "First public text", " after resume"]
+    finally:
+        relay.close()

@@ -10,7 +10,7 @@ digraph Boundaries {
         arrowsize=0.7];
 
   C6 [label="C6  Agent assembly\nhost graph + tool dispatch"];
-  C2 [label="C2  Trusted web client\nthread-scoped human viewer"];
+  C2 [label="C2  Web/API boundary\nthread streams + human control projection"];
   C8 [label="C8  Host authorities\ncontainer, browser, Git, grants"];
   C9 [label="C9  Durable thread state\nthread files + Git checkout",
       fillcolor="#fff4d7"];
@@ -33,10 +33,11 @@ digraph Boundaries {
 
   C25 -> C8 [label="existing lifecycle authority"];
   C25 -> C26 [label="start / model drain / resume / verified stop"];
-  C26 -> C24 [label="model + bound egress + native Tavily"];
+  C26 -> C24 [label="model + bound egress + native Tavily + public text"];
   C26 -> C13 [label="browser / terminal + configured SearXNG"];
   C24 -> C8 [label="existing egress approval authority"];
   C24 -> C12 [label="admitted exact generation only"];
+  C24 -> C2 [label="provisional public text via host Run journal", constraint=false];
   C24 -> C15 [label="fixed Tavily search / approved extract\nhost credential injected here"];
   C26 -> C9 [label="native history + workspace", style=dashed];
   C6 -> C10 [label="file / shell tool calls"];

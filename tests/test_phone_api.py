@@ -1045,7 +1045,8 @@ def test_phone_reservation_discards_on_replay_and_submission_failure(monkeypatch
     assert list(journal._entries) == [("thread-a", "prior-work")]
 
 
-def test_phone_create_reservation_is_active_but_initialization_stays_status_only(monkeypatch):
+@pytest.mark.parametrize("harness", ["deepagents", "hermes"])
+def test_phone_create_reservation_is_active_but_initialization_stays_status_only(monkeypatch, harness):
     journal = RunStreamJournal()
     monkeypatch.setattr(phone_api, "RUN_STREAMS", journal)
     monkeypatch.setattr(phone_api, "_create_and_submit",
@@ -1054,7 +1055,7 @@ def test_phone_create_reservation_is_active_but_initialization_stays_status_only
                             SimpleNamespace(id=kwargs["run_id"], work_id=kwargs["work_id"]), None, False))
 
     tid, run, _domain, replay, live_text = phone_api._reserve_create(
-        phone_api._CreateThread(message="start"), "a" * 16)
+        phone_api._CreateThread(message="start", harness=harness), "a" * 16)
     assert tid == phone_api._phone_thread_id("a" * 16) and not replay and live_text
     assert journal.read(tid, run.work_id) is not None
 

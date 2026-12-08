@@ -1031,11 +1031,11 @@ def _reserve_existing(tid: str, text: str, key: str) -> tuple[Any, bool, bool, b
     run_id = uuid.uuid4().hex
     work_id = uuid.uuid4().hex
     try:
-        is_pi_thread = threads._is_native_thread(tid)
+        supports_text = not threads._is_pi_thread(tid)
     except ThreadEngineError as error:
         raise HTTPException(status_code=409,
                             detail="Thread harness is unavailable") from error
-    reserved = not is_pi_thread and RUN_STREAMS.reserve(tid, work_id)
+    reserved = supports_text and RUN_STREAMS.reserve(tid, work_id)
     try:
         # A busy holder can see the durable follower as soon as its locked admission
         # returns.  Activate first, so every worker that can see that Run can publish.
@@ -1059,7 +1059,7 @@ def _reserve_create(body: _CreateThread, key: str) -> tuple[str, Any, str | None
     work_id = uuid.uuid4().hex
     # The final deterministic phone thread id is based on the idempotency key.
     tid = _phone_thread_id(key)
-    reserved = body.harness == "deepagents" and RUN_STREAMS.reserve(tid, work_id)
+    reserved = body.harness in {"deepagents", "hermes"} and RUN_STREAMS.reserve(tid, work_id)
     try:
         if reserved:
             RUN_STREAMS.activate(tid, work_id)

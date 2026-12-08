@@ -487,3 +487,24 @@ def test_relay_rejects_malformed_receipt_before_journal_access(tmp_path, value):
             relay.steer(value)
     finally:
         relay.close()
+
+
+@pytest.mark.parametrize("receipt_recovery", [False, True])
+def test_native_consumed_followups_release_stream_capacity_before_owner_finishes(
+        hermes_threads, monkeypatch, receipt_recovery):
+    from manage.web.run_stream import RunStreamJournal
+    journal = RunStreamJournal()
+    monkeypatch.setattr(threads, "RUN_STREAMS", journal)
+    tid, owner, followers = owner_and_followers(hermes_threads, count=4)
+    for follower in followers:
+        assert journal.reserve(tid, follower.work_id)
+        assert journal.activate(tid, follower.work_id)
+    assert not journal.reserve(tid, "next")
+    if receipt_recovery:
+        receipt_database(tid, owner, [run.id for run in followers])
+        threads._reconcile_hermes_steering(tid)
+    else:
+        assert threads._hermes_steering(owner, [run.id for run in followers]) == []
+    assert threads._runs().get(tid, owner.id).status == "running"
+    assert all(journal.read(tid, run.work_id)["terminal"] for run in followers)
+    assert journal.reserve(tid, "next")
