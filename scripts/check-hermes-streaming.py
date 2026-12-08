@@ -135,6 +135,10 @@ try:
     assert "PRIVATE" not in text and "<think>" not in text, text
     assert "Checking the note." in text and "The note is blue." in text, text
     assert len(requests) == 2, "Real native tool round did not complete"
+    tool_reply = next(m for m in requests[-1]["messages"]
+                      if m.get("role") == "tool" and m.get("tool_call_id") == "read-note")
+    tool_result = json.loads(tool_reply["content"])
+    assert not tool_result.get("error") and "blue" in tool_result["content"], tool_result
     assert relay.result == {"failed": False, "reply": "The note is blue."}, relay.result
     print(json.dumps({"status": "PASS", "early_text": "".join(d["text"] for d in early["deltas"]),
         "streamed_text": text, "final": relay.result, "provider_calls": len(requests),
