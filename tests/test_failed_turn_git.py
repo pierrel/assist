@@ -97,7 +97,7 @@ def test_failed_worker_commits_tracked_and_new_files(worker_workspace, monkeypat
         monkeypatch.setattr(threads, "read_thread_engine", lambda _directory: SimpleNamespace(name="hermes"))
         monkeypatch.setattr(threads, "HERMES_PREVIEW", SimpleNamespace(admits=lambda _engine: True))
         monkeypatch.setattr(threads, "_HERMES_RUNTIME", SimpleNamespace(
-            run_slice=fail, stop=lambda _tid: stopped.append(generation),
+            turns={}, run_slice=fail, stop=lambda _tid: stopped.append(generation),
             stop_work=lambda _tid, _work: (stopped.append(generation), True)[1],
             release_slice=lambda _tid: None))
     if engine == "child":
