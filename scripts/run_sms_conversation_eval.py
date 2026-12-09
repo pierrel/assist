@@ -1,4 +1,4 @@
-"""Run only synthetic SMS conversation evals without loading live app state.
+"""Run synthetic SMS tests or opt-in model evals without loading live app state.
 
 Model runs require --real and the caller's normal production admission wrapper.
 Only model connection settings survive; no dotenv or private application data is read.
@@ -80,13 +80,15 @@ def audit(event, values):
     elif event == 'socket.connect':
         target = urlsplit(model.get('ASSIST_MODEL_URL', ''))
         address = values[1]
-        if not args.real or not isinstance(address, tuple) or address[1] != (target.port or 80) or address[0] not in {target.hostname, '127.0.0.1', '::1'}:
+        if not args.real or not isinstance(address, tuple) or address[1] != (target.port or (443 if target.scheme == 'https' else 80)) or address[0] not in {target.hostname, '127.0.0.1', '::1'}:
             raise PermissionError('Only the explicitly admitted local model connection is allowed')
 sys.addaudithook(audit)
 print(f'Synthetic root: {root}', flush=True)
 import pytest
+# Parent eval conftest loads private dotenv; only this suite's local fixtures apply.
+test_dir = repo/('edd/eval' if args.real else 'tests')
 code = pytest.main(['-p', 'no:cacheprovider', '--log-file', str(root/'pytest.log'), '--basetemp', str(root/'pytest'),
-                    *pytest_args, 'edd/eval/test_sms_active_conversation.py'])
+                    '--confcutdir', str(test_dir), *pytest_args, str(test_dir/'test_sms_active_conversation.py')])
 assert not any(name.startswith('manage.web') for name in sys.modules)
 print('Isolation complete: no service globals or private application data; effects confined to scratch.', flush=True)
 raise SystemExit(code)
