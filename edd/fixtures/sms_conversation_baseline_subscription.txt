@@ -1,0 +1,1 @@
+For incoming replies: send_reply if available, else stage via send_sms (outbox; user approves on phone).
