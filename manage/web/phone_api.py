@@ -1837,6 +1837,12 @@ async def run_events(tid: str, run_id: str, request: Request) -> StreamingRespon
                     status, known_revision, known_observation_token = projection
                     known_thread_status = status["thread_status"]
                     reproject_terminal = False
+                if status["status"] in TERMINAL_STATUSES:
+                    # Terminal outcomes reconcile from canonical history, without
+                    # replaying stale provisional text into a freshly loaded view.
+                    yield _sse("status", status)
+                    yield _sse("terminal", status)
+                    return
                 if journal is not None and journal["attempt"] != attempt:
                     attempt = journal["attempt"]
                     seen_index = 0

@@ -988,12 +988,18 @@ def test_phone_run_events_replay_reset_delta_truncation_status_and_terminal(monk
     assert journal.publish_delta("thread-a", "work-a", "x") is not None
     assert journal.publish_delta("thread-a", "work-a", "y") is None
     monkeypatch.setattr(phone_api, "RUN_STREAMS", journal)
-    monkeypatch.setattr(phone_api, "_logical_status_with_revision_and_token", lambda tid, run_id: ({
-        "id": run_id, "thread_id": tid, "work_id": "work-a", "physical_run_id": "slice-a",
+    status = {
+        "id": "run-a", "thread_id": "thread-a", "work_id": "work-a", "physical_run_id": "slice-a",
+        "status": "running", "error": None, "updated_at": 1, "thread_status": "processing"}
+    monkeypatch.setattr(phone_api, "_logical_status_with_revision_and_token", lambda tid, run_id: (
+        dict(status), 0, "token"))
+    monkeypatch.setattr(phone_api, "_observation_status_with_revision_and_token", lambda *_args: ({
+        "id": "run-a", "thread_id": "thread-a", "work_id": "work-a", "physical_run_id": "slice-a",
         "status": "success", "error": None, "updated_at": 1, "thread_status": "ready"}, 0, "token"))
     monkeypatch.setattr(phone_api, "_open_observation", lambda *_args: True)
+    stages = iter(("processing", "ready"))
     monkeypatch.setattr(phone_api, "_observation_invalidation",
-                        lambda *_args: (0, "token", "ready"))
+                        lambda *_args: (0, "token", next(stages)))
 
     response = _client(monkeypatch).get(
         "/api/v1/phone/threads/thread-a/runs/run-a/events", headers=_auth())
@@ -1001,9 +1007,89 @@ def test_phone_run_events_replay_reset_delta_truncation_status_and_terminal(monk
     assert response.status_code == 200
     assert [line.removeprefix("event: ") for line in response.text.splitlines()
             if line.startswith("event: ")] == [
-                "assistant-reset", "assistant-delta", "assistant-truncated", "status", "terminal"]
+                "assistant-reset", "assistant-delta", "assistant-truncated", "status", "status", "terminal"]
     assert all(line.startswith("data: {") for line in response.text.splitlines()
                if line.startswith("data: "))
+
+
+@pytest.mark.parametrize("complete_after_projection", [False, True])
+@pytest.mark.parametrize("outcome", ["success", "error", "timeout", "interrupted", "cancelled"])
+def test_completed_native_refresh_does_not_replay_committed_text(
+        tmp_path, monkeypatch, complete_after_projection, outcome):
+    """A multi-turn snapshot and a stale observer never expose final text twice."""
+    from assist.thread_engine import write_new_thread_engine
+    history = phone_api._thread_history
+    messages = phone_api._thread_messages
+    service, scheduled = _real_run_admission(tmp_path, monkeypatch)
+    write_new_thread_engine(str(tmp_path / "thread-a"), "hermes")
+    monkeypatch.setattr(phone_api, "_thread_history", history)
+    monkeypatch.setattr(phone_api, "_thread_messages", messages)
+    monkeypatch.setattr(phone_api, "read_thread_engine",
+                        lambda _: SimpleNamespace(name="hermes"))
+    journal = RunStreamJournal()
+    monkeypatch.setattr(phone_api, "RUN_STREAMS", journal)
+    prior_turns = [(f"Prior request {i}: café 🐟\nline two", f"Prior answer {i}: αβ\nline two")
+                   for i in range(4)]
+    for prompt, answer in [*prior_turns, ("Read the note", "The note is blue.")]:
+        run = service.create("thread-a", "general-agent", prompt)
+        service.transition("thread-a", run.id, "running")
+        assert journal.reserve("thread-a", run.work_id)
+        assert journal.activate("thread-a", run.work_id)
+        journal.publish_delta("thread-a", run.work_id, answer)
+        if not complete_after_projection or prompt != "Read the note":
+            service.transition("thread-a", run.id,
+                               outcome if prompt == "Read the note" else "success", result=answer)
+            journal.finish("thread-a", run.work_id)
+    if complete_after_projection:
+        original = phone_api._logical_status_with_revision_and_token
+
+        def complete_after_read(tid, run_id):
+            projection = original(tid, run_id)
+            service.transition(tid, run_id, outcome, result="The note is blue.")
+            journal.finish(tid, run.work_id)
+            return projection
+
+        monkeypatch.setattr(phone_api, "_logical_status_with_revision_and_token",
+                            complete_after_read)
+    client = _client(monkeypatch)
+    for _ in range(3):
+        response = client.get(
+            f"/api/v1/phone/threads/thread-a/runs/{run.id}/events", headers=_auth())
+        assert response.status_code == 200
+        assert [line for line in response.text.splitlines() if line.startswith("event:")] == [
+            "event: status", "event: terminal"]
+        snapshot = client.get("/api/v1/phone/threads/thread-a", headers=_auth()).json()
+        expected = [text for turn in prior_turns for text in turn] + ["Read the note"]
+        if outcome == "success":
+            expected.append("The note is blue.")
+        assert [item["text"] for item in snapshot["messages"]] == expected
+    assert len(service.list("thread-a")) == 5
+    assert not scheduled  # Observation never submits or dispatches another turn.
+
+
+@pytest.mark.parametrize("harness", ["deepagents", "hermes"])
+def test_approval_refresh_keeps_its_provisional_text(tmp_path, monkeypatch, harness):
+    """A parked approval is not a completed answer, even with a closed journal."""
+    service, scheduled = _real_run_admission(tmp_path, monkeypatch)
+    monkeypatch.setattr(phone_api, "read_thread_engine",
+                        lambda _: SimpleNamespace(name=harness))
+    run = service.create("thread-a", "general-agent", "Read the note")
+    service.transition("thread-a", run.id, "running")
+    service.transition("thread-a", run.id, "awaiting_approval")
+    journal = RunStreamJournal()
+    assert journal.reserve("thread-a", run.work_id)
+    assert journal.activate("thread-a", run.work_id)
+    journal.publish_delta("thread-a", run.work_id, "Please review café 🐟.\n")
+    journal.finish("thread-a", run.work_id)
+    monkeypatch.setattr(phone_api, "RUN_STREAMS", journal)
+    for _ in range(2):
+        response = _client(monkeypatch).get(
+            f"/api/v1/phone/threads/thread-a/runs/{run.id}/events", headers=_auth())
+        assert [line for line in response.text.splitlines() if line.startswith("event:")] == [
+            "event: assistant-reset", "event: assistant-delta", "event: status", "event: terminal"]
+        assert '"status":"awaiting_approval"' in response.text
+    assert len(service.list("thread-a")) == 1
+    assert not scheduled
 
 
 def test_phone_run_events_reports_the_bounded_route_timeout(monkeypatch):
