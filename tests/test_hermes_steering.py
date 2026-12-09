@@ -487,3 +487,49 @@ def test_relay_rejects_malformed_receipt_before_journal_access(tmp_path, value):
             relay.steer(value)
     finally:
         relay.close()
+
+
+@pytest.mark.parametrize("receipt_recovery", [False, True])
+def test_native_consumed_followups_release_stream_capacity_before_owner_finishes(
+        hermes_threads, monkeypatch, receipt_recovery):
+    from manage.web.run_stream import RunStreamJournal
+    journal = RunStreamJournal()
+    monkeypatch.setattr(threads, "RUN_STREAMS", journal)
+    tid, owner, followers = owner_and_followers(hermes_threads, count=4)
+    for follower in followers:
+        assert journal.reserve(tid, follower.work_id)
+        assert journal.activate(tid, follower.work_id)
+    assert not journal.reserve(tid, "next")
+    if receipt_recovery:
+        receipt_database(tid, owner, [run.id for run in followers])
+        threads._reconcile_hermes_steering(tid)
+    else:
+        assert threads._hermes_steering(owner, [run.id for run in followers]) == []
+    assert threads._runs().get(tid, owner.id).status == "running"
+    assert all(journal.read(tid, run.work_id)["terminal"] for run in followers)
+    assert journal.reserve(tid, "next")
+
+
+@pytest.mark.parametrize("status", ["running", "interrupted"])
+def test_stale_pending_followup_notification_keeps_active_logical_stream(
+        hermes_threads, monkeypatch, status):
+    """A stale dispatcher reads actual current Run state before retiring text."""
+    from manage.web.run_stream import RunStreamJournal
+    journal = RunStreamJournal()
+    monkeypatch.setattr(threads, "RUN_STREAMS", journal)
+    tid, owner, followers = owner_and_followers(hermes_threads, count=1)
+    stale_pending = followers[0]
+    service = threads._runs()
+    service.transition(tid, owner.id, "success", result="Original work finished")
+    current = service.claim(tid, stale_pending.id)
+    assert journal.reserve(tid, current.work_id) and journal.activate(tid, current.work_id)
+    journal.publish_delta(tid, current.work_id, "before stale dispatch")
+    if status == "interrupted":
+        service.transition(tid, current.id, "interrupted")
+        threads._create_run(tid, None, resume=True, work_id=current.work_id,
+                           user_event_id=current.user_event_id, pending_text=current.text)
+    threads._execute_hermes_run(stale_pending, user_priority=False)
+    assert service.get(tid, current.id).status == status
+    assert not journal.read(tid, current.work_id)["terminal"]
+    assert journal.publish_delta(tid, current.work_id, " after stale dispatch") == {
+        "attempt": 1, "index": 2, "text": " after stale dispatch"}

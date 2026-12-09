@@ -46,7 +46,7 @@ class HermesRuntimeManager:
         self.retired: set[str] = set()
 
     def _start(self, run, work_dir, agent_dir, thread_scope, admitted, egress_tools, steering=None,
-               extraction_allowed=None):
+               extraction_allowed=None, on_text=None):
         model = self.model_config()
         # Unix socket paths are limited to 108 bytes. Keep this private,
         # ephemeral mount independent of the user's potentially long root.
@@ -54,7 +54,7 @@ class HermesRuntimeManager:
         try:
             relay = HermesProviderRelay(directory, model.url, model.api_key, model.model,
                                         model.context_len, admitted, egress_tools=egress_tools,
-                                        steering=steering, extraction_allowed=extraction_allowed,
+                                        steering=steering, extraction_allowed=extraction_allowed, on_text=on_text,
                                         # Other threads mount their own files as the same UID.
                                         container_mounts=(thread_scope[0], work_dir, agent_dir,
                                             os.path.join(os.path.dirname(work_dir), "tmp")))
@@ -125,7 +125,7 @@ class HermesRuntimeManager:
             raise
 
     def run_slice(self, run, *, work_dir, agent_dir, thread_scope, handle, admitted,
-                  egress_tools=(), steering=None, extraction_allowed=None):
+                  egress_tools=(), steering=None, extraction_allowed=None, on_text=None):
         """Execute or resume the same worker under the current queue handle."""
         with self.lock:
             turn = self.turns.get(run.thread_id)
@@ -136,11 +136,12 @@ class HermesRuntimeManager:
                 # Serialize registration and Docker creation with retirement;
                 # stop cannot finish while a late generation is still starting.
                 turn = self._start(run, work_dir, agent_dir, thread_scope, admitted, egress_tools,
-                                   steering, extraction_allowed)
+                                   steering, extraction_allowed, on_text)
         if not fresh:
             if turn.work_id != run.work_id or not run.resume or not turn.paused:
                 raise HermesRuntimeError("Native Hermes invocation does not match this successor")
             turn.relay.admitted = lambda: self._provider_admitted(turn, admitted)
+            turn.relay.on_text = on_text
             turn.relay.steering = steering
             turn.relay.extraction_allowed = extraction_allowed
             if self.sandboxes.current_container(work_dir) is not turn.backend.container:

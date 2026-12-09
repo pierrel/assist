@@ -547,3 +547,36 @@ def test_stale_pending_notification_that_acquires_slot_does_not_release_native_w
     threads._execute_hermes_run(stale, user_priority=False)
     assert threads._runs().get(tid, stale.id).status == "interrupted"
     assert queue.current_handle() is None
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_native_dispatch_streams_provisionally_then_finishes_once(hermes_threads, monkeypatch, fails):
+    from assist.hermes_runtime import HermesRuntimeError
+    from assist.thread_queue import ThreadAffinityQueue
+    from manage.web.run_stream import RunStreamJournal
+    journal = RunStreamJournal()
+    monkeypatch.setattr(threads, "RUN_STREAMS", journal)
+    monkeypatch.setattr(threads, "THREAD_QUEUE", ThreadAffinityQueue())
+    hermes_threads.set_enabled(True)
+    tid = threads.MANAGER.reserve_visible("hermes")
+    threads._create_empty_pi_workspace(tid)
+    run = threads._create_run(tid, "Describe the note")
+
+    def native(current, **kwargs):
+        kwargs["on_text"]("Checking the note.")
+        assert journal.read(tid, current.work_id)["deltas"][0]["text"] == "Checking the note."
+        assert threads._runs().get(tid, current.id).status == "running"
+        assert [m["role"] for m in threads._hermes_messages(tid)] == ["user"]
+        if fails:
+            raise HermesRuntimeError("Synthetic native failure")
+        kwargs["on_text"]("\n\nThe note is blue.")
+        return "The note is blue."
+
+    monkeypatch.setattr(threads._HERMES_RUNTIME, "run_slice", native)
+    threads._execute_hermes_run(run, user_priority=False)
+    assert journal.read(tid, run.work_id)["terminal"]
+    assert journal.publish_delta(tid, run.work_id, "stale") is None
+    history = threads._hermes_messages(tid)
+    assistants = [m["content"] for m in history if m["role"] == "assistant"]
+    assert assistants == ([] if fails else ["The note is blue."])
+    assert threads._runs().get(tid, run.id).status == ("error" if fails else "success")

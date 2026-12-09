@@ -268,6 +268,12 @@ Snapshot reads and background probes do not clear notifications.
   browser or phone-API threads; Deep Agents remains the default. The pinned whole
   Hermes runtime owns its prompts, conversation, skills, memory and joined helpers.
   Assist owns the existing queue, Run authority, sandbox and Git publication.
+  Phone and desktop clients show native public assistant text as it arrives,
+  through the existing bounded Run event stream. Reopening a running thread
+  replays retained text; scheduler handoffs keep the same logical stream.
+  Reasoning remains private. Final history uses the native completed reply once;
+  interim commentary is provisional and disappears when that reply loads.
+  A full or lost process-local journal falls back to status and final history.
   When another thread waits, Hermes uses healthy native hooks to wait for active
   foreground tool/model calls to finish and block new native boundaries. A joined
   helper's parent wait can span the handoff while the child parks. Hook failures cannot grant
@@ -426,7 +432,18 @@ docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
 ```
 
 Run the focused steering compatibility check and the full native capability
-check on every Hermes upgrade. Steering deliberately wraps the pinned private
+check on every Hermes upgrade. Public streaming uses native
+`run_conversation(stream_callback=...)` (without subscribing to reasoning or
+raw display callbacks). Its deterministic proof uses a scripted loopback provider,
+split reasoning tags and a real native file-tool round:
+
+```bash
+docker run --init --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
+  -v "$PWD:/candidate:ro" assist-hermes-runtime \
+  /candidate/scripts/check-hermes-streaming.py
+```
+
+Steering deliberately wraps the pinned private
 session flush because Hermes exposes no public post-commit callback. The focused
 check uses the actual packaged agent, ticket drain, formatter and SessionDB to
 verify True/False/None flush results, persistence markers and durable receipt

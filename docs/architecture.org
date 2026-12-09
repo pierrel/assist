@@ -430,6 +430,14 @@ their explicit summary handoff creates an independent Deep Agents thread.
   hooks do not grant authority. Native RPC deadlines remain native, while the
   existing Run bounds total active lifetime. C13 denies the direct host-model
   exception to native and unattributed clients.
+  C26's public =run_conversation(stream_callback=...)= sends provisional text
+  through this same private transport to C2's bounded =RUN_STREAMS= journal.
+  The relay checks current admission and serializes journal publication with
+  retirement. No reasoning or raw display callback is connected. C2 replays the
+  same logical work across scheduler successors; terminal history still comes
+  only from C3's completed native reply, replacing provisional commentary.
+  Phone/desktop use the existing reset/delta/terminal SSE protocol without a
+  harness-specific client path. A missing/full journal remains status-only.
   Native Tavily requests use C26's loopback bridge and this private transport.
   Only bounded POST search/extract operations reach the fixed HTTPS provider;
   the container cannot select a destination, credential, arbitrary header or API

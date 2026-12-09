@@ -358,7 +358,8 @@ def main(request_path: str) -> None:
         steering = _Steering(agent, request.get("work_id"))
         try:
             result = agent.run_conversation(request["prompt"], conversation_history=history,
-                                            system_message=request.get("system_message"))
+                                            system_message=request.get("system_message"),
+                                            stream_callback=lambda text: control("/text", {"text": text}))
         finally:
             steering.finish()
         # Pinned native review completion and title-thread registries provide

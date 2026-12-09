@@ -3235,13 +3235,24 @@ def _hermes_steering(run: Run, consumed=()) -> list[dict]:
         service = _runs()
         runs = service.list(run.thread_id)
         browser_authority.execution_sequence(runs, run.id)
-        return offer_followups(service, run, _runs_before_browser_reset(runs), consumed)
+        tickets = offer_followups(service, run, _runs_before_browser_reset(runs), consumed)
+        _finish_consumed_hermes_streams(service, run.thread_id)
+        return tickets
 
 
 def _reconcile_hermes_steering(tid: str) -> None:
     """Close native-commit/host-ack crash gaps before a targeted fallback runs."""
     with _RUN_ADMISSION_LOCK:
-        reconcile_receipts(_runs(), tid, MANAGER.thread_agent_dir(tid))
+        service = _runs()
+        reconcile_receipts(service, tid, MANAGER.thread_agent_dir(tid))
+        _finish_consumed_hermes_streams(service, tid)
+
+
+def _finish_consumed_hermes_streams(service, tid: str) -> None:
+    """Retire observation capacity for follow-ups delivered without dispatch."""
+    for item in service.list(tid):
+        if item.status == "success" and item.consumed_by:
+            RUN_STREAMS.finish(tid, item.work_id)
 
 
 def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
@@ -3258,10 +3269,13 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                 _runs().claim(tid, run.id)
                 _runs().transition(tid, run.id, "error", error=message)
             _set_status(tid, "error", error=message, pending_message=run.text)
+            RUN_STREAMS.finish(tid, run.work_id)
             _dispatch_pending_after(tid, run.id)
             return
         run = _runs().get(tid, run.id)
         if run.status != "pending":
+            if run.status in {"success", "error", "cancelled"}:
+                RUN_STREAMS.finish(tid, run.work_id)
             _dispatch_pending_after(tid, run.id)
             return
     if run.status != "pending":
@@ -3285,6 +3299,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                 _set_status(tid, "error", error="Hermes was interrupted; retained files need review")
                 recovered = True
         if recovered:
+            RUN_STREAMS.finish(tid, current.work_id)
             _dispatch_pending_after(tid, current.id)
         return
     dispatch_followers = True
@@ -3338,6 +3353,8 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                         return
                     run = _runs().claim(tid, run.id)
                     claimed = True
+                if RUN_STREAMS.reserve(tid, run.work_id):
+                    RUN_STREAMS.activate(tid, run.work_id)
                 if not HERMES_PREVIEW.admits("hermes"):
                     raise HermesRuntimeError("Hermes preview is unavailable")
                 thread_dir = MANAGER.thread_dir(tid)
@@ -3363,6 +3380,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                 reply = _HERMES_RUNTIME.run_slice(
                     run, work_dir=work_dir, agent_dir=MANAGER.thread_agent_dir(tid),
                     thread_scope=(MANAGER.root_dir, tid), handle=handle, admitted=admitted,
+                    on_text=lambda text: _publish_phone_text(tid, run.work_id, text),
                     steering=lambda consumed: _hermes_steering(run, consumed),
                     extraction_allowed=lambda host, port: (
                         host in EGRESS_BASE_HOSTS or EGRESS_STORE is not None and any(
@@ -3445,6 +3463,9 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
         dispatch_followers = True
     finally:
         git_scope.close()
+        current = _runs().get(tid, run.id)
+        if current.status in {"success", "error", "cancelled"}:
+            RUN_STREAMS.finish(tid, current.work_id)
         if dispatch_followers:
             _dispatch_pending_after(tid, run.id)
 
