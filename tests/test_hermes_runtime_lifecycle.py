@@ -42,7 +42,8 @@ def test_fresh_backend_discards_only_retired_display_socket_before_worker(tmp_pa
         monkeypatch.setattr(hermes_runtime, 'HermesProviderRelay', Relay)
         manager = HermesRuntimeManager(sandbox_manager=SimpleNamespace(get_hermes_sandbox_backend=backend),
             model_config=lambda: SimpleNamespace(url='http://127.0.0.1:9',api_key='synthetic',model='synthetic',context_len=4096))
-        run = SimpleNamespace(thread_id='synthetic',work_id='work',id='run',text='Read a local file',rider=None)
+        run = SimpleNamespace(thread_id='synthetic',work_id='work',id='run',text='Read a local file',rider=None,
+                              origin='manual-web')
         if not backend_available:
             with pytest.raises(hermes_runtime.HermesRuntimeError, match='sandbox is unavailable'):
                 manager._start(run,str(tmp_path),str(agent),('synthetic-root','synthetic'),lambda:False,())
