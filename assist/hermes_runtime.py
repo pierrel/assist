@@ -103,6 +103,10 @@ class HermesRuntimeManager:
                 thread_scope=thread_scope, owner_run_id=run.id, tz=(run.rider or {}).get("tz"))
             if turn.backend is None:
                 raise HermesRuntimeError("Hermes sandbox is unavailable")
+            # The predecessor is retired and this fresh generation has not run
+            # its worker. An old socket node is not a current display offer.
+            if turn.screen_path.is_socket():
+                turn.screen_path.unlink()
 
             def execute():
                 try:

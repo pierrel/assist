@@ -384,6 +384,11 @@ def main(request_path: str) -> None:
     threading.Thread(target=bridge.serve_forever, name="hermes-provider", daemon=True).start()
     database = SessionDB(Path(os.environ["HERMES_HOME"]) / "session.db")
     try:
+        if "browser" in request.get("toolsets", ()) and not request.get("title_only"):
+            # Fresh generations must publish their owned desktop before any
+            # terminal GUI work can reuse stale state from the saved profile.
+            from tools.bot_desktop import runtime as desktop_runtime
+            desktop_runtime.start()
         # Native compression can rotate the persisted session. Resolve its tip
         # even after close() has ended it, before loading or appending a turn.
         session_id = database.get_compression_tip(request["session_id"])

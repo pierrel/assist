@@ -511,6 +511,14 @@ source-specific views.
 
 * Native Hermes browser takeover
 
+After admitting a fresh generation, C25 removes its predecessor's stale RFB
+socket node before starting the worker. For browser-enabled work, the worker
+starts the supported native desktop before constructing the agent. This
+publishes the owned display environment for terminal GUI commands as well as
+browser tools. Native PID, lease and memory guards remain in force; a desktop
+startup failure fails that initialization. Browser-disabled and title-only work
+skip this startup. Existing generations are never adopted or restarted here.
+
 The phone snapshot projects =native_browser= only for a live retained Hermes
 invocation with its private RFB socket. Its generation is the exact container
 ID. [[file:../manage/web/native_browser.py][native_browser.py]] authenticates
