@@ -8,6 +8,12 @@ from assist import hermes_display as display
 from assist.hermes_runtime import _Turn, HermesRuntimeManager
 
 
+def take_over(manager):
+    pending = display.control(manager, 'thread', 'takeover', 'generation')
+    assert pending['state'] == 'pending' and pending['attachment'] is None
+    return display.control(manager, 'thread', 'status', 'generation', pending['viewer'])
+
+
 @pytest.fixture
 def owned(tmp_path, monkeypatch):
     events = []
@@ -33,7 +39,7 @@ def owned(tmp_path, monkeypatch):
 
 def test_return_drains_input_before_release_and_lost_ack_retry_is_safe(owned):
     manager, turn, events = owned
-    first = display.control(manager, 'thread', 'takeover', 'generation')
+    first = take_over(manager)
     display.attach(manager, 'thread', first['attachment'])
     run = SimpleNamespace(id='other-run', thread_id='thread')
     assert display.defer(manager, run)
@@ -47,13 +53,37 @@ def test_return_drains_input_before_release_and_lost_ack_retry_is_safe(owned):
     assert [event[0] for event in events].count('release') == 1
 
 
+@pytest.mark.parametrize('reopen', [False, True])
+def test_failed_acquisition_keeps_acknowledged_viewer_able_to_return(owned, monkeypatch, reopen):
+    manager, turn, events = owned
+    command = display.native_command
+    def unavailable(turn, action, **values):
+        if action == 'acquire':
+            raise display.NativeDisplayUnavailable('Native browser screen is unavailable')
+        return command(turn, action, **values)
+    monkeypatch.setattr(display, 'native_command', unavailable)
+    if reopen:
+        turn.paused = False
+        previous = display.control(manager, 'thread', 'takeover', 'generation')
+        turn.paused = True
+        with pytest.raises(display.NativeDisplayUnavailable, match='screen is unavailable'):
+            display.control(manager, 'thread', 'status', 'generation', previous['viewer'])
+    pending = display.control(manager, 'thread', 'takeover', 'generation')
+    assert pending['state'] == 'pending' and pending['viewer'] == turn.human.viewer
+    with pytest.raises(display.NativeDisplayUnavailable, match='screen is unavailable'):
+        display.control(manager, 'thread', 'status', 'generation', pending['viewer'])
+    assert display.control(manager, 'thread', 'return', 'generation', pending['viewer'])['state'] == 'returned'
+    assert turn.human is None
+    assert events[-1] == ('release', {'viewer': pending['viewer'], 'epoch': None})
+
+
 def test_reopening_evicts_old_viewer_and_consumed_attachment(owned):
     manager, turn, events = owned
-    first = display.control(manager, 'thread', 'takeover', 'generation')
+    first = take_over(manager)
     display.attach(manager, 'thread', first['attachment'])
     with pytest.raises(display.NativeDisplayUnavailable):
         display.attach(manager, 'thread', first['attachment'])
-    second = display.control(manager, 'thread', 'takeover', 'generation')
+    second = take_over(manager)
     assert second['viewer'] != first['viewer']
     assert any(event[0] == 'drained' for event in events)
     with pytest.raises(display.NativeDisplayUnavailable):
@@ -73,7 +103,7 @@ def test_generation_and_finished_fences_precede_native_calls(owned):
 
 def test_expired_attachment_cannot_open_native_stream(owned, monkeypatch):
     manager, turn, events = owned
-    first = display.control(manager, 'thread', 'takeover', 'generation')
+    first = take_over(manager)
     turn.human.attachment_at -= 31
     with pytest.raises(display.NativeDisplayUnavailable):
         display.attach(manager, 'thread', first['attachment'])
@@ -161,7 +191,7 @@ def test_failed_retirement_revokes_offer_control_and_unredeemed_attachment(owned
     def unavailable_cleanup(*_args):
         raise RuntimeError('fixture stop unconfirmed')
     manager.sandboxes = SimpleNamespace(cleanup_verified=unavailable_cleanup)
-    first = display.control(manager, 'thread', 'takeover', 'generation')
+    first = take_over(manager)
     assert display.offer(manager, 'thread') is not None
     with pytest.raises(RuntimeError, match='fixture stop unconfirmed'):
         manager.stop('thread')
@@ -496,7 +526,7 @@ def test_wait_timeout_and_takeover_share_exact_generation_fence(owned, monkeypat
     def takeover():
         competing.set()
         try:
-            outcomes.append(display.control(manager, 'thread', 'takeover', 'generation')['state'])
+            outcomes.append(take_over(manager)['state'])
         except display.NativeDisplayUnavailable:
             outcomes.append('retired')
     def timeout():

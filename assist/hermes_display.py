@@ -129,6 +129,9 @@ def control(runtime, tid, action, generation, viewer=None):
             turn.relay.request_pause(human=True)
             turn.human = HumanControl(held_runs=waiting)
             turn.returned_viewer = None
+            # Give the client its owner token before fallible acquisition, so
+            # an acquisition failure does not lose its Return identity.
+            return {"state": "pending", "viewer": turn.human.viewer, "attachment": None}
         human = turn.human
         if (human is None or viewer is None and action != "takeover"
                 or viewer is not None and not hmac.compare_digest(viewer, human.viewer)):

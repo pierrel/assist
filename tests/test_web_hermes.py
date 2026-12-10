@@ -601,7 +601,8 @@ def test_human_takeover_cannot_lose_retained_generation_to_queued_successor_time
  with acquire('other-thread'):
   worker=threading.Thread(target=threads._execute_hermes_run,args=(run,),kwargs={'user_priority':False});worker.start();assert queued.wait(2)
   if takeover_human:
-   takeover=hermes_display.control(runtime,tid,'takeover','generation');assert takeover['state']=='human'
+   takeover=hermes_display.control(runtime,tid,'takeover','generation');assert takeover['state']=='pending'
+   assert hermes_display.control(runtime,tid,'status','generation',takeover['viewer'])['state']=='human'
   assert not q.request_pause(tid)
   if outcome=='returned':
    assert submitted.wait(2)

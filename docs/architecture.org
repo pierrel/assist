@@ -518,6 +518,9 @@ control and WSS with the existing phone bearer before resolving a thread.
 [[file:../assist/hermes_display.py][hermes_display.py]] parks C25/C24, retains
 the same browser and issues a single-use attachment with a 30-second redemption
 window. That window does not limit the human session.
+Initial takeover acknowledges the pending viewer token before native acquisition.
+The existing status poll acquires the lease, so a failed acquisition still leaves
+that viewer able to request Return with its acknowledged identity.
 
 The fixed [[file:../assist/hermes_runtime/display.py][container helper]] uses
 stock Bot Desktop lease and =RfbClientFilter=. The browser stays inside C26's
