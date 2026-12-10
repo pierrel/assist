@@ -8,18 +8,29 @@ from assist.hermes_runtime import HermesRuntimeManager
 from assist.thread_queue import ThreadAffinityQueue
 
 
-@pytest.mark.parametrize('backend_available', [False, True])
-def test_fresh_backend_discards_only_retired_display_socket_before_worker(tmp_path, monkeypatch, backend_available):
+@pytest.mark.parametrize('backend_available,redirect', [(False,None),(True,None),(True,'hermes'),(True,'bot-desktop'),(True,'leaf')])
+def test_fresh_backend_discards_only_retired_display_socket_before_worker(tmp_path, monkeypatch, backend_available, redirect):
     import socket
     import tempfile
     from pathlib import Path
     from assist import hermes_runtime
     with tempfile.TemporaryDirectory(prefix='native-profile-') as directory:
-        agent = Path(directory)
+        agent = Path(directory) / 'agent'
+        agent.mkdir()
+        foreign = Path(directory) / 'foreign'
+        foreign.mkdir()
+        if redirect == 'hermes':
+            (agent / 'hermes').symlink_to(foreign, target_is_directory=True)
+        elif redirect == 'bot-desktop':
+            (agent / 'hermes').mkdir()
+            (agent / 'hermes/bot-desktop').symlink_to(foreign, target_is_directory=True)
         screen = agent / 'hermes/bot-desktop/rfb.sock'
-        screen.parent.mkdir(parents=True)
+        screen.parent.mkdir(parents=True, exist_ok=True)
+        target = foreign / 'rfb.sock' if redirect == 'leaf' else screen.resolve()
         with socket.socket(socket.AF_UNIX) as stale:
-            stale.bind(str(screen))
+            stale.bind(str(target))
+        if redirect == 'leaf':
+            screen.symlink_to(target)
         assert screen.is_socket()
         events = []
         class API:
@@ -40,7 +51,8 @@ def test_fresh_backend_discards_only_retired_display_socket_before_worker(tmp_pa
             def stop_admission(self): pass
             def close(self): pass
         monkeypatch.setattr(hermes_runtime, 'HermesProviderRelay', Relay)
-        manager = HermesRuntimeManager(sandbox_manager=SimpleNamespace(get_hermes_sandbox_backend=backend),
+        manager = HermesRuntimeManager(sandbox_manager=SimpleNamespace(get_hermes_sandbox_backend=backend,
+            cleanup_verified=lambda *_a: events.append(('backend stopped',True))),
             model_config=lambda: SimpleNamespace(url='http://127.0.0.1:9',api_key='synthetic',model='synthetic',context_len=4096))
         run = SimpleNamespace(thread_id='synthetic',work_id='work',id='run',text='Read a local file',rider=None,
                               origin='manual-web')
@@ -48,6 +60,16 @@ def test_fresh_backend_discards_only_retired_display_socket_before_worker(tmp_pa
             with pytest.raises(hermes_runtime.HermesRuntimeError, match='sandbox is unavailable'):
                 manager._start(run,str(tmp_path),str(agent),('synthetic-root','synthetic'),lambda:False,())
             assert screen.is_socket() and not events
+        elif redirect:
+            try:
+                with pytest.raises((OSError, hermes_runtime.HermesRuntimeError)):
+                    manager._start(run,str(tmp_path),str(agent),('synthetic-root','synthetic'),lambda:False,())
+            finally:
+                assert target.is_socket(), 'A redirected foreign socket must survive'
+            assert screen.is_socket()
+            assert events == [('backend stopped',True)] and not manager.turns
+            from assist import hermes_display
+            assert hermes_display.offer(manager, 'synthetic') is None
         else:
             turn = manager._start(run,str(tmp_path),str(agent),('synthetic-root','synthetic'),lambda:False,())
             assert turn.finished.wait(2) and turn.error is None
@@ -56,6 +78,20 @@ def test_fresh_backend_discards_only_retired_display_socket_before_worker(tmp_pa
             manager.turns.clear()
             import shutil
             shutil.rmtree(turn.control_dir)
+
+
+def test_retired_socket_cleanup_accepts_missing_fresh_profile_and_preserves_leaf_symlink(tmp_path):
+    from assist.hermes_runtime import _discard_retired_display_socket
+    _discard_retired_display_socket(tmp_path)
+    desktop = tmp_path / 'hermes/bot-desktop'
+    desktop.mkdir(parents=True)
+    _discard_retired_display_socket(tmp_path)
+    foreign = tmp_path / 'foreign'
+    foreign.write_text('preserve')
+    (desktop / 'rfb.sock').symlink_to(foreign)
+    with pytest.raises(RuntimeError, match='cannot be a symbolic link'):
+        _discard_retired_display_socket(tmp_path)
+    assert (desktop / 'rfb.sock').is_symlink() and foreign.read_text() == 'preserve'
 
 
 def test_paused_proof_serializes_retirement_before_competitor_admission(tmp_path):

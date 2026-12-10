@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import tempfile
 import threading
 
@@ -18,6 +19,30 @@ from assist.thread_queue import ThreadHoldExpired, ThreadPauseRequested
 
 class HermesRuntimeError(RuntimeError):
     pass
+
+
+def _discard_retired_display_socket(agent_dir):
+    """Unlink only a socket below this admitted root without following symlinks."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(agent_dir, flags)
+    try:
+        for component in ("hermes", "bot-desktop"):
+            try:
+                child = os.open(component, flags, dir_fd=directory)
+            except FileNotFoundError:
+                return
+            os.close(directory)
+            directory = child
+        try:
+            node = os.stat("rfb.sock", dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(node.st_mode):
+            raise HermesRuntimeError("Native desktop socket cannot be a symbolic link")
+        if stat.S_ISSOCK(node.st_mode):
+            os.unlink("rfb.sock", dir_fd=directory)
+    finally:
+        os.close(directory)
 
 
 @dataclass
@@ -105,8 +130,7 @@ class HermesRuntimeManager:
                 raise HermesRuntimeError("Hermes sandbox is unavailable")
             # The predecessor is retired and this fresh generation has not run
             # its worker. An old socket node is not a current display offer.
-            if turn.screen_path.is_socket():
-                turn.screen_path.unlink()
+            _discard_retired_display_socket(agent_dir)
 
             def execute():
                 try:
