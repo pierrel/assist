@@ -140,3 +140,29 @@ def test_waiting_provider_rechecks_admission_after_relay_contention(tmp_path, mo
         relay.close()
         upstream.shutdown()
         upstream.server_close()
+
+
+def test_human_return_discards_entire_old_plan_until_fresh_model_observation(tmp_path):
+    relay = HermesProviderRelay(tmp_path, 'http://127.0.0.1:1/v1', 'fixture',
+                                'fixture', 4096, lambda: True)
+    try:
+        model = {'operation': 'old-model', 'kind': 'model',
+                 'session_id': 'parent', 'api_request_id': 'old-plan'}
+        assert relay.boundary(model)
+        relay.settle('old-model')
+        relay.request_pause(human=True)
+        stale = {'operation': 'tool-1', 'kind': 'tool', 'handoff_sensitive': True,
+                 'session_id': 'parent', 'api_request_id': 'old-plan'}
+        assert not relay.boundary(stale)
+        relay.confirm_parked()
+        relay.resume()
+        # A second tool in the same native batch may arrive after handback.
+        # It must not execute a plan made before the human changed the page.
+        assert not relay.boundary({**stale, 'operation': 'tool-2'})
+        assert relay.boundary({**model, 'operation': 'new-model', 'api_request_id': 'new-plan'})
+        relay.settle('new-model')
+        assert not relay.boundary({**stale, 'operation': 'tool-3'})
+        assert relay.boundary({**stale, 'operation': 'tool-4', 'api_request_id': 'new-plan'})
+        relay.settle('tool-4')
+    finally:
+        relay.close()

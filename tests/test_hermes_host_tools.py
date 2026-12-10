@@ -87,7 +87,9 @@ def test_only_native_operations_and_fields_reach_fixed_upstream(web_relay):
 @pytest.mark.parametrize("body,status", [(b'not-json', 200), (b'x' * (2 * 1024 * 1024 + 1), 200),
                                          (b'{"detail":"host-only-canary"}', 500), (b'{}', 302),
                                          (b'[]', 200), (b'{}', 200),
-                                         (b'{"detail":"host-only-cana\\u0072y"}', 500)])
+                                         (b'{"detail":"host-only-cana\\u0072y"}', 500)],
+                         ids=["invalid-json", "oversized-body", "literal-key-reflection",
+                              "redirect", "array-response", "incomplete-object", "escaped-key-reflection"])
 def test_invalid_oversized_redirect_and_key_reflection_never_reach_worker(web_relay, body, status):
     relay, client, state, _ = web_relay
     state.update(body=body, status=status)

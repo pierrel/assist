@@ -195,17 +195,38 @@ class _ProviderBridge(http.server.BaseHTTPRequestHandler):
                     self.wfile.flush()
 
 
-def _register_boundaries(egress_tools=()):
+def _handoff_request(request, epoch, invocation):
+    """Notify this invocation's first resumed payload, including prepared calls."""
+    if not epoch:
+        return request, None
+    from agent.prompt_builder import steer_user_row
+
+    text = (f"Human browser control returned (handoff {invocation}/{epoch}). The page, tabs or form "
+            "state may have changed. Observe the current browser before further browser actions.")
+    row = steer_user_row(text)
+    if any(message.get("content") == row["content"] for message in request["messages"]):
+        return request, None
+    # Provider wire rows omit native display metadata.
+    message = {"role": row["role"], "content": row["content"]}
+    return {**request, "messages": [*request["messages"], message]}, text
+
+
+def _register_boundaries(egress_tools=(), on_handoff=None):
     from hermes_cli.plugins import PluginContext, PluginManifest, _delivery_manager
 
     context = PluginContext(PluginManifest(name="assist-host", version="1"), _delivery_manager())
+    invocation = uuid.uuid4().hex
 
     def execution(request, next_call, **metadata):
         operation = uuid.uuid4().hex
-        control("/boundary", {"operation": operation, "kind": "model",
+        boundary = control("/boundary", {"operation": operation, "kind": "model",
+                              "api_request_id": metadata.get("api_request_id"),
                               "session_id": metadata.get("session_id")})
         try:
-            return next_call(request)
+            replacement, event = _handoff_request(request, boundary["handoff_epoch"], invocation)
+            if event is not None and on_handoff is not None:
+                on_handoff(boundary["handoff_epoch"], event)
+            return next_call(replacement)
         finally:
             control("/settled", {"operation": operation})
 
@@ -219,8 +240,13 @@ def _register_boundaries(egress_tools=()):
 
     def tool(tool_name, args, next_call, **metadata):
         operation = uuid.uuid4().hex
-        control("/boundary", {"operation": operation, "kind": "tool", "tool": tool_name,
+        accepted = control("/boundary", {"operation": operation, "kind": "tool", "tool": tool_name,
+                              "handoff_sensitive": True,
+                              "api_request_id": metadata.get("api_request_id"),
                               "session_id": metadata.get("session_id")})
+        if not accepted["accepted"]:
+            return json.dumps({"code": "human_has_control", "error":
+                "Human browser control changed. Observe the current page after handback before acting."})
         try:
             return next_call(args)
         finally:
@@ -281,7 +307,8 @@ def main(request_path: str) -> None:
         # Native Chromium stays container-local and uses the same attributed egress
         # route as shell tools. Its CDP client reaches loopback independently.
         browser = config.setdefault("browser", {})
-        browser.update(cloud_provider="local", cdp_url="", engine="auto")
+        browser.update(cloud_provider="local", cdp_url="", engine="auto", headed=True)
+        config.setdefault("bot_desktop", {}).update(auto_start=True, idle_stop_minutes=0)
         chromium_args = browser.get("chromium_args") or []
         if isinstance(chromium_args, str):
             chromium_args = chromium_args.replace("\n", ",").split(",")
@@ -335,12 +362,33 @@ def main(request_path: str) -> None:
     from hermes_state import SessionDB
     from tools.delegate_tool_config import gateway_delegation_inline_scope
     from agent import title_generator
+    from tools.bot_desktop import lease as desktop_lease
 
-    _register_boundaries(request.get("egress_tools", ()))
+    # Only a fresh managed generation starts this worker. Its predecessor was
+    # stopped before admission; an orphaned on-disk human lease cannot survive it.
+    desktop_lease.release()
+
+    agent = None
+    handoff_lock = threading.Lock()
+    queued_handoff = 0
+
+    def handoff(epoch, text):
+        nonlocal queued_handoff
+        with handoff_lock:
+            # The wire replacement covers the current prepared call. Native
+            # steering queues the same event for its ordinary history drain.
+            if epoch > queued_handoff and agent is not None and agent.steer(text):
+                queued_handoff = epoch
+
+    _register_boundaries(request.get("egress_tools", ()), on_handoff=handoff)
     threading.Thread(target=bridge.serve_forever, name="hermes-provider", daemon=True).start()
     database = SessionDB(Path(os.environ["HERMES_HOME"]) / "session.db")
-    agent = None
     try:
+        if "browser" in request.get("toolsets", ()) and not request.get("title_only"):
+            # Fresh generations must publish their owned desktop before any
+            # terminal GUI work can reuse stale state from the saved profile.
+            from tools.bot_desktop import runtime as desktop_runtime
+            desktop_runtime.start()
         # Native compression can rotate the persisted session. Resolve its tip
         # even after close() has ended it, before loading or appending a turn.
         session_id = database.get_compression_tip(request["session_id"])

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import tempfile
 import threading
 
@@ -18,6 +19,30 @@ from assist.thread_queue import ThreadHoldExpired, ThreadPauseRequested
 
 class HermesRuntimeError(RuntimeError):
     pass
+
+
+def _discard_retired_display_socket(agent_dir):
+    """Unlink only a socket below this admitted root without following symlinks."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(agent_dir, flags)
+    try:
+        for component in ("hermes", "bot-desktop"):
+            try:
+                child = os.open(component, flags, dir_fd=directory)
+            except FileNotFoundError:
+                return
+            os.close(directory)
+            directory = child
+        try:
+            node = os.stat("rfb.sock", dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(node.st_mode):
+            raise HermesRuntimeError("Native desktop socket cannot be a symbolic link")
+        if stat.S_ISSOCK(node.st_mode):
+            os.unlink("rfb.sock", dir_fd=directory)
+    finally:
+        os.close(directory)
 
 
 @dataclass
@@ -33,6 +58,9 @@ class _Turn:
     error: Exception | None = None
     diagnostic: bytes = b""
     paused: bool = False
+    screen_path: Path | None = None
+    human: object = None
+    returned_viewer: str | None = None
 
 
 class HermesRuntimeManager:
@@ -62,6 +90,7 @@ class HermesRuntimeManager:
             shutil.rmtree(directory)
             raise
         turn = _Turn(run.work_id, work_dir, directory, relay, run.id, thread_scope)
+        turn.screen_path = Path(agent_dir) / "hermes" / "bot-desktop" / "rfb.sock"
         relay.admitted = lambda: self._provider_admitted(turn, admitted)
         with self.lock:
             if run.thread_id in self.turns or run.thread_id in self.retired:
@@ -99,6 +128,9 @@ class HermesRuntimeManager:
                 thread_scope=thread_scope, owner_run_id=run.id, tz=(run.rider or {}).get("tz"))
             if turn.backend is None:
                 raise HermesRuntimeError("Hermes sandbox is unavailable")
+            # The predecessor is retired and this fresh generation has not run
+            # its worker. An old socket node is not a current display offer.
+            _discard_retired_display_socket(agent_dir)
 
             def execute():
                 try:
@@ -137,16 +169,18 @@ class HermesRuntimeManager:
                 # stop cannot finish while a late generation is still starting.
                 turn = self._start(run, work_dir, agent_dir, thread_scope, admitted, egress_tools,
                                    steering, extraction_allowed)
-        if not fresh:
-            if turn.work_id != run.work_id or not run.resume or not turn.paused:
-                raise HermesRuntimeError("Native Hermes invocation does not match this successor")
-            turn.relay.admitted = lambda: self._provider_admitted(turn, admitted)
-            turn.relay.steering = steering
-            turn.relay.extraction_allowed = extraction_allowed
-            if self.sandboxes.current_container(work_dir) is not turn.backend.container:
-                raise HermesRuntimeError("Retained Hermes generation changed")
-            turn.relay.resume()
-            turn.paused = False
+            if not fresh:
+                if turn.work_id != run.work_id or not run.resume or not turn.paused:
+                    raise HermesRuntimeError("Native Hermes invocation does not match this successor")
+                turn.relay.admitted = lambda: self._provider_admitted(turn, admitted)
+                turn.relay.steering = steering
+                turn.relay.extraction_allowed = extraction_allowed
+                if self.sandboxes.current_container(work_dir) is not turn.backend.container:
+                    raise HermesRuntimeError("Retained Hermes generation changed")
+                if turn.human is not None:
+                    raise ThreadPauseRequested()
+                turn.relay.resume()
+                turn.paused = False
         while True:
             if handle.expired or turn.relay.stopped or not admitted():
                 self.stop(run.thread_id)
@@ -242,11 +276,22 @@ class HermesRuntimeManager:
             if turn is None:
                 return
             turn.relay.stop_admission()
+            if turn.human is not None and turn.human.stream is not None:
+                try:
+                    turn.human.stream.close()
+                except Exception:
+                    # Exact container retirement also proves this helper stopped.
+                    if turn.backend is None:
+                        raise
+                else:
+                    turn.human.stream = None
             if turn.backend is not None:
                 self.sandboxes.cleanup_verified(turn.work_dir, turn.backend.container)
                 # Preserve completed teardown if relay drain needs another attempt.
                 turn.backend = None
                 turn.paused = False
+                if turn.human is not None:
+                    turn.human.stream = None
             turn.relay.close()
             self.turns.pop(thread_id, None)
             shutil.rmtree(turn.control_dir)

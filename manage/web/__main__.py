@@ -12,7 +12,6 @@ import os
 import uvicorn
 
 from manage.web.state import ROOT
-from manage.voice.wire import MAX_WS_MESSAGE_BYTES
 from assist.control_api import control_config
 
 
@@ -63,7 +62,8 @@ if __name__ == "__main__":
         port=port,
         log_level="info",
         reload=False,
-        ws_max_size=MAX_WS_MESSAGE_BYTES,
+        # Admit native RFB frames; voice validates its own smaller message limits.
+        ws_max_size=64 * 1024,
         ws_per_message_deflate=False,
         **ssl_kwargs,
     ))

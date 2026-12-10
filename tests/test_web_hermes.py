@@ -145,7 +145,7 @@ def test_queue_admission_failure_stops_only_matching_work_before_terminal_or_dis
     tid = threads.MANAGER.reserve_visible("hermes")
     run = threads._create_run(tid, None, resume=True, pending_text="Retained work")
     runtime = HermesRuntimeManager()
-    runtime.turns[tid] = SimpleNamespace(work_id=run.work_id if same_work else "unrelated-work", paused=True)
+    runtime.turns[tid] = SimpleNamespace(human=None, work_id=run.work_id if same_work else "unrelated-work", paused=True)
     events = []
     def stopped(_tid):
         assert threads._runs().get(tid, run.id).status == "running"
@@ -207,7 +207,7 @@ def test_failed_parking_proof_then_verified_stop_releases_model_slot(hermes_thre
         cleanup_verified=lambda _work, generation: stopped.append(generation)))
     control = tmp_path / "private-control"
     control.mkdir()
-    manager.turns[tid] = SimpleNamespace(work_id=run.work_id, work_dir="fixture", paused=True,
+    manager.turns[tid] = SimpleNamespace(human=None, work_id=run.work_id, work_dir="fixture", paused=True,
         backend=SimpleNamespace(container=container), control_dir=control,
         relay=SimpleNamespace(parked=False, connections={},
                               stop_admission=lambda: None, close=lambda: None))
@@ -266,7 +266,7 @@ def test_duplicate_running_native_notification_does_not_interrupt_live_work(
     service.claim(tid, run.id)
     runtime = HermesRuntimeManager()
     if retained:
-        runtime.turns[tid] = SimpleNamespace(work_id=run.work_id)
+        runtime.turns[tid] = SimpleNamespace(human=None, work_id=run.work_id)
     queue = ThreadAffinityQueue()
     monkeypatch.setattr(threads, "_HERMES_RUNTIME", runtime)
     monkeypatch.setattr(threads, "THREAD_QUEUE", queue)
@@ -314,7 +314,7 @@ def test_duplicate_recovery_does_not_wait_on_runtime_teardown_lock(hermes_thread
     run = threads._create_run(tid, "Still retained")
     threads._runs().claim(tid, run.id)
     runtime = HermesRuntimeManager()
-    runtime.turns[tid] = SimpleNamespace(work_id=run.work_id)
+    runtime.turns[tid] = SimpleNamespace(human=None, work_id=run.work_id)
     monkeypatch.setattr(threads, "_HERMES_RUNTIME", runtime)
     done = threading.Event()
     errors = []
@@ -391,7 +391,7 @@ def test_recovered_relay_drain_failure_releases_exact_model_slot(
             raise RuntimeError("fixture provider drain unconfirmed")
 
     manager = HermesRuntimeManager()
-    manager.turns[tid] = SimpleNamespace(work_id=run.work_id, work_dir=work_dir, paused=True,
+    manager.turns[tid] = SimpleNamespace(human=None, work_id=run.work_id, work_dir=work_dir, paused=True,
         backend=SimpleNamespace(container=container), control_dir=control,
         relay=SimpleNamespace(stop_admission=lambda: None, close=close))
 
@@ -448,7 +448,7 @@ def test_first_message_cleanup_failure_preserves_running_head_and_pending_follow
     container = SimpleNamespace(id="private-generation", kill=unconfirmed)
     monkeypatch.setattr(SandboxManager, "_containers", {work_dir: container})
     manager = HermesRuntimeManager()
-    manager.turns[tid] = SimpleNamespace(work_id=first.work_id, work_dir=work_dir, paused=False,
+    manager.turns[tid] = SimpleNamespace(human=None, work_id=first.work_id, work_dir=work_dir, paused=False,
         backend=SimpleNamespace(container=container), control_dir=control,
         relay=SimpleNamespace(stop_admission=lambda: None, close=drain))
     manager.run_slice = lambda *_args, **_kwargs: unconfirmed()
@@ -504,7 +504,7 @@ def test_stale_pending_notification_timeout_cannot_stop_claimed_live_work(
     stale = threads._create_run(tid, "Keep working on the note")
     queue = ThreadAffinityQueue(wait_timeout_s=0.02)
     runtime = HermesRuntimeManager()
-    runtime.turns[tid] = SimpleNamespace(work_id=stale.work_id)
+    runtime.turns[tid] = SimpleNamespace(human=None, work_id=stale.work_id)
     stops, dispatches, errors = [], [], []
     runtime.stop = lambda _tid: stops.append(_tid)
     monkeypatch.setattr(threads, "THREAD_QUEUE", queue)
@@ -547,3 +547,124 @@ def test_stale_pending_notification_that_acquires_slot_does_not_release_native_w
     threads._execute_hermes_run(stale, user_priority=False)
     assert threads._runs().get(tid, stale.id).status == "interrupted"
     assert queue.current_handle() is None
+
+
+@pytest.mark.parametrize('outcome', ['none', 'held', 'returned', 'cancelled'])
+def test_human_takeover_cannot_lose_retained_generation_to_queued_successor_timeout(hermes_threads,monkeypatch,tmp_path,outcome):
+ import threading,json
+ from contextlib import contextmanager
+ from types import SimpleNamespace
+ from assist.hermes_runtime import HermesRuntimeManager,_Turn
+ from assist import hermes_display
+ from assist.thread_queue import ThreadAffinityQueue
+ takeover_human = outcome != 'none'
+ hermes_threads.set_enabled(True)
+ tid=threads.MANAGER.reserve_visible('hermes')
+ run=threads._create_run(tid,None,resume=True,pending_text='Retained work')
+ runtime=HermesRuntimeManager();events=[]
+ relay=SimpleNamespace(stopped=False,result=None,parked=True,human_epoch=1,handoff_epoch=0,condition=threading.Condition(),request_pause=lambda **_:None,stop_admission=lambda:events.append('native admission stopped'),close=lambda:events.append('relay closed'))
+ control=tmp_path/'native-control';control.mkdir()
+ turn=_Turn(run.work_id,str(tmp_path),control,relay,run.id,(str(tmp_path),tid));turn.paused=True;turn.backend=SimpleNamespace(container=SimpleNamespace(id='generation'));runtime.turns[tid]=turn
+ monkeypatch.setattr(runtime.sandboxes,'cleanup_verified',lambda *_:events.append('exact native container retired'))
+ monkeypatch.setattr(hermes_display,'native_command',lambda _t,action,**_k:{'lease':{'epoch':1,'holder':'agent' if action=='release' else 'human'}})
+ scheduler=threads._ResumeScheduler()
+ scheduler.submit(run.id,tid)
+ assert scheduler._q.get()['run_id']==run.id  # The current scheduler wake is already dequeued.
+ submitted,unwind=threading.Event(),threading.Event()
+ observed_wake=[]
+ real_submit=scheduler.submit
+ if outcome=='returned':
+  def submit_while_unwinding(rid,thread_id):
+   real_submit(rid,thread_id)
+   submitted.set()
+   assert unwind.wait(2)
+  monkeypatch.setattr(scheduler,'submit',submit_while_unwinding)
+ monkeypatch.setattr(threads,'_RESUME_SCHEDULER',scheduler)
+ original_stop=hermes_display.stop_waiting_work
+ def decide(runtime,run):
+  result=original_stop(runtime,run)
+  if result is None and outcome=='returned':
+   hermes_display.control(runtime,tid,'return','generation',turn.human.viewer)
+  elif result is None and outcome=='cancelled':
+   threads._runs().cancel(tid,run.id)
+   runtime.stop_work(tid,run.work_id)
+  return result
+ monkeypatch.setattr(hermes_display,'stop_waiting_work',decide)
+ monkeypatch.setattr(threads,'_HERMES_RUNTIME',runtime)
+ q=ThreadAffinityQueue();acquire=q.acquire;queued=threading.Event()
+ @contextmanager
+ def bounded(*args,**kw):
+  kw['wait_timeout_s']=.2;kw['on_state_change']=lambda stage: queued.set() if stage=='queued' else None
+  with acquire(*args,**kw) as handle:yield handle
+ monkeypatch.setattr(q,'acquire',bounded);monkeypatch.setattr(threads,'THREAD_QUEUE',q)
+ assert not hermes_display.defer(runtime,run)
+ with acquire('other-thread'):
+  worker=threading.Thread(target=threads._execute_hermes_run,args=(run,),kwargs={'user_priority':False});worker.start();assert queued.wait(2)
+  if takeover_human:
+   takeover=hermes_display.control(runtime,tid,'takeover','generation');assert takeover['state']=='pending'
+   assert hermes_display.control(runtime,tid,'status','generation',takeover['viewer'])['state']=='human'
+  assert not q.request_pause(tid)
+  if outcome=='returned':
+   assert submitted.wait(2)
+   assert worker.is_alive()
+   observed_wake.append(scheduler._q.get())
+   assert threads._runs().get(tid,run.id).status=='pending'
+   unwind.set()
+  worker.join(2);assert not worker.is_alive()
+ current=threads._runs().get(tid,run.id)
+ if outcome=='none':
+  assert current.status=='error' and tid not in runtime.turns
+ elif outcome=='cancelled':
+  assert current.status=='cancelled' and tid not in runtime.turns
+  assert not scheduler._q._queued
+ else:
+  assert current.status=='pending' and current.id==run.id and current.active_ms==run.active_ms
+  assert runtime.turns[tid] is turn
+  if outcome=='held':
+   assert (run.id,tid) in turn.human.held_runs
+   returned=hermes_display.control(runtime,tid,'return','generation',turn.human.viewer)
+   assert returned['waiting']==[(run.id,tid)]
+   for rid,thread_id in returned['waiting']:scheduler.submit(rid,thread_id)
+  assert (observed_wake[0] if observed_wake else scheduler._q.get())['run_id']==run.id
+  assert turn.human is None
+
+
+def test_timeout_claim_still_fences_duplicate_while_runtime_decision_waits(
+        hermes_threads, monkeypatch, tmp_path):
+    import threading
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from assist import hermes_display as display
+    from assist.hermes_runtime import HermesRuntimeManager
+    from assist.thread_queue import ThreadAffinityQueue
+    tid = threads.MANAGER.reserve_visible('hermes')
+    run = threads._create_run(tid, None, resume=True, pending_text='Retained work')
+    runtime = HermesRuntimeManager()
+    turn = SimpleNamespace(work_id=run.work_id, human=SimpleNamespace(held_runs={}))
+    runtime.turns[tid] = turn
+    queue = ThreadAffinityQueue(wait_timeout_s=.02)
+    entered = threading.Event()
+    original = display.stop_waiting_work
+    decisions = []
+    def decide(*args):
+        decisions.append(True)
+        entered.set()
+        return original(*args)
+    monkeypatch.setattr(display, 'stop_waiting_work', decide)
+    monkeypatch.setattr(threads, '_HERMES_RUNTIME', runtime)
+    monkeypatch.setattr(threads, 'THREAD_QUEUE', queue)
+    with queue.acquire('other-thread'), runtime.lock:
+        worker = threading.Thread(target=threads._execute_hermes_run,
+                                  args=(run,), kwargs={'user_priority':False})
+        worker.start()
+        assert entered.wait(2)
+        assert threads._runs().get(tid, run.id).status == 'running'
+        duplicate = threading.Thread(target=threads._execute_hermes_run,
+                                     args=(run,), kwargs={'user_priority':False})
+        duplicate.start()
+        duplicate.join(2)
+        assert not duplicate.is_alive() and decisions == [True]
+    worker.join(2)
+    assert not worker.is_alive()
+    assert threads._runs().get(tid, run.id).status == 'pending'
+    assert turn.human.held_runs == {(run.id, tid):None}

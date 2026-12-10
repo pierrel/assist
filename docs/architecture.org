@@ -461,8 +461,9 @@ their explicit summary handoff creates an independent Deep Agents thread.
   C26 temporarily selects native keyed Tavily search/extract
   without keyless fallback/rescue; current SearXNG upstream rate limits and
   CAPTCHAs motivate this temporary dependency (exit criteria in roadmap.org).
-  Native Chromium and browser/terminal reading remain available through C13. No separate native browser lifecycle or human-control
-  adapter is introduced. The default native window is 1365×900; input helpers
+  Native Chromium and browser/terminal reading remain available through C13.
+  The takeover adapter below reuses its native browser lifecycle and lease.
+  The default native window is 1365×900; input helpers
   remain native, without a minimum action-spacing guarantee.
   C10 passes C13 a trusted exact local search authority only when it is distinct
   from the configured local model authority. This is part of C13's replacement
@@ -507,3 +508,88 @@ those workflows or external client internals. The component names describe
 current responsibilities. The linked browser view describes this branch's
 implemented compatibility delta; separately deployed features need their own
 source-specific views.
+
+* Native Hermes browser takeover
+
+After admitting a fresh generation, C25 removes its predecessor's stale RFB
+socket node using directory handles that refuse symlinks, before starting the
+worker. For browser-enabled work, the worker starts the supported native desktop
+before constructing the agent. This
+publishes the owned display environment for terminal GUI commands as well as
+browser tools. Native PID, lease and memory guards remain in force; a desktop
+startup failure fails that initialization. Browser-disabled and title-only work
+skip this startup. Existing generations are never adopted or restarted here.
+
+The phone snapshot projects =native_browser= only for a live retained Hermes
+invocation with its private RFB socket. Its generation is the exact container
+ID. [[file:../manage/web/native_browser.py][native_browser.py]] authenticates
+control and WSS with the existing phone bearer before resolving a thread.
+[[file:../assist/hermes_display.py][hermes_display.py]] parks C25/C24, retains
+the same browser and issues a single-use attachment with a 30-second redemption
+window. That window does not limit the human session.
+Initial takeover acknowledges the pending viewer token before native acquisition.
+The existing status poll acquires the lease, so a failed acquisition still leaves
+that viewer able to request Return with its acknowledged identity.
+
+The fixed [[file:../assist/hermes_runtime/display.py][container helper]] uses
+stock Bot Desktop lease and =RfbClientFilter=. The browser stays inside C26's
+native shared profile and Unix RFB socket; no additional network listener or
+shell command is selected by the client. Normal native tool boundaries must
+settle before the human lease is acquired. Return closes and proves the exact
+stream helper stopped before releasing the native lease and waking held Runs.
+It conditionally releases the current viewer even if acquisition committed
+without an acknowledgment, and requires confirmed agent ownership before
+waking work. Retained worker resume shares the takeover lock, so model
+admission cannot resume through a concurrent human acquisition.
+A retained successor already waiting for the model slot can outlive takeover.
+On queue-wait timeout the existing validation and claim fence still excludes
+stale duplicate dispatch. The runtime's exact-work lock then chooses retirement
+or human deferral. Deferral restores that same Run to pending outside the
+runtime lock; this briefly passes through running without starting execution.
+It then registers the held Run, or submits it normally if Return already won.
+No journal operation runs under the runtime lock. Explicit cancellation and
+hard stops retain unconditional exact-work teardown.
+Dispatch without a human holder and snapshots without a native generation
+avoid this global runtime lock. Recording held work and publishing available
+offers still recheck the current owner or generation under the lock.
+Disconnect keeps human ownership; reopening explicitly replaces the viewer.
+An unsuccessful WebSocket acceptance still detaches its consumed stream.
+Cancellation during attachment waits for that worker's result and detaches
+the exact stream before finishing, even if cancellation is repeated. Human
+ownership stays held; an attachment failure without a stream needs no detach.
+The same exact-task drain protects normal disconnect and failed-acceptance
+cleanup while waiting for shared worker capacity. Repeated cancellation cannot
+abandon teardown; cleanup failures remain visible after the task settles.
+The shared WebSocket transport admits native RFB messages up to 64 KiB,
+matching the native handler and client. Voice still validates control messages
+at 4 KiB and PCM frames at exactly 640 bytes in its authenticated handler.
+The transport admission bound does not enlarge those voice application limits.
+Dedicated per-attachment stream workers keep indefinitely blocked RFB reads
+outside the shared HTTP worker pool used by Return and disconnect cleanup.
+Handback stamps an invocation-specific changed-screen event, so history from
+an earlier invocation cannot suppress a later turn's notification.
+Execution middleware adds its native
+steering row to a copy of the first resumed provider payload, including a
+request assembled before takeover, and queues the same event for ordinary
+native history. Old planned tool batches remain fenced until that model call.
+A retried Return acknowledgment cannot release a newer viewer's lease.
+Retirement's existing stopped-admission fence also rejects new offers,
+controls and attachment redemption while failed container cleanup retains
+that generation for a retry.
+An unconfirmed stream drain does not prevent exact-container retirement;
+failed retirement retains the stream, while proved retirement also proves
+the contained helper stopped.
+
+This is native same-user tool coordination. It does not introduce the separate
+browser UID or sealed CDP worker described for the Deep Agents path. Managed
+Hermes enables headed shared Chromium, Bot Desktop auto-start, and disables
+its idle shutdown; exact-generation retirement remains host-owned. A finished
+invocation has no takeover offer, and a completed result wins a race against
+new takeover. During takeover, result publication waits so native cleanup
+cannot destroy the controlled browser.
+
+Standard isolated and composed virtual-phone builds established the actual
+Emacs offer, native input, same-browser Return and unchanged source draft.
+The composed run used the packaged display helper directly. Scheduling was
+synthetic without a model; physical phone input, real model contention and
+aarch64 behavior remain unverified. See [[file:../README.md][current validation boundaries]].

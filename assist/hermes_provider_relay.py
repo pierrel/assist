@@ -74,6 +74,10 @@ class HermesProviderRelay:
         self.operations: dict[str, str] = {}
         self.connections: dict[http.client.HTTPConnection, socket.socket | None] = {}
         self.pausing = self.parked = self.stopped = False
+        self.human_epoch = 0
+        self.handoff_epoch = 0
+        self.human_pause = False
+        self.planned_at: dict[str, tuple[str, int]] = {}
         self.changed = threading.Event()
         self.result: dict | None = None
         self.started = False
@@ -95,6 +99,9 @@ class HermesProviderRelay:
         if kind not in {"model", "auxiliary", "tool"}:
             raise HermesRelayError("Invalid native operation kind")
         with self.condition:
+            human_epoch = self.human_epoch
+            if kind == "tool" and value.get("handoff_sensitive") and self.human_pause:
+                return False
             # An active model/tool may need nested auxiliary calls to finish.
             # New outer operations wait, so that finite active set can drain.
             while self.pausing and not self.stopped and not (
@@ -103,6 +110,15 @@ class HermesProviderRelay:
                 self.condition.wait()
             if self.stopped:
                 raise HermesRelayError("Hermes generation has stopped")
+            if (kind == "tool" and value.get("handoff_sensitive")
+                    and human_epoch != self.human_epoch):
+                return False
+            session_id, request_id = value.get("session_id"), value.get("api_request_id")
+            if kind == "tool" and value.get("handoff_sensitive"):
+                if self.planned_at.get(session_id) != (request_id, self.human_epoch):
+                    return False
+            if kind == "model":
+                self.planned_at[session_id] = (request_id, self.human_epoch)
             if operation in self.operations:
                 raise HermesRelayError("Duplicate native operation")
             # Joined delegation waits for children; counting that wait would
@@ -110,6 +126,7 @@ class HermesProviderRelay:
             if not (kind == "tool" and value.get("tool") == "delegate_task"):
                 self.operations[operation] = kind
             self.changed.set()
+            return True
 
     def settle(self, operation):
         with self.condition:
@@ -134,9 +151,14 @@ class HermesProviderRelay:
         tickets = self.steering(consumed) if self.steering is not None else []
         return {"messages": tickets if value.get("peek", True) else []}
 
-    def request_pause(self) -> bool:
+    def request_pause(self, *, human=False) -> bool:
         """Close cooperative admission; report when native calls have drained."""
         with self.condition:
+            if human and not self.human_pause:
+                if self.result is not None:
+                    raise HermesRelayError("Native completion already owns this generation")
+                self.human_epoch += 1
+                self.human_pause = True
             self.pausing = True
             return not self.operations and not self.connections
 
@@ -151,6 +173,7 @@ class HermesProviderRelay:
             if self.stopped or not self.parked:
                 raise HermesRelayError("Hermes generation cannot resume")
             self.pausing = self.parked = False
+            self.human_pause = False
             self.condition.notify_all()
 
     def stop_admission(self):
@@ -422,7 +445,11 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(value, dict):
                 raise HermesRelayError("Invalid native control request")
             if self.path == "/boundary":
-                self.relay.boundary(value)
+                with self.relay.condition:
+                    result = {"accepted": self.relay.boundary(value),
+                              "handoff_epoch": self.relay.handoff_epoch}
+                self._json(result)
+                return
             elif self.path == "/egress":
                 self._json(self.relay.egress(value))
                 return
@@ -435,6 +462,10 @@ class _Handler(BaseHTTPRequestHandler):
                 if not isinstance(value.get("reply"), str) or type(value.get("failed")) is not bool:
                     raise HermesRelayError("Invalid native result")
                 with self.relay.condition:
+                    # Completion must not close native browser resources under a
+                    # parked human. A result committed first wins over takeover.
+                    while self.relay.pausing and not self.relay.stopped:
+                        self.relay.condition.wait()
                     if self.relay.result is not None or self.relay.stopped:
                         raise HermesRelayError("Native result is no longer admitted")
                     self.relay.result = value

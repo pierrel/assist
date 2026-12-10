@@ -5,6 +5,9 @@ USER root
 WORKDIR /opt/hermes
 ENV HERMES_DISABLE_LAZY_INSTALLS=1 UV_PYTHON_DOWNLOADS=never PYTHONDONTWRITEBYTECODE=1
 RUN mkdir -p /etc/hermes && command -v chromium > /etc/hermes/chromium-executable-path
+RUN pacman -Syu --noconfirm --needed tigervnc xfce4-panel xfwm4 xfdesktop xfce4-settings \
+    xfce4-terminal dbus xorg-xsetroot xorg-xset xorg-xdpyinfo xorg-xprop xorg-xauth \
+    xorg-setxkbmap ttf-dejavu && pacman -Scc --noconfirm
 
 # Keep the whole upstream runtime and its locked dependencies. The archive
 # checksum is from the selected source pin, not a moving release or branch.
@@ -23,5 +26,6 @@ COPY dockerfiles/hermes-skills-sync.patch /tmp/hermes-skills-sync.patch
 RUN patch --batch --fuzz=0 -p1 < /tmp/hermes-skills-sync.patch && rm /tmp/hermes-skills-sync.patch
 
 COPY assist/hermes_runtime/worker.py /opt/assist/hermes_worker.py
+COPY assist/hermes_runtime/display.py /opt/assist/hermes_display.py
 USER sandbox
 WORKDIR /workspace
