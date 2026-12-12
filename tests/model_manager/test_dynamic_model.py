@@ -380,7 +380,7 @@ class TestSelectAssistantModel(TestCase):
     """``select_assistant_model`` is the prod/eval-shared constructor.
 
     Its contract: the established Qwen3.6 service disables reasoning, while
-    Qwen3.8 uses its native thinking mode.  Callers can explicitly override
+    Qwen3.8 and Arete use native thinking.  Callers can explicitly override
     either profile.  The whole point is that prod and the eval harness can't
     drift apart on request shape, so these tests pin it.
     """
@@ -432,9 +432,18 @@ class TestSelectAssistantModel(TestCase):
         import json
         import httpx
 
-        for name, thinking in (("Qwen3.8-27B.gguf", None), ("Qwen3.8-27B.gguf", True),
-                               ("Qwen3.8-27B.gguf", False), ("Qwen3.6-27B.gguf", None),
-                               ("other-model", True)):
+        for name, thinking, sampling_profile, disable_thinking in (
+            ("Qwen3.8-27B.gguf", None, True, None),
+            ("Qwen3.8-27B.gguf", True, True, None),
+            ("Qwen3.8-27B.gguf", False, False, False),
+            ("NousResearch_Arete-27B-Q4_K_M.gguf", None, True, None),
+            ("NousResearch_Arete-27B-Q4_K_M.gguf", True, True, None),
+            ("NousResearch_Arete-27B-Q4_K_M.gguf", False, False, False),
+            ("nOuSrEsEaRcH_aReTe-27B-Q4_K_M.GGUF", None, True, None),
+            ("Qwen3.6-27B.gguf", None, False, False),
+            ("other-model", None, False, False),
+            ("other-model", True, False, None),
+        ):
             with self.subTest(model=name, thinking=thinking):
                 config = OpenAIConfig("http://test/v1", name, "EMPTY", 131072)
                 with patch.object(model_manager, "_get_config", return_value=config):
@@ -453,7 +462,7 @@ class TestSelectAssistantModel(TestCase):
                     root = model.root_client.with_options(http_client=client)
                     model.model_copy(update={"root_client": root, "client": root.chat.completions}).invoke("Hi")
                 body = bodies[0]
-                if "qwen3.8" in name.lower() and thinking is not False:
+                if sampling_profile:
                     for key, value in {"temperature": 1.0, "top_p": 0.95, "top_k": 20,
                                        "min_p": 0.0, "presence_penalty": 0.0,
                                        "repeat_penalty": 1.0}.items():
@@ -465,7 +474,7 @@ class TestSelectAssistantModel(TestCase):
                 for key in ("max_tokens", "max_completion_tokens", "thinking_budget"):
                     self.assertNotIn(key, body)
                 self.assertEqual(body.get("chat_template_kwargs", {}).get("enable_thinking"),
-                                 False if thinking is False or "qwen3.6" in name.lower() else None)
+                                 disable_thinking)
 
 
 class TestRequestTimeoutAndRetries(TestCase):

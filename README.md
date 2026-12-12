@@ -20,6 +20,8 @@ where reliability is harder than with frontier APIs.
 
 - **Endpoint auto-discovery.** Model name and runtime context length
   are discovered from your local LLM endpoint on first request.
+  Qwen3.8 and Arete names use native thinking and the same sampling profile;
+  an explicit thinking override is respected.
 
 - **Small-LLM-tuned memory.** Cross-conversation facts and preferences live in
   the workspace's `AGENTS.md`; private working state for one long-running thread
