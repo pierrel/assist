@@ -36,7 +36,7 @@ class BoundedSummarizationMiddleware(SummarizationMiddleware):
             # reads max_tokens. Keep bounded summaries out of hidden reasoning
             # so their output budget is available for the visible summary.
             extra_body = model.extra_body or {}
-            if "qwen3.8" in model.model_name.lower():
+            if any(name in model.model_name.lower() for name in ("qwen3.8", "arete")):
                 settings["temperature"] = 0.1
                 extra_body = {**extra_body, "min_p": 0.05}
             settings["extra_body"] = {**extra_body, "max_tokens": output_limit,

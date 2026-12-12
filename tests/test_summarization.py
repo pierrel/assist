@@ -449,19 +449,23 @@ def test_bounded_summary_disables_thinking_without_changing_the_parent_model(asy
     assert requests[-1].get("chat_template_kwargs") == (original or {}).get("chat_template_kwargs")
 
 
-def test_qwen38_summary_keeps_nonthinking_sampling():
+@pytest.mark.parametrize("model_name", [
+    "Qwen3.8-27B.gguf", "NousResearch_Arete-27B-Q4_K_M.gguf",
+    "nOuSrEsEaRcH_aReTe-27B-Q4_K_M.GGUF",
+])
+def test_qwen38_and_arete_summary_keeps_nonthinking_sampling(model_name):
     from assist.model_manager import OpenAIConfig, select_assistant_model
 
     calls = []
     def provider(request):
         calls.append(json.loads(request.content))
-        chunk = {"id": "test", "object": "chat.completion.chunk", "model": "Qwen3.8-27B.gguf",
+        chunk = {"id": "test", "object": "chat.completion.chunk", "model": model_name,
                  "choices": [{"index": 0, "delta": {"role": "assistant", "content": "summary"},
                               "finish_reason": "stop"}]}
         return httpx.Response(200, headers={"content-type": "text/event-stream"},
                               content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
     with patch("assist.model_manager._get_config", return_value=OpenAIConfig(
-            "http://unit.test/v1", "Qwen3.8-27B.gguf", "EMPTY", LIMIT)):
+            "http://unit.test/v1", model_name, "EMPTY", LIMIT)):
         model = select_assistant_model(0.1)
     with httpx.Client(transport=httpx.MockTransport(provider)) as client:
         root = model.root_client.with_options(http_client=client)
