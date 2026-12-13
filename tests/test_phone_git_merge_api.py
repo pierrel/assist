@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+
+import pytest
 from contextlib import nullcontext
 from types import SimpleNamespace
 
@@ -209,7 +211,8 @@ def test_phone_merge_reports_exact_conflict_and_busy(tmp_path, monkeypatch):
     assert phone_api._MERGE_SLOTS.acquire(blocking=False)
     try:
         response = client.post(path, headers=headers)
-        assert (response.status_code, response.json()) == (409, {"outcome": "busy"})
+        assert (response.status_code, response.json()) == (
+            409, {"outcome": "busy", "reason": "merge_in_progress"})
         assert validated == []
     finally:
         phone_api._MERGE_SLOTS.release()
@@ -224,7 +227,7 @@ def test_phone_merge_cannot_bypass_confirmation_on_unbound_legacy_thread(
     monkeypatch.setattr(threads.MANAGER, "get", lambda _tid: object())
     monkeypatch.setattr(threads, "_get_status", lambda _tid: {})
     monkeypatch.setattr(threads, "_get_domain_manager", lambda _tid: domain)
-    monkeypatch.setattr(threads, "_git_merge_has_unfinished_work", lambda _tid: False)
+    monkeypatch.setattr(threads, "_git_merge_unfinished_work_reason", lambda _tid: None)
     monkeypatch.setattr(threads.GitLifecycle, "acquire",
                         staticmethod(lambda *_args, **_kwargs:
                                      nullcontext(SimpleNamespace(bound=False))))
@@ -246,3 +249,91 @@ def test_web_merge_route_still_maps_shared_outcomes_to_original_redirect(monkeyp
     conflict = threads.merge_thread("thread-a")
     assert (conflict.status_code, conflict.headers["location"]) == (
         303, "/thread/thread-a?conflict=1")
+
+
+def test_idle_merge_reports_approval_hold_from_old_work(tmp_path, monkeypatch):
+    """A successful latest turn does not erase a different work's approval hold."""
+    _source, _thread, seed = _setup(tmp_path, monkeypatch)
+    runs = [SimpleNamespace(thread_id="thread-a", work_id="old-work", status="awaiting_approval"),
+            SimpleNamespace(thread_id="thread-a", work_id="new-work", status="success")]
+    monkeypatch.setattr(threads, "_runs", lambda: SimpleNamespace(
+        list=lambda _tid: list(runs), scan_children=lambda: []))
+    monkeypatch.setattr(threads.MANAGER, "get", lambda _tid: object())
+    monkeypatch.setattr(threads, "_get_status", lambda _tid: {"stage": "ready"})
+    monkeypatch.setattr(threads, "_get_domain_manager", lambda _tid: None)
+    merged = []
+    lifecycle = SimpleNamespace(bound=True, validate_merge_candidate=lambda: None,
+                                merge_and_push=lambda _oid: merged.append(True))
+    monkeypatch.setattr(threads.GitLifecycle, "acquire", staticmethod(
+        lambda *_args, **_kwargs: nullcontext(lifecycle)))
+    response = TestClient(app).post("/api/v1/phone/threads/thread-a/merge", headers={
+        "Authorization": "Bearer test-token", "X-Assist-Expected-Commit":
+        _git("-C", str(seed), "rev-parse", "HEAD")})
+    assert response.status_code == 409
+    assert response.json() == {"outcome": "busy", "reason": "awaiting_approval"}
+    assert not merged
+    with pytest.raises(threads.MergeBusyError, match="awaiting approval") as error:
+        threads.merge_thread("thread-a")
+    assert "no merge was performed" in error.value.detail
+    assert runs[0].status == "awaiting_approval"
+
+
+@pytest.mark.parametrize(("statuses", "reason"), [
+    (["awaiting_approval", "running"], "active_work"),
+    (["awaiting_approval", "pending"], "queued_work"),
+    (["awaiting_approval", "revocation_pending"], "unfinished_work"),
+    (["interrupted"], "unfinished_work"),
+    (["success", "error", "timeout", "cancelled"], None),
+])
+def test_merge_work_reason_preserves_existing_guard(monkeypatch, statuses, reason):
+    records = [SimpleNamespace(thread_id="thread-a", work_id=str(index), status=status)
+               for index, status in enumerate(statuses)]
+    monkeypatch.setattr(threads, "_runs", lambda: SimpleNamespace(
+        list=lambda _tid: list(records), scan_children=lambda: []))
+    assert threads._git_merge_unfinished_work_reason("thread-a") == reason
+
+
+def test_merge_work_reason_uses_latest_per_work_and_includes_children(monkeypatch):
+    old = SimpleNamespace(thread_id="thread-a", work_id="one", status="awaiting_approval")
+    new = SimpleNamespace(thread_id="thread-a", work_id="one", status="success")
+    child = SimpleNamespace(thread_id="child-a", parent_thread_id="thread-a",
+                            work_id="one", status="awaiting_approval")
+    monkeypatch.setattr(threads, "_runs", lambda: SimpleNamespace(
+        list=lambda _tid: [old, new], scan_children=lambda: []))
+    assert threads._git_merge_unfinished_work_reason("thread-a") is None
+    monkeypatch.setattr(threads, "_runs", lambda: SimpleNamespace(
+        list=lambda _tid: [old, new], scan_children=lambda: [child]))
+    assert threads._git_merge_unfinished_work_reason("thread-a") == "awaiting_approval"
+
+
+@pytest.mark.parametrize(("stage", "reason"), [
+    ("processing", "active_work"), ("starting_sandbox", "active_work"),
+    ("queued", "queued_work"), ("paused", "unfinished_work"),
+])
+def test_phone_merge_status_reason(tmp_path, monkeypatch, stage, reason):
+    _source, _thread, seed = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(threads.MANAGER, "get", lambda _tid: object())
+    monkeypatch.setattr(threads, "_get_status", lambda _tid: {"stage": stage})
+    response = TestClient(app).post("/api/v1/phone/threads/thread-a/merge", headers={
+        "Authorization": "Bearer test-token", "X-Assist-Expected-Commit":
+        _git("-C", str(seed), "rev-parse", "HEAD")})
+    assert response.status_code == 409
+    assert response.json() == {"outcome": "busy", "reason": reason}
+
+
+def test_phone_merge_real_workspace_flock_is_not_active_turn(tmp_path, monkeypatch):
+    """A held real checkout fence gives its own reason, without Docker or Git effects."""
+    from assist.git_sync import _workspace_lock
+    _source, thread, seed = _setup(tmp_path, monkeypatch)
+    checkout = tmp_path / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    monkeypatch.setattr(threads.MANAGER, "get", lambda _tid: object())
+    monkeypatch.setattr(threads.MANAGER, "thread_default_working_dir", lambda _tid: str(checkout))
+    monkeypatch.setattr(threads, "_get_status", lambda _tid: {"stage": "ready"})
+    monkeypatch.setattr(threads, "_get_domain_manager", lambda _tid: None)
+    with _workspace_lock(str(thread)):
+        response = TestClient(app).post("/api/v1/phone/threads/thread-a/merge", headers={
+            "Authorization": "Bearer test-token", "X-Assist-Expected-Commit":
+            _git("-C", str(seed), "rev-parse", "HEAD")})
+    assert response.status_code == 409
+    assert response.json() == {"outcome": "busy", "reason": "workspace_busy"}

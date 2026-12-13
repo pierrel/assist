@@ -7582,8 +7582,8 @@ async def capture_fragment(tid: str, capture_id: str) -> HTMLResponse:
     )
 
 
-def _git_merge_has_unfinished_work(tid: str) -> bool:
-    """Find real unfinished parent/child work, not old Git preflight records."""
+def _git_merge_unfinished_work_reason(tid: str) -> str | None:
+    """Classify rejecting parent/child work without changing the merge guard."""
     with _RUN_ADMISSION_LOCK:
         try:
             runs = _runs().list(tid)
@@ -7592,15 +7592,35 @@ def _git_merge_has_unfinished_work(tid: str) -> bool:
         except (OSError, RunStoreUnavailable) as error:
             raise GitSyncError("Git merge Run state is unavailable") from error
         latest = {(run.thread_id, run.work_id): run for run in runs}
-        return any(run.status not in {"success", "error", "timeout", "cancelled"}
-                   for run in latest.values())
+        unfinished = {run.status for run in latest.values()
+                      if run.status not in {"success", "error", "timeout", "cancelled"}}
+        if not unfinished:
+            return None
+        if "running" in unfinished:
+            return "active_work"
+        if "pending" in unfinished:
+            return "queued_work"
+        if unfinished == {"awaiting_approval"}:
+            return "awaiting_approval"
+        return "unfinished_work"
 
 
 class MergeBusyError(HTTPException):
     """Unfinished work or checkout ownership prevents the merge action."""
 
-    def __init__(self, detail: str):
-        super().__init__(status_code=409, detail=detail)
+    MESSAGES = {
+        "awaiting_approval": "Merge blocked by work awaiting approval; no merge was performed.",
+        "active_work": "A thread turn is still in progress; no merge was performed.",
+        "queued_work": "Thread work is queued; no merge was performed.",
+        "workspace_busy": "The Git workspace is in use; no merge was performed.",
+        "merge_in_progress": "Another Merge & Push request is in progress; no merge was performed.",
+        "unfinished_work": "Thread work is unfinished; no merge was performed.",
+    }
+
+    def __init__(self, reason: str | None = None):
+        self.reason = reason if reason in self.MESSAGES else None
+        super().__init__(status_code=409, detail=self.MESSAGES.get(
+            self.reason, "Merge is blocked; no merge was performed."))
 
 
 class MergeGitConflictError(HTTPException):
@@ -7648,9 +7668,10 @@ def _merge_thread_result(tid: str, expected_thread: str | None = None) -> str:
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="Thread not found")
 
-    if _get_status(tid).get("stage") in BUSY_STAGES:
-        raise MergeBusyError(
-            "Thread is busy. Wait for the current turn to finish before merging.")
+    stage = _get_status(tid).get("stage")
+    if stage in BUSY_STAGES:
+        raise MergeBusyError("queued_work" if stage == "queued" else
+                             "unfinished_work" if stage == "paused" else "active_work")
 
     dm = _get_domain_manager(tid)
     with MERGE_LOCK, ExitStack() as merge_scope:
@@ -7660,8 +7681,8 @@ def _merge_thread_result(tid: str, expected_thread: str | None = None) -> str:
                 thread_scope=(MANAGER.root_dir, tid)))
             if not git_lifecycle.bound and (not dm or not dm.repo):
                 raise ValueError("No git repository configured for this thread")
-            if _git_merge_has_unfinished_work(tid):
-                raise MergeBusyError("Thread has unfinished work; finish it before merging")
+            if reason := _git_merge_unfinished_work_reason(tid):
+                raise MergeBusyError(reason)
             if expected_thread is not None and not git_lifecycle.bound:
                 raise GitSyncError("Phone merge requires a bound published Git source")
             git_lifecycle.validate_merge_candidate()
@@ -7674,7 +7695,7 @@ def _merge_thread_result(tid: str, expected_thread: str | None = None) -> str:
         except MergeBusyError:
             raise
         except GitWorkspaceBusyError as e:
-            raise MergeBusyError(str(e)) from e
+            raise MergeBusyError("workspace_busy") from e
         except GitMergeConflictError as e:
             raise MergeGitConflictError(str(e)) from e
         except GitExpectedRefChangedError as e:

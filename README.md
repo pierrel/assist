@@ -1596,6 +1596,12 @@ for review. If any identity changed, no model sees stale comments. The three
 most recent failed reviews show their saved text for refreshing and
 re-anchoring, even when a later turn replaces the error banner.
 
+Merge & Push rejections distinguish work awaiting approval, queued or active work,
+workspace ownership and another merge request. An approval hold does not mean
+the latest turn is still processing. These rejections perform no merge and do not
+change pending approvals.
+Older clients still receive the existing HTTP 409 / busy outcome.
+
 ## Docker Sandbox
 
 On the web path, shell commands run in a restricted Docker container with the

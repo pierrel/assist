@@ -1479,12 +1479,15 @@ async def merge_thread(tid: str, request: Request) -> Response:
     if not re.fullmatch(r"[0-9a-f]{40}", expected):
         raise HTTPException(status_code=422, detail="Confirmed Git commit is invalid")
     if not _MERGE_SLOTS.acquire(blocking=False):
-        return JSONResponse({"outcome": "busy"}, status_code=409)
+        return JSONResponse({"outcome": "busy", "reason": "merge_in_progress"}, status_code=409)
     try:
         await anyio.to_thread.run_sync(_thread_dir, tid)
         outcome = await anyio.to_thread.run_sync(threads._merge_thread_result, tid, expected)
-    except threads.MergeBusyError:
-        return JSONResponse({"outcome": "busy"}, status_code=409)
+    except threads.MergeBusyError as error:
+        value = {"outcome": "busy"}
+        if error.reason:
+            value["reason"] = error.reason
+        return JSONResponse(value, status_code=409)
     except threads.MergeGitConflictError:
         return JSONResponse({"outcome": "conflict"}, status_code=409)
     except threads.MergeStaleError:
