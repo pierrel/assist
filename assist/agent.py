@@ -10,6 +10,7 @@ from deepagents.middleware.filesystem import supports_execution
 from langchain.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.runnables import RunnableLambda
 from langgraph.graph.state import CompiledStateGraph
 from langchain.agents.middleware import ModelRetryMiddleware
 from langchain.agents.middleware import HumanInTheLoopMiddleware
@@ -563,22 +564,29 @@ def create_agent(model: BaseChatModel,
     # research reports on the embedder's FS, add `default_backend` to
     # `create_research_agent` and to `create_references_backend`'s routing.
     if legacy_subagents:
+        research_runnable = create_research_agent(
+            model, working_dir, checkpointer,
+            [retry_middle, json_validation_mw, tool_name_mw],
+            sandbox_backend=sandbox_backend, leaf=delegate,
+            thread_data_available=thread_data_available,
+            trust_human_messages=not delegate)
         research_sub = CompiledSubAgent(
             name="research-agent",
             description=(
+                "Research external facts and return sourced findings and a report path. "
+                "Include the original request and an explicit instruction to save the "
+                "final Markdown report in the references workspace under a bare "
+                "filename, not a path."
+                if delegate else
                 "Used to conduct thorough research on external topics. "
                 f"Reports are saved under '{references_dir}/'. "
                 "The result of the research will be placed in a file and the file "
                 "name/path will be returned. Provide a filename for more control."
             ),
-            runnable=create_research_agent(model,
-                                           working_dir,
-                                           checkpointer,
-                                           [retry_middle, json_validation_mw,
-                                            tool_name_mw],
-                                           sandbox_backend=sandbox_backend,
-                                           thread_data_available=thread_data_available,
-                                           trust_human_messages=not delegate)
+            # DeepAgents binds with_config metadata to this runnable. Preserve
+            # both wrapper entry points rather than proxying to the raw graph.
+            runnable=RunnableLambda(research_runnable.invoke,
+                                    afunc=research_runnable.ainvoke),
         )
 
     critique_sub_agent = {
@@ -810,14 +818,15 @@ def create_research_agent(model: BaseChatModel,
     """Create a DeepAgents-based agent suitable for general-purpose research replies.
 
     The default research lead delegates searching, critique, and fact-checking.
-    ``leaf=True`` instead builds the direct search/read worker used by subagent runs;
-    it cannot recursively delegate on the single model slot.
+    ``leaf=True`` builds the direct search/read worker shared by asynchronous
+    research runs and delegate research tasks; it cannot delegate. Other legacy
+    callers retain the manager and its optional-filename report contract.
     ``thread_data_available`` gates record lookup tools in both profiles.
-    ``trust_human_messages=False`` carries a delegate's URL trust boundary into
-    its synchronous search and fact-check specialists.
+    ``trust_human_messages=False`` preserves a delegate's URL trust boundary
+    in leaf retrieval and in the manager's search and fact-check specialists.
 
-    Returns a RollbackRunnable-wrapped agent — on BadRequestError the agent
-    rolls back to a previous checkpoint.  Research agents only write additive
+    Returns report cleanup around a RollbackRunnable; on BadRequestError synchronous
+    invocation rolls back to a previous checkpoint.  Research agents only write additive
     report files, so rollback is low-risk.
     """
     workspace_dir = sandbox_backend.work_dir if sandbox_backend else "/"
@@ -1019,8 +1028,8 @@ def create_research_agent(model: BaseChatModel,
                            "deepagents/research_instructions.txt.j2",
                            workspace_dir=workspace_dir)),
         backend=backend,
-        # No _read_url_guards here: the orchestrator has no read_url to guard.
-        # The searcher + fact-check sub-agents carry those guards themselves.
+        # The manager has no read_url. Leaf retrieval gets its own URL guards;
+        # nested search and fact-check subagents carry guards in their specs.
         # logging_mw stays innermost/last.
         middleware=([BoundedSummarizationMiddleware(model, backend)] + base_mw + middleware
                     # Offload wraps binding here so a failed fetch's raw error
