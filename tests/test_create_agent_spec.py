@@ -371,7 +371,8 @@ class TestSpecWiring(_CreateAgentHarness):
         url = "https://owner.example/provided"
         fetched = []
 
-        def research(_state, config):
+        def research(_state, config, *, prune_new_files=True):
+            assert prune_new_files is False
             assert config["configurable"][DELEGATE_USER_URLS_KEY] == (url,)
             middleware = UrlProvenanceMiddleware(trust_human_messages=False)
 
