@@ -11,6 +11,7 @@ from langchain.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.runnables import RunnableLambda
+from functools import partial
 from langgraph.graph.state import CompiledStateGraph
 from langchain.agents.middleware import ModelRetryMiddleware
 from langchain.agents.middleware import HumanInTheLoopMiddleware
@@ -583,10 +584,11 @@ def create_agent(model: BaseChatModel,
                 "The result of the research will be placed in a file and the file "
                 "name/path will be returned. Provide a filename for more control."
             ),
-            # DeepAgents binds with_config metadata to this runnable. Preserve
-            # both wrapper entry points rather than proxying to the raw graph.
-            runnable=RunnableLambda(research_runnable.invoke,
-                                    afunc=research_runnable.ainvoke),
+            # Preserve binding and synchronous rollback through metadata binding, but
+            # keep the compiled path's existing no-prune behavior for shared refs.
+            runnable=RunnableLambda(
+                partial(research_runnable.invoke, prune_new_files=False),
+                afunc=partial(research_runnable.ainvoke, prune_new_files=False)),
         )
 
     critique_sub_agent = {

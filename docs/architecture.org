@@ -352,8 +352,10 @@ system guidance or full conversation history.
   =task=. Non-delegate legacy research retains the manager and its file-return
   instructions. Whole-task delegates use the same direct research leaf as the web
   child, alongside their synchronous context and critique specialists. The
-  research registration preserves report cleanup and synchronous rollback when
-  the framework binds metadata to the runnable. Web triage
+  research registration preserves final-report source binding and synchronous
+  rollback when the framework binds metadata. Compiled tasks keep their existing
+  no-prune behavior for references shared by sibling invocations; direct callers
+  retain their existing cleanup default. Web triage
   instead receives an explicit empty async tool set and cannot delegate.
   These profiles have different tools and guidance; C16/C17 describe the
   ordinary web main specifically.

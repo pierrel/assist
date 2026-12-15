@@ -17,8 +17,8 @@ runnable so that around each invocation:
 2. A snapshot of existing filenames and file stamps is taken before the agent runs.
    Pre-existing files are never deleted.
 3. After the agent returns, the wrapper extracts the *final report's*
-   filename from the agent's response and deletes any **newly-created**
-   files in the directory that aren't the final report.
+   filename from the agent's response. By default it deletes **newly-created**
+   nonfinal files; compiled task callers disable that deletion for shared references.
 4. When a thread datastore is configured, source references in a new or
    modified final report are resolved. An unchanged prior report is untouched.
 5. If the final filename can't be confidently extracted, *nothing* is
@@ -65,6 +65,9 @@ _FINAL_REPORT_LINE = re.compile(r"^FINAL_REPORT:\s*(\S+)\s*$", re.MULTILINE)
 class ReferencesCleanupRunnable:
     """Bind final-report references and prune intermediate files in ``references/``.
 
+    Invocation may disable pruning when callers share the references directory;
+    final-report source binding still runs. Direct callers keep pruning by default.
+
     Args:
         inner: The wrapped runnable (typically a ``RollbackRunnable`` from
             ``create_research_agent``), or ``None`` for report-only binding.
@@ -78,17 +81,17 @@ class ReferencesCleanupRunnable:
         self._sandbox = sandbox_backend
         self._dir_identity = None
 
-    def invoke(self, input_data, config=None, **kwargs):
+    def invoke(self, input_data, config=None, *, prune_new_files=True, **kwargs):
         self._dir_identity = None
         self._ensure_dir()
         before = self._snapshot()
 
         result = self._inner.invoke(input_data, config, **kwargs)
 
-        self._post_invoke_cleanup(result, before, config)
+        self._post_invoke_cleanup(result, before, config, prune_new_files=prune_new_files)
         return result
 
-    async def ainvoke(self, input_data, config=None, **kwargs):
+    async def ainvoke(self, input_data, config=None, *, prune_new_files=True, **kwargs):
         # Cleanup is filesystem I/O — run sync.  The wrapped inner is
         # the runnable being awaited; everything around it stays sync.
         # Without this method, deepagents' async ``task`` tool path
@@ -100,10 +103,10 @@ class ReferencesCleanupRunnable:
 
         result = await self._inner.ainvoke(input_data, config, **kwargs)
 
-        self._post_invoke_cleanup(result, before, config)
+        self._post_invoke_cleanup(result, before, config, prune_new_files=prune_new_files)
         return result
 
-    def _post_invoke_cleanup(self, result, before, config=None):
+    def _post_invoke_cleanup(self, result, before, config=None, *, prune_new_files=True):
         keep = self._extract_final_filename(result)
         if keep is not None:
             path = ((config or {}).get("configurable") or {}).get("thread_datastore_path")
@@ -111,7 +114,8 @@ class ReferencesCleanupRunnable:
             after = self._snapshot()
             if keep not in before or before[keep] != after.get(keep):
                 self._resolve_report_references(keep, store)
-            self._prune(keep=keep, before=before, after=after)
+            if prune_new_files:
+                self._prune(keep=keep, before=before, after=after)
         else:
             logger.info(
                 "ReferencesCleanup: could not identify final report filename — "

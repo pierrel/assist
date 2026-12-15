@@ -133,3 +133,39 @@ def test_legacy_task_keeps_manager_profile_and_file_return_without_caller_filena
     assert 'ref:' not in report.read_text()
     returned=next(m for m in result['messages'] if isinstance(m,ToolMessage) and m.name=='task')
     assert report.name in str(returned.content)
+
+
+@pytest.mark.parametrize("mixed_async",[False,True])
+def test_distinct_compiled_research_invocations_keep_both_reports(tmp_path,mixed_async):
+    """Real cleanup overlaps across distinct registrations sharing references."""
+    import threading
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import MagicMock
+    from assist.research_cleanup import ReferencesCleanupRunnable
+    refs=tmp_path/'references';refs.mkdir()
+    both=threading.Barrier(2);a_done=threading.Event()
+    class Inner:
+        def invoke(self,inputs,config=None,**kwargs):
+            name=inputs['name'];(refs/name).write_text(name)
+            both.wait(timeout=3)
+            if name=='b.md':assert a_done.wait(timeout=3)
+            return {'messages':[AIMessage(content='FINAL_REPORT: '+name)]}
+        async def ainvoke(self,inputs,config=None,**kwargs):
+            return await asyncio.to_thread(self.invoke,inputs,config,**kwargs)
+    def registration():
+        wrapped=ReferencesCleanupRunnable(Inner(),str(refs))
+        with patch.object(agents,'create_deep_agent') as factory,\
+             patch.object(agents,'create_context_agent',return_value=MagicMock()),\
+             patch.object(agents,'create_research_agent',return_value=wrapped):
+            agents.create_agent(MagicMock(),str(tmp_path),InMemorySaver(),spec=AgentSpec(role='delegate'))
+        return next(s for s in factory.call_args.kwargs['subagents'] if s['name']=='research-agent')['runnable'].with_config({'metadata':{'lc_agent_name':'research-agent'}})
+    first=registration();second=registration()
+    def run_a():
+        try:return first.invoke({'name':'a.md'})
+        finally:a_done.set()
+    with ThreadPoolExecutor(2) as pool:
+        a=pool.submit(run_a)
+        b=pool.submit(lambda:asyncio.run(second.ainvoke({'name':'b.md'}))) if mixed_async else pool.submit(second.invoke,{'name':'b.md'})
+        a.result(timeout=5);b.result(timeout=5)
+    assert sorted(p.name for p in refs.iterdir())==['a.md','b.md']
