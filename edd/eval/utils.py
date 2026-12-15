@@ -100,7 +100,7 @@ def stub_research_subagent(findings="(stubbed research findings)", *,
     immediately — no real search, so the eval is rate-limit-free (no SearXNG burst)
     and deterministic (canned findings vs stochastic search).
 
-    The orchestrator still ISSUES the ``task`` dispatch (the ``research-agent``
+    The caller still ISSUES the ``task`` dispatch (the ``research-agent``
     ``CompiledSubAgent`` stays registered — only the runnable behind it is stubbed),
     so evals that count research *dispatches* still work; only the subagent's
     expensive internals are skipped.  Pass a large ``findings`` string to drive
@@ -122,7 +122,7 @@ def stub_research_subagent(findings="(stubbed research findings)", *,
     (``create_agent`` returns a compiled graph; ``AgentHarness`` gives it ``.message()``).
     """
     def _stub(*args, **kwargs):
-        def _result(state):
+        def _result(state, *, prune_new_files=True):
             messages = list((state or {}).get("messages", []))
             if report_dir is None:
                 content = findings
