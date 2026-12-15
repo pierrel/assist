@@ -23,8 +23,8 @@ runnable so that around each invocation:
    modified final report are resolved. An unchanged prior report is untouched.
 5. If the final filename can't be confidently extracted, *nothing* is
    deleted — leaving everything is preferable to deleting the wrong
-   file.  We do not fall back to "most recently modified" because the
-   critique sub-sub-agent often writes files and would be most-recent.
+   file. We do not use "most recently modified": an intermediate write
+   need not be the final report.
 
 Filename extraction prefers structured signals over text parsing:
   (a) Walk ``result["messages"]`` backwards for an AIMessage whose
@@ -32,8 +32,7 @@ Filename extraction prefers structured signals over text parsing:
       most-recent such call's ``file_path`` argument; verify the file
       still exists in the references directory; return its basename.
   (b) If no such tool call is found, regex the last AIMessage's text for
-      a literal ``FINAL_REPORT: <name>`` line that the prompt instructs
-      the agent to emit as a backup signal.
+      an optional literal ``FINAL_REPORT: <name>`` line as a backup signal.
 
 On agent error: cleanup is skipped entirely (the partial state may be
 useful for debugging; the next research call's snapshot will protect

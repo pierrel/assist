@@ -1,10 +1,10 @@
 """Break a ``search_internet`` RUNAWAY — repeated / empty-hammering / high-volume
 searching against a HEALTHY backend.
 
-The fourth history-counting guard on the research searcher, orthogonal to the other three:
-``loop_detection`` (consecutive exact-repeats only), ``SearchUnavailableBreaker`` (keys on
-the backend-DOWN constant), and ``ReadUrlRereadBreaker`` (read_url, not search). The gap
-this fills is the 2026-07-18 coding-toy runaway: the searcher issued THREE obscure
+This guard is currently installed on the web main's quick-research path, alongside
+``loop_detection``, ``SearchUnavailableBreaker`` and ``ReadUrlRereadBreaker``.
+The direct research worker does not install it. The historical gap that motivated
+it was the 2026-07-18 coding-toy runaway: the searcher issued THREE obscure
 product-spec queries ~80 times each, ALL returning healthy-empty ``"[]"`` — cycling A/B/C
 (so consecutive-repeat detection never fired) and returning real (empty) results (so the
 unavailable breaker never fired), 346 searches in 33 min. See docs (search-runaway).
@@ -31,10 +31,8 @@ interpretation don't diverge from a backend empty. Both always set ``tool_call_i
 call→result pairing (and thus the counters, and the OpenAI tool-call contract) hold.
 
 Scope and honest residuals:
-  * "Turn" == one searcher-subagent dispatch (``_extract_events`` bounds to the current
-    turn); a no-op on the single-run research agents this is wired on. Cross-dispatch
-    search budget is NOT bounded here — the searcher's own recursion_limit (~25 supersteps,
-    NOT the orchestrator's 300 — deepagents doesn't forward it) is that backstop.
+  * Counts are limited to the current human-message turn by ``_extract_events``.
+    They do not impose a shared budget across independent agents or turns.
   * Completed-only counting can't see the in-flight siblings of ONE concurrent batch, so
     the first batch of identical queries is un-counted; the effective ceiling is
     ``TOTAL_CAP + one batch width`` (observed batch width ~3), not a hard 50. From the 2nd
@@ -42,11 +40,9 @@ Scope and honest residuals:
     repeats. (A strict in-batch bound is stateless-feasible — count same-query siblings
     preceding this call's id in the current AIMessage — but is a deliberate v1 deferral:
     the observed width is single-digit.)
-  * TOTAL_CAP is per-dispatch. Legit research is ~11 searches/dispatch (a broad comparison
-    is spread across many dispatches, ~11 each), so 50 has ~4.5x headroom and can't clip
-    real breadth. TOTAL_CAP is also the ONLY guard on Tavily spend for a distinct-query
-    loop against a THROTTLED backend (results come back real, dodging both empty and
-    unavailable detection).
+  * TOTAL_CAP limits completed searches in the current turn, including distinct
+    queries whose real results do not trigger empty/unavailable detection.
+
 """
 import logging
 from typing import Any, Callable
@@ -65,7 +61,7 @@ _SEARCH_TOOL = "search_internet"
 
 # Hardcoded like ReadUrlRereadBreaker's _DEFAULT_MAX_READS (repeat-cap sibling) — these are
 # coarse real bounds, not per-deploy dials. SAME_QUERY_CAP: identical completed queries
-# allowed before the next is refused. TOTAL_CAP: completed searches/dispatch. CONSECUTIVE_
+# allowed before the next is refused. TOTAL_CAP: completed searches/turn. CONSECUTIVE_
 # EMPTY_CAP: trailing all-empty run (catches distinct-reword hammering that dodges the
 # same-query cap; a run resets on any non-empty result, so TOTAL_CAP is its real backstop).
 _SAME_QUERY_CAP = 3
@@ -164,7 +160,7 @@ class SearchRunawayBreakerMiddleware(AgentMiddleware):
         same = [e for e in events if _normalize_query(_search_query(
             {"name": e["tool_name"], "args": e["args"]})) == target]
 
-        # 1. hard volume ceiling (per dispatch)
+        # 1. hard volume ceiling (current turn)
         if len(events) >= _TOTAL_CAP:
             return self._refuse(request, _FINALIZE_STEER,
                                 f"{len(events)} searches this turn >= total cap {_TOTAL_CAP}")

@@ -13,8 +13,7 @@ ResearchToolSpy — provenance/recovery are about what the model does with searc
 results, not live search quality, and the live SearXNG engines rate-limit /
 CAPTCHA unpredictably (a live run burned 26 min on dead-search retries). Canned
 fixtures make the eval deterministic and fast. The spy patches the tools where
-the research sub-agents bind them, so the inner sub-agent's calls are captured
-(``all_messages()`` only exposes the top-level thread).
+the direct research worker binds them, so its retrieval calls are captured.
 """
 import logging
 import sys
@@ -90,13 +89,13 @@ class TestResearchReliability(TestCase):
         # Web async delegation executes research as a first-class child run. The
         # child is deliberately a leaf so it cannot open a second blocking
         # delegation stack on the one model slot; pin that deployed path here.
-        return AgentHarness(create_research_agent(self.model, root, leaf=True)), root
+        return AgentHarness(create_research_agent(self.model, root)), root
 
     def test_only_fetches_search_result_urls(self):
         """Every fetched URL came from a search result — none were guessed."""
         with ResearchToolSpy(search_fixture=_CASIO_FIXTURE) as spy:
-            agent, _root = self._agent()  # build INSIDE the patch so sub-agent
-            agent.message(_RESEARCH_Q)    # tools bind to the spy, not the real fns
+            agent, _root = self._agent()  # build inside the patch so research tools
+            agent.message(_RESEARCH_Q)    # bind to the spy, not the real functions
         guessed = spy.guessed_fetches()
         print(f"PROVENANCE_SUMMARY searched={len(spy.searched)} "
               f"result_urls={len(spy.search_results)} fetched={len(spy.fetched)} "

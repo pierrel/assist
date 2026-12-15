@@ -388,38 +388,10 @@ def test_middleware_is_wired_into_create_agent_path():
         )
 
 
-def test_middleware_wired_into_subagent_safety_stack():
-    """Dict-spec subagents (research-agent, critique-agent, fact-check-agent)
-    inherit middleware from `_subagent_safety_mw()`.  A future refactor
-    that drops the middleware there would silently leak unsanitized
-    ANSI from subagent tool calls into the parent's state via the task
-    tool result.  Pin the wiring explicitly."""
-    from assist.agent import create_research_agent
-    import inspect
-    # _subagent_safety_mw is defined inside create_research_agent.
-    # Grep its source for the middleware reference.
-    src = inspect.getsource(create_research_agent)
-    # Locate the _subagent_safety_mw helper specifically (not the parent
-    # base_mw which already has its own wiring test above).
-    helper_start = src.index("def _subagent_safety_mw")
-    helper_end = src.index("\n\n", helper_start + 1)
-    helper_src = src[helper_start:helper_end]
-    code_lines = [
-        line for line in helper_src.split("\n")
-        if not line.lstrip().startswith("#")
-    ]
-    code = "\n".join(code_lines)
-    assert "OutputSanitizationMiddleware(" in code, (
-        "OutputSanitizationMiddleware not instantiated in _subagent_safety_mw "
-        "— research/critique/fact-check subagents would leak ANSI from "
-        "read_url/etc. back to parent state via task tool result"
-    )
-
-
 def test_middleware_wired_into_inline_critique_subagent():
     """The `critique_sub_agent` dict inside `create_agent` carries its own
-    explicit middleware list (separate from `_subagent_safety_mw` which
-    lives in create_research_agent).  Pin its wiring too."""
+    explicit middleware list. Pin its wiring independently of the direct
+    research worker's middleware."""
     from assist.agent import create_agent
     import inspect
     src = inspect.getsource(create_agent)

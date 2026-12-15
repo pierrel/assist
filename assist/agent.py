@@ -568,7 +568,7 @@ def create_agent(model: BaseChatModel,
         research_runnable = create_research_agent(
             model, working_dir, checkpointer,
             [retry_middle, json_validation_mw, tool_name_mw],
-            sandbox_backend=sandbox_backend, leaf=delegate,
+            sandbox_backend=sandbox_backend,
             thread_data_available=thread_data_available,
             trust_human_messages=not delegate)
         research_sub = CompiledSubAgent(
@@ -578,11 +578,6 @@ def create_agent(model: BaseChatModel,
                 "Include the original request and an explicit instruction to save the "
                 "final Markdown report in the references workspace under a bare "
                 "filename, not a path."
-                if delegate else
-                "Used to conduct thorough research on external topics. "
-                f"Reports are saved under '{references_dir}/'. "
-                "The result of the research will be placed in a file and the file "
-                "name/path will be returned. Provide a filename for more control."
             ),
             # Preserve binding and synchronous rollback through metadata binding, but
             # keep the compiled path's existing no-prune behavior for shared refs.
@@ -597,8 +592,7 @@ def create_agent(model: BaseChatModel,
         "system_prompt": base_prompt_for("deepagents/dev_critique.md.j2",
                                          workspace_dir=workspace_dir),
         "tools": list(execution_egress_tools),
-        # Safety middleware — same rationale as the research-flow dict
-        # subagents.  Includes the retry layers so a transient
+        # Safety middleware includes retry layers so a transient
         # APIConnectionError (incl. APITimeoutError) inside the critique
         # call doesn't kill the parent thread the way it killed the
         # vegan-pizza thread on 2026-05-03 (which lost a sub-research-agent
@@ -814,25 +808,19 @@ def create_research_agent(model: BaseChatModel,
                           checkpointer=None,
                           middleware=[],
                           sandbox_backend=None,
-                          *, leaf: bool = False, egress_tools=(),
+                          *, egress_tools=(),
                           thread_data_available: bool = False,
                           trust_human_messages: bool = True) -> RollbackRunnable:
     """Create a DeepAgents-based agent suitable for general-purpose research replies.
 
-    The default research lead delegates searching, critique, and fact-checking.
-    ``leaf=True`` builds the direct search/read worker shared by asynchronous
-    research runs and delegate research tasks; it cannot delegate. Other legacy
-    callers retain the manager and its optional-filename report contract.
-    ``thread_data_available`` gates record lookup tools in both profiles.
-    ``trust_human_messages=False`` preserves a delegate's URL trust boundary
-    in leaf retrieval and in the manager's search and fact-check specialists.
+    The direct search/read worker serves every research caller and cannot
+    delegate. ``thread_data_available`` gates record lookup tools.
+    ``trust_human_messages=False`` preserves a delegate's URL trust boundary.
 
     Returns report cleanup around a RollbackRunnable; on BadRequestError synchronous
     invocation rolls back to a previous checkpoint.  Research agents only write additive
     report files, so rollback is low-risk.
     """
-    workspace_dir = sandbox_backend.work_dir if sandbox_backend else "/"
-
     # Only add JSON validation if not already provided
     has_json_validation = any(isinstance(m, JsonValidationMiddleware) for m in middleware)
 
@@ -847,13 +835,9 @@ def create_research_agent(model: BaseChatModel,
     # Proactive ANSI/control-char strip from tool output:
     base_mw.append(OutputSanitizationMiddleware())
     # Rewrite write_file collision errors before loop detection sees them —
-    # research-agent is the most likely path to hit the filename-mutation
-    # trap (multi-pass critique → "I have completed the research" → another
-    # write_file).
+    # Report writes can otherwise trigger filename-mutation retries.
     base_mw.append(WriteCollisionMiddleware())
-    # Exact-repeat loop detection only (A/B).  Sub-agent re-dispatch is no
-    # longer capped here — re-dispatching the research-agent a few times is
-    # tolerated; the runaway bound is the orchestrator's recursion_limit.
+    # Exact-repeat detection and the graph recursion limit bound this worker.
     base_mw.append(LoopDetectionMiddleware())
     base_mw.append(ThreadQueueMiddleware())
     base_mw.append(EmptyResponseRecoveryMiddleware())
@@ -869,8 +853,7 @@ def create_research_agent(model: BaseChatModel,
         # Pre-create the references dir eagerly — the sibling
         # ``DockerSandboxBackend`` below uses it as its ``work_dir``, which
         # Docker exec sets as ``chdir`` on every command.  If the dir
-        # doesn't exist, every tool call from this agent (and its
-        # sub-sub-agents that inherit this backend) crashes with
+        # doesn't exist, every tool call from this agent crashes with
         # ``OCI runtime exec failed: chdir to cwd``.  Bit the 2026-05-16
         # winged-horse-flag thread.  Failure here raises ``RuntimeError``
         # back to the caller — the parent sandbox container is NOT torn
@@ -916,140 +899,32 @@ def create_research_agent(model: BaseChatModel,
     execution_egress_tools = _execution_egress(backend, egress_tools)
     logging_mw = ModelLoggingMiddleware("research-agent")
 
-    # Safety middleware installed on every dict-spec subagent below.
-    # Includes the same retry/bad-request layers the top-level agent has,
-    # so a transient APIConnectionError (incl. APITimeoutError) deep in a
-    # sub-research-agent loop doesn't kill the parent thread.  Without
-    # the retry layers, a 600s LLM read timeout on a single sub-agent call
-    # bubbles up as an unretried APITimeoutError and ends the thread —
-    # observed on the vegan-pizza thread 2026-05-03 18:09 after 90 min
-    # of work.  Without LoopDetection + EmptyResponseRecovery, the
-    # subagent's compiled graph runs only the deepagents defaults
-    # (TodoList, Filesystem, Summarization, PatchToolCalls), which once
-    # left the fact-check-agent unbounded — it ran 200+ `read_url`
-    # calls in a diag because nothing would short-circuit a model that
-    # kept "thinking of more references to verify".
-    def _subagent_safety_mw(*, bind_file_refs: bool = False):
-        return [BoundedSummarizationMiddleware(model, backend),
-                _make_retry_middleware(),
-                BadRequestRetryMiddleware(max_retries=3),
-                # Offload a large read_url result to /large_tool_results/ + hand the
-                # agent a preview + path to grep (full page reachable, context bounded).
-                # Sanitizes before writing, so it's order-independent vs the sanitizer.
-                ToolResultToFileMiddleware(backend, tools={"read_url"}, floor_chars=4000,
-                                           untrusted=True, page_navigation=True),
-                # Strip ANSI from sub-tool output (read_url HTML can carry
-                # raw escape sequences) before it lands in subagent state.
-                OutputSanitizationMiddleware(),
-                # Exact-repeat loop detection only (A/B): catches a sub-agent
-                # hammering the same read_url(URL)/query back-to-back.  No
-                # volume cap — a sub-agent doing many DISTINCT searches/reads
-                # is allowed to run to the recursion_limit rather than be cut
-                # off mid-research.
-                LoopDetectionMiddleware(),
-                # Fail-fast when the search BACKEND is down: loop detection
-                # above catches exact-repeats, but the slow model retries a
-                # dead search with DISTINCT queries, grinding for minutes.
-                # This terminates the turn after a few exact "search
-                # unavailable" results (the prompt is the first line of
-                # defense; this is the hard backstop — see the middleware
-                # docstring).  Threshold env-tunable for A/B + operator tuning.
-                SearchUnavailableBreakerMiddleware(
-                    threshold=env_int("ASSIST_SEARCH_UNAVAILABLE_THRESHOLD", 4)),
-                # Bound a search RUNAWAY on a HEALTHY backend: same-query repetition,
-                # empty-result hammering (the 2026-07-18 coding-toy incident: 3 obscure
-                # queries searched ~80x each, all healthy-empty — invisible to the two
-                # guards above, which key on consecutive-repeats and the unavailable
-                # constant respectively). Inert on the non-search subagents (critique,
-                # fact-check) — same uniform-stack posture as the unavailable breaker.
-                SearchRunawayBreakerMiddleware(),
-                ReferenceBindingMiddleware(bind_file_refs=bind_file_refs),
-                ThreadQueueMiddleware(),
-                EmptyResponseRecoveryMiddleware()]
-
-    research_sub_agent = {
-        "name": "research-agent",
-        "description": "Used to research more in depth questions. Only give this researcher one topic at a time. It will return research results.",
-        "system_prompt": base_prompt_for("deepagents/sub_research.txt.j2"),
-        "tools": [search_internet, read_url,
-                  *([get_thread_data, list_thread_data, search_thread_data]
-                    if thread_data_available else []),
-                  *execution_egress_tools],
-        "middleware": _subagent_safety_mw() + _read_url_guards(
-            trust_human_messages=trust_human_messages)
-        + ([_egress_skills_middleware(backend, execution_egress_tools)]
-           if execution_egress_tools else []),
-    }
-
-    critique_sub_agent = {
-        "name": "critique-agent",
-        "description": "Used to critique the final report. You MUST provide the file it should critique.",
-        "system_prompt": base_prompt_for("deepagents/sub_critique.txt.j2"),
-        "tools": list(execution_egress_tools),
-        "middleware": _subagent_safety_mw()
-        + ([_egress_skills_middleware(backend, execution_egress_tools)]
-           if execution_egress_tools else []),
-    }
-
-    fact_check_sub_agent = {
-        "name": "fact-check-agent",
-        "description": "Used to check all references for alignment with claims and statements. You MUST provide the file it should fact-check.",
-        "system_prompt": base_prompt_for("deepagents/fact_checker.md.j2"),
-        "tools": [read_url, *execution_egress_tools],
-        # The fact-checker's report read resolves host-registered source IDs to
-        # exact URLs. Existing read_file provenance then applies to that result;
-        # merely listing a datastore record does not authorize navigation.
-        "middleware": _subagent_safety_mw(bind_file_refs=True) + _read_url_guards(
-            trust_human_messages=trust_human_messages)
-        + ([_egress_skills_middleware(backend, execution_egress_tools)]
-           if execution_egress_tools else []),
-    }
-
-    # The orchestrator DELEGATES searching to the research-agent (see its
-    # prompt) — it does not search directly.  Giving it search_internet too
-    # was redundant and doubled the over-search (orchestrator-direct +
-    # inner agent both ran capped search passes).  It holds NO retrieval tools
-    # at all: it is a pure Manager (decompose -> dispatch searcher(s) ->
-    # synthesize the report), and the searcher + fact-check sub-agents are the
-    # only layers that read_url.  This removes the orchestrator's URL-fabrication
-    # surface entirely (it cannot 404-loop on a guessed URL if it has no read_url)
-    # and enforces clean delegation instead of the orchestrator doing worker work.
-    # Execution and egress are one capability: no execution-capable research
-    # profile can hit the proxy without also getting its approval workflow.
+    # Execution and egress stay paired for the direct research worker.
     data_tools = ([get_thread_data, list_thread_data, search_thread_data]
                   if thread_data_available else [])
-    leaf_tools = ([search_internet, read_url, *data_tools, *execution_egress_tools]
-                  if leaf else data_tools)
+    research_tools = [search_internet, read_url, *data_tools, *execution_egress_tools]
     egress_skills = _egress_skills_middleware(backend, execution_egress_tools)
     agent = create_deep_agent(
         model=model,
-        tools=leaf_tools,
+        tools=research_tools,
         checkpointer=checkpointer or InMemorySaver(),
-        system_prompt=(base_prompt_for("deepagents/sub_research.txt.j2") if leaf
-                       else base_prompt_for(
-                           "deepagents/research_instructions.txt.j2",
-                           workspace_dir=workspace_dir)),
+        system_prompt=base_prompt_for("deepagents/sub_research.txt.j2"),
         backend=backend,
-        # The manager has no read_url. Leaf retrieval gets its own URL guards;
-        # nested search and fact-check subagents carry guards in their specs.
+        # Retrieval keeps the caller's URL trust boundary.
         # logging_mw stays innermost/last.
         middleware=([BoundedSummarizationMiddleware(model, backend)] + base_mw + middleware
                     # Offload wraps binding here so a failed fetch's raw error
                     # cannot become a source when the offloader makes a preview.
-                    + ([ToolResultToFileMiddleware(
+                    + [ToolResultToFileMiddleware(
                         backend, tools={"read_url"}, floor_chars=4000,
                         preview_style="head", untrusted=True,
                         page_navigation=True,
                         name="ToolResultToFileMiddleware_read_url")]
-                       if leaf else [])
                     + [ReferenceBindingMiddleware()]
-                    + (_read_url_guards(trust_human_messages=trust_human_messages)
-                       if leaf else [])
+                    + _read_url_guards(trust_human_messages=trust_human_messages)
                     + ([egress_skills] if egress_skills is not None else [])
                     + [logging_mw]),
-        subagents=([] if leaf else [critique_sub_agent,
-                                    research_sub_agent,
-                                    fact_check_sub_agent])
+        subagents=[]
     )
 
     # 300 graph steps ≈ 150 model calls: the deliberate runaway backstop for the

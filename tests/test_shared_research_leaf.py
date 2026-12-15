@@ -73,7 +73,6 @@ def test_delegate_task_leaf_keeps_report_binding_return_and_url_boundary(tmp_pat
     applied=rollback.call_args.args[2]
     assert applied['recursion_limit']==300
     assert applied['configurable']['thread_datastore_path']==store.path
-    assert seen[0]['leaf'] is True
     assert seen[0]['trust_human_messages'] is False
     assert fetched==[good], [(getattr(m,"type",None),getattr(m,"content",None)) for m in result["messages"]]
     report=(tmp_path/'references/rooms.md').read_text()
@@ -92,7 +91,6 @@ def test_async_research_uses_same_leaf_factory_with_its_caller_context(tmp_path)
         with patch('assist.thread_manager.create_research_agent') as factory:
             factory.return_value=object()
             manager.get('child',assistant_id='research-agent')
-        assert factory.call_args.kwargs['leaf'] is True
         assert factory.call_args.kwargs['thread_data_available'] is True
         # Async research keeps its existing direct user-brief trust policy.
         assert factory.call_args.kwargs.get('trust_human_messages',True) is True
@@ -100,8 +98,8 @@ def test_async_research_uses_same_leaf_factory_with_its_caller_context(tmp_path)
         manager.close()
 
 
-def test_legacy_task_keeps_manager_profile_and_file_return_without_caller_filename(tmp_path):
-    """Assembly/return check: a scripted manager chooses the omitted filename."""
+def test_default_task_uses_direct_worker_and_returns_its_chosen_report(tmp_path):
+    """Assembly/return check: a scripted direct worker chooses its report filename."""
     register_harness_profile('toolcallingmodel',HarnessProfile(
         general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
         excluded_middleware={SummarizationMiddleware}))
@@ -125,8 +123,7 @@ def test_legacy_task_keeps_manager_profile_and_file_return_without_caller_filena
         result=graph.invoke({'messages':[HumanMessage(content='Find the room capacity.')]},
             {'configurable':{'thread_id':'legacy-parent','thread_datastore_path':store.path}},durability='sync')
     description=next(c.kwargs['description'] for c in registered.call_args_list if c.kwargs.get('name')=='research-agent')
-    assert 'Provide a filename for more control' in description
-    assert seen[0]['leaf'] is False
+    assert 'explicit instruction' in description
     assert seen[0]['trust_human_messages'] is True
     report=tmp_path/'references/legacy-room.md'
     assert 'https://evidence.example/rooms' in report.read_text()

@@ -85,19 +85,15 @@ class TestSpecWiring(_CreateAgentHarness):
             return {getattr(tool, "name", getattr(tool, "__name__", ""))
                     for tool in tools}
 
-        for leaf in (False, True):
-            for available in (False, True):
-                with patch("assist.agent.create_deep_agent") as fake:
-                    fake.return_value = MagicMock()
-                    create_research_agent(MagicMock(), "/tmp/x", leaf=leaf,
-                                          thread_data_available=available)
-                built = fake.call_args.kwargs
-                tool_groups = [built["tools"]]
-                if not leaf:
-                    tool_groups.append(next(item["tools"] for item in built["subagents"]
-                                            if item["name"] == "research-agent"))
-                for tools in tool_groups:
-                    assert data_names.issubset(names(tools)) == available
+        for available in (False, True):
+            with patch("assist.agent.create_deep_agent") as fake:
+                fake.return_value = MagicMock()
+                create_research_agent(MagicMock(), "/tmp/x",
+                                      thread_data_available=available)
+            built = fake.call_args.kwargs
+            assert data_names.issubset(names(built["tools"])) == available
+            assert {"search_internet", "read_url"}.issubset(names(built["tools"]))
+            assert built["subagents"] == []
 
     def test_default_spec_has_only_builtin_tools(self):
         # travel/directions/map_data (real-world lookups) + read_url

@@ -180,8 +180,9 @@ where reliability is harder than with frontier APIs.
   link was checked.
 
 - **Specialized agents and skills out of the box.**
-  - **Research agent** rigorous fact-checking and critiquing with
-    internet search (`search_internet`) and URL fetch (`read_url`).
+  - **Research agent** directly gathers sourced findings with internet search
+    (`search_internet`) and URL fetch (`read_url`), without nested researchers
+    or report-review agents.
   - **Context agent** for read-only filesystem exploration — finds the
     right file, surfaces evidence, never modifies.
   - **Dev skill** for code work by the general agent — TDD-style

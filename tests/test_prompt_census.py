@@ -73,12 +73,6 @@ def _named_text_block(name):
 def test_reaches_every_required_real_path(census):
     assert {call["path"] for call in census["calls"]} == REQUIRED_PATHS
 
-    for scenario in (
-            "nested-research-worker", "nested-fact-check",
-            "nested-report-critique"):
-        assert [call["path"] for call in census["calls"]
-                if call["scenario"] == scenario] == [
-                    "research-lead", scenario, "research-lead"]
 
 
 def test_final_provider_tools_are_the_visible_tools(census):
@@ -515,16 +509,13 @@ def test_main_guidance_skill_sources_are_closed_to_opted_in_main(census):
         "web-delegate"}
 
 
-def test_research_worker_prompt_uses_markdown_reports():
+def test_research_worker_prompt_is_direct_and_preserves_sources():
     from assist.promptable import base_prompt_for
 
-    prompt = base_prompt_for("deepagents/research_instructions.txt.j2")
-
-    assert "bare Markdown filename" in prompt
-    assert "`<topic>.md`" in prompt
-    assert "exact `source_id` returned by retrieval" in prompt
-    assert ".org" not in prompt
-    assert "org format" not in prompt.lower()
+    prompt = base_prompt_for("deepagents/sub_research.txt.j2")
+    assert "You are a research worker" in prompt
+    assert "source_link" in prompt
+    assert "Sources:" in prompt
 
 
 def test_ambiguous_constructor_prompt_ownership_fails():
@@ -1012,13 +1003,9 @@ def test_artifact_is_bounded_and_hygiene_checked(census, tmp_path):
 
     bad = _unsigned_copy(census)
     delegate = _call(bad, "web-delegate")
-    legacy = _call(bad, "legacy-main")
     delegate_task = next(schema for schema in delegate["provider_payload"]["tools"]
                          if schema["function"]["name"] == "task")
-    legacy_task = next(schema for schema in legacy["provider_payload"]["tools"]
-                       if schema["function"]["name"] == "task")
-    delegate_task.clear()
-    delegate_task.update(copy.deepcopy(legacy_task))
+    delegate_task["function"]["description"] += " SYNTHETIC UNDECLARED DESCRIPTION"
     with pytest.raises(AssertionError, match="schema is not declared"):
         _assert_hygiene(bad, tmp_path)
 
@@ -1302,8 +1289,9 @@ def test_p0_through_p2b3_and_workload_history_match_the_current_capture(census):
     # and the thread-data tools. Historical P0-P2b3 rows stay unchanged.
     assert len(current_prompt) == 27_773
     assert len(schemas) == 20_255
-    assert len(census["calls"]) == 29
-    assert len(census["tool_nodes"]) == 37
+    # Retiring the manager/nested scenarios removes10 calls and22 tool nodes.
+    assert len(census["calls"]) == 19
+    assert len(census["tool_nodes"]) == 15
     assert len(census["findings"]) == 20
     # M3 records this checkout's exact source commit in each engine profile, so
     # both artifact size and fingerprint deliberately vary with capture source
