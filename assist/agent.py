@@ -777,16 +777,11 @@ def create_context_agent(model: BaseChatModel,
 
 def _read_url_guards(*, trust_human_messages: bool = True,
                      trust_task_results: bool = True):
-    """The guard pair every read_url-bearing graph gets, in one place so the
-    research SEARCHER/FACT-CHECKER and main/delegate navigation surfaces cannot
-    drift. Navigation read_url was added 2026-07-21 for
-    the explore-website flow).
+    """Keep URL guards aligned across direct research and main/delegate navigation.
 
     - UrlProvenanceMiddleware: refuse read_url on a URL absent from prior tool/user
       messages (a fabrication), with same-host page links allowed (site
-      navigation). The research ORCHESTRATOR has no read_url (V2: it delegates
-      all fetching to the searcher), so it needs no guard: it can't 404-loop on
-      a guessed URL it can't fetch. See docs/2026-07-08-research-reread-runaway.org.
+      navigation). The direct research worker receives the same guard pair.
     - ReadUrlRereadBreaker: refuse re-reading the SAME url past max_reads (the 2026-07-07
       peptides real-URL re-read shape) — this is what bounds the crawl-to-death
       that raw curl has no guard against.
