@@ -17,9 +17,10 @@ from .utils import create_filesystem, AgentTestMixin
 def _stub_subagent(*args, **kwargs):
     """A sub-agent runnable that returns a canned reply without any LLM call —
     used by the invocation eval so dispatching context/research-agent doesn't spin
-    their own loops on the GPU. deepagents invokes it via .invoke(state, config)."""
+    their own loops on the GPU. It accepts the research wrapper's pruning option;
+    the canned reply does not perform cleanup."""
     return RunnableLambda(
-        lambda state: {"messages": list((state or {}).get("messages", []))
+        lambda state, *, prune_new_files=True: {"messages": list((state or {}).get("messages", []))
                        + [AIMessage(content="(stubbed sub-agent — invocation eval)")]})
 
 

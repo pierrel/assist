@@ -52,11 +52,7 @@ REQUIRED_PATHS = {
     "delegate",
     "legacy-main",
     "context",
-    "research-lead",
     "research-leaf",
-    "nested-research-worker",
-    "nested-fact-check",
-    "nested-report-critique",
     "receptionist",
     "thread-description",
 }
@@ -68,14 +64,7 @@ EXPECTED_PATHS_BY_SCENARIO = {
     "skill-precedence-built-in": ("main", "main"),
     "skill-precedence-embedder": ("main", "main"),
     "context-read-only": ("context", "context", "context"),
-    "research-lead": ("research-lead",),
     "research-leaf-provenance": ("research-leaf", "research-leaf"),
-    "nested-research-worker": (
-        "research-lead", "nested-research-worker", "research-lead"),
-    "nested-fact-check": (
-        "research-lead", "nested-fact-check", "research-lead"),
-    "nested-report-critique": (
-        "research-lead", "nested-report-critique", "research-lead"),
     "receptionist": ("receptionist",),
     "thread-description": ("thread-description",),
 }
@@ -484,16 +473,6 @@ def _scripted_response(scenario: str, index: int) -> AIMessage:
         }, "provenance")
     if scenario.startswith("skill-precedence") and index == 0:
         return _call("load_skill", {"name": "dev"}, f"{scenario}-load")
-    targets = {
-        "nested-research-worker": "research-agent",
-        "nested-fact-check": "fact-check-agent",
-        "nested-report-critique": "critique-agent",
-    }
-    if scenario in targets and index == 0:
-        return _call("task", {
-            "description": "SYNTHETIC CHILD BRIEF",
-            "subagent_type": targets[scenario],
-        }, scenario)
     return AIMessage(content=f"SYNTHETIC TERMINAL {scenario} {index}")
 
 
@@ -1431,14 +1410,13 @@ def _invoke_context(trace: CensusTrace, root: Path) -> dict[str, Any]:
     return {"tool_messages": _tool_messages(result)}
 
 
-def _invoke_research(trace: CensusTrace, root: Path, *, leaf: bool,
-                     scenario: str) -> dict[str, Any]:
+def _invoke_research(trace: CensusTrace, root: Path, *, scenario: str) -> dict[str, Any]:
     from assist.agent import create_research_agent
     work = root / scenario
     work.mkdir()
     with _scenario(scenario):
         agent = create_research_agent(
-            RecordingChatModel(trace), str(work), leaf=leaf)
+            RecordingChatModel(trace), str(work))
         result = _invoke_agent(agent, scenario)
     return {"tool_messages": _tool_messages(result)}
 
@@ -1767,12 +1745,9 @@ _DECLARED_TEMPLATE_RENDER_HASHES = {
         "a8b42659124c2f4e7531349dab272e56b01a481825d5d2b87db374d1a9a504a9",
         "b154c65f2d6659c9b2db5865cc49515c4488551c3bf98b7b2847b595cade6dfc",
     },
-    "assist/templates/deepagents/fact_checker.md.j2": {
-        "c8853dc566ad691ea9406fc2c42dcb01298ba24193fd0f81a3b8677205d0afef",
-        "785c3a84e6a66ed8a13b60e29a390eac24e9af85d6d241d280b69aaad6e55c8f",
-        "e0e44ca7769bfb8b2ed2e9f0dd7533269aa31ce52c4c7a916eda2790547f61cf",
-    },
     "assist/templates/deepagents/general_instructions.md.j2": {
+        "64c4450e134c671e8254d424bb047871a3a349631ed950d5da7973610bd8eddf",
+        "851927907de50ddefc6132b649d26813f026fbb470a2569d8048c3aa809a6a83",
         "0f5dba480391779b384f36cf38e152fef197871bbc7f52868f29e1c355ac02ab",
         "5eb41625b98f86610980554b879f3b610923b93b3d6f3665d827157a68284f76",
         "613c163a1c98779c5a21eb6b12878da8babc8fd259f3e7ea48d49d2059928b24",
@@ -1800,16 +1775,6 @@ _DECLARED_TEMPLATE_RENDER_HASHES = {
         "9f613e0e20df7c7f66f7f6628b6c085ff35fa54d7495b1b2c703fa7d5470e449",
         "bdb56dec7e6c9d66f1f59981d625ef27c6ea8d64541809a17f91f20931607a38",
     },
-    "assist/templates/deepagents/research_instructions.txt.j2": {
-        "4773a00a6aefa3727a8c37f3511951f1af59e56af5ccfbb3cf6123a36b14f8f8",
-        "379e55c61addf130f00a29a6221f16de89964e23b5c1e98cf9746f38211fb071",
-        "85dec6ea05cfaa2aed2cd943ff5144107a729b71be04042a78c2ed7458c0e1fe",
-        "1eb422252324557261eba5948883bfe01d116c80f13b485b60ec922c3ddc72c6",
-    },
-    "assist/templates/deepagents/sub_critique.txt.j2": {
-        "b3d00837be3dbfac3158e9b47d0fa64612b8255248eea5fbb19a095075d5b801",
-        "eb8fadd6b3a275dbc4c3fa86ad34b2c7a312d3e74651a61255c75a8c9b7e59a6",
-    },
     "assist/templates/deepagents/sub_research.txt.j2": {
         "eb4ac0efc1ff4ed5b6c55a918c21c673b83f69b97e6d0239a3ebde6fe00d25b1",
         "6c612ae348627060d532a5f3a286657641d0345fe8cae4537bad711ef80e93df",
@@ -1828,10 +1793,7 @@ _REFERENCED_TEMPLATE_LOCATORS = {
     "assist/templates/deepagents/assist_core.md.j2",
     "assist/templates/deepagents/context_agent.md.j2",
     "assist/templates/deepagents/describe_system.md.j2",
-    "assist/templates/deepagents/fact_checker.md.j2",
     "assist/templates/deepagents/general_instructions.md.j2",
-    "assist/templates/deepagents/research_instructions.txt.j2",
-    "assist/templates/deepagents/sub_critique.txt.j2",
     "assist/templates/deepagents/sub_research.txt.j2",
     "assist/templates/receptionist_system.md.j2",
 }
@@ -1966,15 +1928,6 @@ _DECLARED_TOOL_CALLS = {
         "load_skill", {"name": "dev"}),
     "synthetic-call-skill-precedence-embedder-load": (
         "load_skill", {"name": "dev"}),
-    "synthetic-call-nested-research-worker": (
-        "task", {"description": "SYNTHETIC CHILD BRIEF",
-                 "subagent_type": "research-agent"}),
-    "synthetic-call-nested-fact-check": (
-        "task", {"description": "SYNTHETIC CHILD BRIEF",
-                 "subagent_type": "fact-check-agent"}),
-    "synthetic-call-nested-report-critique": (
-        "task", {"description": "SYNTHETIC CHILD BRIEF",
-                 "subagent_type": "critique-agent"}),
 }
 
 _DECLARED_TOOL_SCHEMA_HASHES = {
@@ -2033,9 +1986,8 @@ _DECLARED_TOOL_SCHEMA_HASHES = {
 }
 
 _TASK_SCHEMA_HASH_BY_PATH = {
-    "delegate": "6946a1514ff0b9a60887aa17ed4d13ce8317482e860f1f691b7b3282613499e3",
-    "legacy-main": "59fd529189b7eaef0e07f1c4b709896d5304dfde283d3121f405ebbbff3b347d",
-    "research-lead": "a7df416ab3090318aa4619d804e3b04593ea612756de3f01e500605cfb5fe9cc",
+    "delegate": "c6a20243b243b39a267a34d142e64ece62963dbaf55b17c9a3e75309867efa2d",
+    "legacy-main": "c6a20243b243b39a267a34d142e64ece62963dbaf55b17c9a3e75309867efa2d",
 }
 
 
@@ -2107,12 +2059,6 @@ def _expected_tool_results() -> dict[str, str]:
             "different guesses. If you can run search_internet, do that first to find "
             "real URLs; if search has already come back empty or unavailable, report "
             "that you could not find reliable sources for this and stop.",
-        "synthetic-call-nested-research-worker":
-            "SYNTHETIC TERMINAL nested-research-worker 1",
-        "synthetic-call-nested-fact-check":
-            "SYNTHETIC TERMINAL nested-fact-check 1",
-        "synthetic-call-nested-report-critique":
-            "SYNTHETIC TERMINAL nested-report-critique 1",
     }
 
 
@@ -2153,15 +2099,12 @@ _TOOL_RESULT_METADATA = {
     "synthetic-call-read-only": ("write_file", "error"),
     "synthetic-call-read-only-edit": ("edit_file", "error"),
     "synthetic-call-provenance": ("read_url", "error"),
-    "synthetic-call-nested-research-worker": ("task", "success"),
-    "synthetic-call-nested-fact-check": ("task", "success"),
-    "synthetic-call-nested-report-critique": ("task", "success"),
 }
 
 _DECLARED_TOOL_NODE_HISTORY_SHA256 = \
-    "3fdc2a14548f6c69e27018545300de7d69f0b3c0e8b3f57b6012fce77a9ae955"
+    "35a40809f505410f1ed7dd1ca7b6e489f8ed27006f8b1997ef6fc003403ad2c5"
 _DECLARED_PROMPT_BLOCK_CHAIN_SHA256 = \
-    "41499afdcba05892541ae9d8ff1140885e8348fd0cb1249abce6d2adf74c1538"
+    "1fee03aef4dc5ddd54c2fb267923a971a04c80489acec7b3084dfbed14b407ca"
 
 
 def _provider_tool_pair(tool_call_id: str) -> list[dict[str, Any]]:
@@ -2649,11 +2592,7 @@ def _assert_declared_inputs(artifact: dict[str, Any]) -> None:
             "skill-precedence-embedder": {
                 "loaded_skill_bodies", "load_artifacts"},
             "context-read-only": {"tool_messages"},
-            "research-lead": {"tool_messages"},
             "research-leaf-provenance": {"tool_messages"},
-            "nested-research-worker": {"tool_messages"},
-            "nested-fact-check": {"tool_messages"},
-            "nested-report-critique": {"tool_messages"},
             "receptionist": set(),
             "thread-description": {"description"},
             "async-task-return-contract": {"launch", "checked"},
@@ -2711,11 +2650,7 @@ def _assert_declared_inputs(artifact: dict[str, Any]) -> None:
             "web-delegate": [],
             "context-read-only": ["synthetic-call-read-only",
                                   "synthetic-call-read-only-edit"],
-            "research-lead": [],
             "research-leaf-provenance": ["synthetic-call-provenance"],
-            "nested-research-worker": ["synthetic-call-nested-research-worker"],
-            "nested-fact-check": ["synthetic-call-nested-fact-check"],
-            "nested-report-critique": ["synthetic-call-nested-report-critique"],
         }
         if "tool_messages" in observation and [
                 message["tool_call_id"] for message in observation["tool_messages"]
@@ -3095,9 +3030,7 @@ def _skill_tool_owners(source_manifest: list[dict[str, Any]], *,
 
 
 def _tool_classification(path: str, name: str, origin: str) -> str:
-    fixed = {"context", "research-lead", "research-leaf",
-             "nested-research-worker", "nested-fact-check",
-             "nested-report-critique", "receptionist", "thread-description"}
+    fixed = {"context", "research-leaf", "receptionist", "thread-description"}
     if path in fixed:
         return "fixed-role tool"
     if origin.startswith("deepagents") or name == "load_skill" \
@@ -3626,15 +3559,8 @@ def _capture_census() -> dict[str, Any]:
                 observations["skill-precedence-embedder"] = _invoke_skill_precedence(
                     trace, root, embedder=True)
                 observations["context-read-only"] = _invoke_context(trace, root)
-                observations["research-lead"] = _invoke_research(
-                    trace, root, leaf=False, scenario="research-lead")
                 observations["research-leaf-provenance"] = _invoke_research(
-                    trace, root, leaf=True, scenario="research-leaf-provenance")
-                for scenario in (
-                        "nested-research-worker", "nested-fact-check",
-                        "nested-report-critique"):
-                    observations[scenario] = _invoke_research(
-                        trace, root, leaf=False, scenario=scenario)
+                    trace, root, scenario="research-leaf-provenance")
                 observations["receptionist"] = _invoke_receptionist(trace)
                 observations["thread-description"] = _invoke_description(trace)
                 observations["async-task-return-contract"] = \

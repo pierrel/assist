@@ -2,13 +2,10 @@
 
 The 2026-07-02 failure: SearXNG's upstream engines rate-limit under a burst, so the
 research turn GAVE UP ("couldn't look this up") and DISCARDED a real, on-point result it
-already had. The fix (as-built): the searcher/orchestrator USE earlier/partial results and
-stay HONEST about the rate-limiting instead of giving up; the orchestrator holds no read_url
-(can't fabricate URLs) and has a hard no-results gate; the SearchUnavailableBreaker
-finalizes-not-kills. NOTE: search_internet does NOT emit a per-call "PARTIAL" sentinel —
-results are returned plainly (tests/test_tools.py enforces this). Resilience lives in the
-guidance + architecture, not a tool-level signal.
-
+already had. The direct research worker must use earlier/partial results and
+stay honest about rate-limiting instead of giving up. Retrieval is guarded by URL
+provenance and the reread breaker. Search results are returned plainly: there is
+no per-call PARTIAL sentinel (tests/test_tools.py enforces this).
 Two mocked shapes (NO real search — per docs/2026-07-06-research-eval-mocking.org):
   * MIXED-BURST — the first search fully succeeds, the rest come back fully unavailable
     (the real coffee-shop shape). The good first result must still reach the report.
@@ -118,7 +115,7 @@ def _report_files(root):
 
 def _report_text(root, res):
     """The real deliverable = the report FILE the general agent reads, not the
-    orchestrator's terse ``FINAL_REPORT: <file>`` handoff message. Combine any
+    researcher's terse ``FINAL_REPORT: <file>`` handoff message. Combine any
     report file written under ``root`` with ``res`` (the give-up path writes no
     file, so its text lives only in ``res``) and assert on the union."""
     parts = [res]

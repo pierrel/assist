@@ -43,7 +43,7 @@ def test_natural_horror_research_uses_exact_source_reference(tmp_path, follow_up
     with (patch("assist.agent.search_internet", search_internet),
           patch("assist.agent.read_url", read_url)):
         agent = create_research_agent(select_assistant_model(0.1), str(tmp_path),
-                                      leaf=True, thread_data_available=True)
+                                      thread_data_available=True)
         result = agent.invoke(
             {"messages": [{"role": "user", "content":
                            "What horror movies can I stream on Shudder this weekend? Please include a source."}]},
@@ -103,7 +103,7 @@ def test_report_file_reread_update_capability_keeps_exact_source(tmp_path):
           patch.object(ReferencesCleanupRunnable, "_resolve_report_references",
                        capture_resolution)):
         agent = create_research_agent(select_assistant_model(0.1), str(tmp_path),
-                                      leaf=True, thread_data_available=True)
+                                      thread_data_available=True)
         first = agent.invoke({"messages": [{"role": "user", "content": prompts[0]}]}, config)
         first_resolution_count = len(before_resolution)
         first_text = report.read_text()

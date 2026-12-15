@@ -33,8 +33,8 @@ same-host link evidence. Even framework-generic offloads lack trusted source pro
 Delegate graphs exclude another channel: their synchronous ``task`` specialist
 results, because the delegate authored those briefs and could ask a specialist to
 echo an invented URL. The legacy main retains trusted synchronous ``task`` results so
-research-specialist citations can reach its navigation tool; the V2 research
-orchestrator itself has no ``read_url``.
+research-specialist citations can reach its navigation tool. The direct research
+worker has its own guarded ``read_url``.
 
 SAME-HOST NAVIGATION (2026-07-21): a normalized destination that appeared in
 fetched-page content is fetchable IF its host is already trusted (a user URL or search
@@ -60,20 +60,16 @@ multi-step injection to ``write_file`` an arbitrary URL then ``read_file`` it �
 untrusted namespace) then ``read_file`` the copy — can self-launder; gated by
 behavioral injection-resistance, not this guard.
 
-Scope: every ``read_url``-bearing agent — the research SEARCHER and FACT-CHECKER
-sub-agents, and the main/delegate navigation ``read_url`` (added 2026-07-21 for the
-explore-website flow, whose trusted channel is the user's URLs plus same-host page
-links). Each should only ever fetch a URL already trusted in its context: the
-searcher's own search results; the fact-checker's cited URLs (which reach it via the
-report ``read_file``/initial message it is handed); the main agent's user-supplied
-URL and pages on that same host. Delegate graphs use admission-frozen,
+Scope: every ``read_url``-bearing agent: the direct research worker and the
+main/delegate navigation tool. The worker fetches URLs trusted by its own search
+results or caller-specific user URL policy; main navigation can also follow
+same-host links from fetched pages. Delegate graphs use admission-frozen,
 brief-intersected user URL seeds and ignore model-authored briefs as authority.
-The V2 research orchestrator holds no
-``read_url`` (it delegates all fetching), so the guard doesn't run there — an earlier
-version guarded it after thread 20260708090812 fabricated URLs under
-search-unavailable and 404-looped ~90 min. Guidance now tells the orchestrator to STOP
-(not re-dispatch) when it has no sources, so removing it there is safe.
-See docs/2026-07-08-research-reread-runaway.org.
+
+The historical research orchestrator had no retrieval tools; its nested search
+and fact-check graphs are now removed. The earlier fabricated-URL incident and
+its diagnosis remain recorded in docs/2026-07-08-research-reread-runaway.org.
+
 """
 import logging
 import re

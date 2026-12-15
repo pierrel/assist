@@ -317,10 +317,15 @@ agent retrieves the result with =get_async_task_result=.
   [[file:../assist/templates/deepagents/context_agent.md.j2][context_agent.md.j2]]
   for read-only local discovery. It receives its own system guidance and
   filesystem tools, not C16's ordinary web core or C17's main skill catalog.
-- *C20b Research.* [[file:../assist/agent.py][=create_research_agent(leaf=True)=]]
-  uses [[file:../assist/templates/deepagents/sub_research.txt.j2][sub_research.txt.j2]]
-  with search/read tools to gather external evidence. The web child is a leaf;
-  the separate synchronous legacy research lead can dispatch inner specialists.
+- *C20b Research.* [[file:../assist/agent.py][=create_research_agent=]] uses
+  [[file:../assist/templates/deepagents/sub_research.txt.j2][sub_research.txt.j2]]
+  with search/read tools to gather external evidence directly. Every research
+  caller uses this worker: the web child, whole-task delegates and synchronous
+  local embedders. It has no nested research, critique or fact-check agents.
+  Caller middleware, source records and delegate URL trust remain caller-specific.
+  The synchronous task description asks for the original brief and a named
+  Markdown report using a bare filename. Source binding preserves known source
+  identities; it does not ensure that model-written claims have support.
 - *C20c Critique.* [[file:../assist/thread_manager.py][ThreadManager.get]] builds
   a read-only context-style graph with
   [[file:../assist/templates/deepagents/dev_critique.md.j2][dev_critique.md.j2]]
@@ -342,8 +347,12 @@ system guidance or full conversation history.
   [[file:../assist/spec.py][AgentSpec]] without C7 or web Runs. With no explicit
   async task tools and no private thread memory, [[file:../assist/agent.py][=create_agent=]]
   registers synchronous context, research and critique specialists through
-  =task=; that research profile can itself use search, critique and fact-check
-  specialists. The web delegate also has synchronous specialists. Web triage
+  =task=. All use the same direct research worker as the web child,
+  alongside their synchronous context and code-critique specialists. The
+  research registration preserves final-report source binding and synchronous
+  rollback when the framework binds metadata. Compiled tasks keep their existing
+  no-prune behavior for references shared by sibling invocations; direct callers
+  retain their existing cleanup default. Web triage
   instead receives an explicit empty async tool set and cannot delegate.
   These profiles have different tools and guidance; C16/C17 describe the
   ordinary web main specifically.

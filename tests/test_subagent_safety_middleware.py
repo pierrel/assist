@@ -73,59 +73,20 @@ class TestSubagentSafetyMiddleware(TestCase):
 
         return captured["subagents"]
 
-    def test_research_agent_dict_subagents_have_safety_mw(self):
-        from assist.agent import create_research_agent
-
-        # Use a plain Mock model — create_research_agent accepts BaseChatModel
-        # but the patched create_deep_agent won't actually run anything.
-        model = MagicMock()
-        subagents = self._capture_subagents(
-            create_research_agent, model, working_dir="/tmp/x"
-        )
-
-        # Filter to dict-spec subagents (not CompiledSubAgent runnables).
-        dict_specs = [s for s in subagents if isinstance(s, dict) and "runnable" not in s]
-        self.assertGreater(len(dict_specs), 0, "Expected at least one dict subagent")
-
-        for spec in dict_specs:
-            present = _safety_mw_types_in(spec)
-            missing = self.REQUIRED - present
-            self.assertFalse(
-                missing,
-                f"Subagent '{spec.get('name')}' missing safety middleware: "
-                f"{[m.__name__ for m in missing]}",
-            )
-
-    def test_research_url_subagents_carry_url_guards(self):
-        """The research searcher + fact-checker must carry BOTH read_url guards —
-        UrlProvenanceMiddleware (fabricated first fetch) and ReadUrlRereadBreaker
-        (same-URL re-read, the 2026-07-07 peptides loop). The behavioral eval drives
-        a hand-built confined agent, so only this pin catches a refactor silently
-        dropping the guards from the dict specs. critique-agent has no read_url and
-        is deliberately excluded."""
+    def test_direct_research_has_no_subagents_and_keeps_url_guards(self):
         from assist.agent import create_research_agent
         from assist.middleware.read_url_reread_breaker import ReadUrlRereadBreaker
-        from assist.middleware.tool_result_to_file import ToolResultToFileMiddleware
         from assist.middleware.url_provenance import UrlProvenanceMiddleware
 
-        subagents = self._capture_subagents(
-            create_research_agent, MagicMock(), working_dir="/tmp/x"
-        )
-        by_name = {s.get("name"): s for s in subagents
-                   if isinstance(s, dict) and "runnable" not in s}
-        for name in ("research-agent", "fact-check-agent"):
-            self.assertIn(name, by_name, f"expected dict subagent '{name}'")
-            present = _safety_mw_types_in(by_name[name])
-            for guard in (UrlProvenanceMiddleware, ReadUrlRereadBreaker):
-                self.assertIn(
-                    guard, present,
-                    f"Subagent '{name}' missing {guard.__name__} — the read_url "
-                    f"guards were silently dropped from the dict spec")
-            offload = next(
-                middleware for middleware in by_name[name]["middleware"]
-                if isinstance(middleware, ToolResultToFileMiddleware)
-                and "read_url" in middleware._tools)
-            self.assertTrue(offload._page_navigation)
+        with patch("assist.agent.create_deep_agent") as create:
+            create.return_value = MagicMock()
+            create_research_agent(MagicMock(), working_dir="/tmp/x")
+        built = create.call_args.kwargs
+        self.assertEqual(built["subagents"], [])
+        present = {type(m) for m in built["middleware"]}
+        self.assertTrue({UrlProvenanceMiddleware, ReadUrlRereadBreaker,
+                         BadRequestRetryMiddleware, LoopDetectionMiddleware,
+                         EmptyResponseRecoveryMiddleware}.issubset(present))
 
     def test_leaf_research_agent_offloads_pages_with_navigation_marker(self):
         from assist.agent import create_research_agent
@@ -134,7 +95,7 @@ class TestSubagentSafetyMiddleware(TestCase):
 
         with patch("assist.agent.create_deep_agent") as create:
             create.return_value = MagicMock()
-            create_research_agent(MagicMock(), working_dir="/tmp/x", leaf=True)
+            create_research_agent(MagicMock(), working_dir="/tmp/x")
 
         middleware = create.call_args.kwargs["middleware"]
         offload = next(
@@ -159,7 +120,7 @@ class TestSubagentSafetyMiddleware(TestCase):
             request, _, _, _ = egress_tools(EgressStore(egress_dir), frozenset())
             create.return_value = MagicMock()
             create_research_agent(
-                MagicMock(), working_dir="/tmp/x", leaf=True,
+                MagicMock(), working_dir="/tmp/x",
                 egress_tools=(request,))
 
         names = {getattr(tool, "name", getattr(tool, "__name__", None))
@@ -169,31 +130,6 @@ class TestSubagentSafetyMiddleware(TestCase):
             middleware for middleware in create.call_args.kwargs["middleware"]
             if isinstance(middleware, SmallModelSkillsMiddleware))
         self.assertEqual(egress_skill._skill_names, frozenset({"egress"}))
-
-    def test_research_pipeline_subagents_pair_execution_with_egress(self):
-        """The synchronous research workers cannot drift from the same policy."""
-        from assist.agent import create_research_agent
-        from assist.egress.tools import egress_tools
-        from assist.egress.store import EgressStore
-        from assist.middleware.skills_middleware import SmallModelSkillsMiddleware
-
-        with TemporaryDirectory() as egress_dir, \
-             patch("assist.agent.create_deep_agent") as create, \
-             patch("assist.agent.supports_execution", return_value=True):
-            request, _, _, _ = egress_tools(EgressStore(egress_dir), frozenset())
-            create.return_value = MagicMock()
-            create_research_agent(
-                MagicMock(), working_dir="/tmp/x", egress_tools=(request,))
-
-        subagents = {item["name"]: item for item in create.call_args.kwargs["subagents"]}
-        for name in ("research-agent", "critique-agent", "fact-check-agent"):
-            tool_names = {
-                getattr(tool, "name", getattr(tool, "__name__", None))
-                for tool in subagents[name].get("tools", [])}
-            self.assertIn("request_egress", tool_names)
-            skill = next(middleware for middleware in subagents[name]["middleware"]
-                         if isinstance(middleware, SmallModelSkillsMiddleware))
-            self.assertEqual(skill._skill_names, frozenset({"egress"}))
 
     def test_execution_subagent_catalog_exposes_only_egress_skill(self):
         """Specialists load the egress workflow, not a misleading broad catalog."""

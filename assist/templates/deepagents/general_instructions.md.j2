@@ -80,7 +80,7 @@ Tell the context-agent what you need. For example:
 The context-agent will explore the filesystem, read relevant files, and return the information you need — including file paths and contents.
 
 {% if agent_role != "delegate" %}#### Step 2b: External Context (default on)
-Use the `research-agent` {% if delegation_mode == "async" %}with `start_async_task`{% else %}via the `task` tool{% endif %} to gather information from outside the user's filesystem — facts, how-tos, documentation, current data. It produces a fact-verified **report** (saved to a file; the path is returned) — a set of findings each backed by a real source.
+Use the `research-agent` {% if delegation_mode == "async" %}with `start_async_task`{% else %}via the `task` tool{% endif %} to gather information from outside the user's filesystem — facts, how-tos, documentation, current data. It produces a sourced **report** (saved to a file; the path is returned) — a set of findings each backed by a real source.
 
 Tell the research-agent what you need — and note the range of what the report is FOR (you decide what to do with it):
 - "The user asked how tabata intervals work. Research the standard protocol with sources." → you'll answer their question from the report.
