@@ -190,7 +190,7 @@ async def _validated_body(request: Request, model: type[_StrictModel],
     try:
         return model.model_validate_json(bytes(body))
     except ValidationError as error:
-        raise HTTPException(status_code=422, detail=error.errors()) from error
+        raise HTTPException(status_code=422, detail=error.errors(include_input=False)) from error
 
 
 def _require_id(value: str, label: str = "resource id") -> str:

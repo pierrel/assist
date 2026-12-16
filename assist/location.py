@@ -145,8 +145,9 @@ def resolve_location_handle(place: str) -> dict | None:
 def native_location_tools(snapshot: LocationSnapshot | None) -> tuple:
     """Bind existing private-location tools to one native invocation's observation.
 
-    Coordinates remain host-side. Each call uses the same freshness check as
-    ordinary graph tools; no global location store is read.
+    Saved coordinates stay outside the worker and prompt. Routing sends them
+    to the configured routing service. Each call uses the same freshness check
+    as ordinary graph tools; no global location store is read.
     """
     from functools import wraps
 
@@ -164,3 +165,10 @@ def native_location_tools(snapshot: LocationSnapshot | None) -> tuple:
         return invoke
 
     return tuple(bind(function) for function in (get_location, travel, directions))
+
+
+def changes_saved_phone_location(candidate, owner) -> bool:
+    """Identify an explicitly admitted phone fix that needs a separate invocation."""
+    return (candidate.location is not None
+            and (candidate.dispatch_key or "").startswith("phone:")
+            and (owner is None or candidate.location != owner.location))

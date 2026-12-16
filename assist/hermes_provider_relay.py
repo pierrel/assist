@@ -131,7 +131,7 @@ class HermesProviderRelay:
             raise HermesRelayError("Native steering does not own admission")
         # Journal I/O must not hold the relay lock needed by cancellation and
         # parking. The callback rechecks the durable logical owner itself.
-        tickets = self.steering(consumed) if self.steering is not None else []
+        tickets = self.steering(consumed, peek=bool(value.get("peek", True))) if self.steering is not None else []
         return {"messages": tickets if value.get("peek", True) else []}
 
     def request_pause(self) -> bool:

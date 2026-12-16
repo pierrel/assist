@@ -27,6 +27,7 @@ def owner_and_followers(hermes_threads, count=2):
     threads._set_status(tid, "processing", pending_run_id=owner.id)
     followers = [threads._accept_message_run(tid, "Make the note green")[0]
                  for _ in range(count)]
+    threads._hermes_steering(owner)  # Simulate native exposure before receipt fixtures.
     return tid, owner, followers
 
 
@@ -458,7 +459,7 @@ def test_worker_only_receipts_successful_native_flush(monkeypatch, persisted):
 
 def test_steering_does_not_hold_parking_lock_while_journal_is_busy(tmp_path):
     entered, release = threading.Event(), threading.Event()
-    def callback(_ids):
+    def callback(_ids, *, peek=True):
         entered.set()
         assert release.wait(2)
         return []
@@ -494,7 +495,8 @@ def test_different_observation_cannot_be_consumed_by_native_owner(hermes_threads
     from datetime import datetime, timezone
     tid, owner, _ = owner_and_followers(hermes_threads, count=0)
     fix = LocationSnapshot(12.5, 34.5, datetime.now(timezone.utc))
-    follower, busy = threads._accept_message_run(tid, "Where am I now?", location=fix)
+    follower, busy = threads._accept_message_run(tid, "Where am I now?", location=fix,
+                                                   dispatch_key="phone:changed-fix")
     assert busy
     assert follower.interjection_work_id == owner.work_id
     assert threads._hermes_steering(owner, [follower.id]) == []

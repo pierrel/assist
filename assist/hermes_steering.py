@@ -11,6 +11,7 @@ from pathlib import Path
 import sqlite3
 
 from assist.run_service import Run, RunService
+from assist.location import changes_saved_phone_location
 
 
 def frame(run: Run) -> str:
@@ -19,7 +20,7 @@ def frame(run: Run) -> str:
 
 
 def offer_followups(service: RunService, owner: Run, candidates: Sequence[Run],
-                   consumed: Collection[str] = ()) -> list[dict]:
+                   consumed: Collection[str] = (), *, peek: bool = True) -> list[dict]:
     """Offer/claim native tickets under the caller's admission fence.
 
     Candidates must be the owner-validated, reset-bounded journal snapshot.
@@ -27,20 +28,19 @@ def offer_followups(service: RunService, owner: Run, candidates: Sequence[Run],
     """
     # Text-only steering cannot replace this invocation's private observation.
     boundary = next((index for index, item in enumerate(candidates)
-                     if item.status == "pending" and item.location is not None
-                     and item.location != owner.location), len(candidates))
+                     if item.status == "pending" and changes_saved_phone_location(item, owner)), len(candidates))
     candidates = candidates[:boundary]
     eligible = [item for item in candidates
                 if item.status == "pending" and item.interjection_work_id == owner.work_id
                 and item.sender is None and item.origin is None and item.user_event_id == item.id
                 and item.mode == "turn" and item.assistant_id == "general-agent"
-                and item.text and item.review_snapshot is None and item.approval_id is None
-                and (item.location is None or item.location == owner.location)]
+                and item.text and item.review_snapshot is None and item.approval_id is None]
     for item in eligible:
-        if item.id in consumed:
+        if item.id in consumed and item.steering_offered is not False:
             service.transition(owner.thread_id, item.id, "success", consumed_by=owner.id)
-    return [{"id": item.id, "text": frame(item)} for item in eligible
-            if item.id not in consumed]
+    offered = [item for item in eligible if item.id not in consumed] if peek else []
+    service.mark_steering_offered(owner.thread_id, owner.work_id, [item.id for item in offered])
+    return [{"id": item.id, "text": frame(item)} for item in offered]
 
 
 def reconcile_receipts(service: RunService, thread_id: str, agent_dir: str) -> None:
@@ -50,7 +50,8 @@ def reconcile_receipts(service: RunService, thread_id: str, agent_dir: str) -> N
     the web dispatcher, which reports uncertain delivery without replay.
     """
     runs = service.list(thread_id)
-    pending = [run for run in runs if run.status == "pending" and run.interjection_work_id]
+    pending = [run for run in runs if run.status == "pending" and run.interjection_work_id
+               and run.steering_offered is not False]
     if not pending:
         return
     receipts = committed_receipts(agent_dir)

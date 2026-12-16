@@ -527,15 +527,24 @@ time. Missing phone state does not borrow the global browser record.
 the immutable observation, existing freshness check and =CURRENT_LOCATION=
 handle. C5 binds it to an ordinary main graph invocation. C25 binds the same
 existing =get_location=, =travel= and =directions= functions for C24's admitted
-host-tool transport. Coordinates stay on the host and out of the native worker
-request, model prompt and public phone response. Older observations retain their
+host-tool transport. Coordinates stay out of the native worker request, model
+prompt and public phone response; routing sends exact endpoints to the configured
+MOTIS service, which may run on another host. Older observations retain their
 actual time; the existing 24-hour usefulness window is unchanged.
 
 Text-only steering cannot replace a running invocation's observation. A pending
-message with a differing saved observation and messages following it remain
+phone message with a differing saved observation and messages following it remain
 queued for their own invocation. The active owner keeps its original observation
 and authority until ordinary completion.
 
 This branch currently implements the cache/send boundary. Fresh phone collection,
 its native-suspend stop boundary and physical GNSS validation are still pending;
 this map does not claim that the phone is collecting locations.
+
+Native steering exposure is recorded on the pending Run before tickets leave
+the host. Receipt reconciliation and uncertain-delivery handling apply only to
+offered tickets; legacy records without exposure metadata retain conservative
+reconciliation. Acknowledging existing tickets without polling does not expose
+new tickets. Ordinary browser location timestamps do not activate the phone
+observation barrier. Fairness successors and failed-turn re-journals retain
+their original private snapshot.
