@@ -1,0 +1,161 @@
+"""Native location routing must settle with its existing generation on expiry."""
+from datetime import datetime, timezone
+from pathlib import Path
+import http.server
+import json
+import threading
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from assist.browser import authority
+from assist.hermes_runtime import HermesRuntimeManager
+from assist.run_service import RunService
+
+
+@pytest.fixture
+def native_location_runtime(tmp_path):
+    root = tmp_path / "threads"
+    (root / "native").mkdir(parents=True)
+    authority.mark_new_thread(str(root), "native")
+    fix = {"lat": 12.5, "lon": 34.5, "observed_at": datetime.now(timezone.utc).isoformat()}
+    run = RunService(str(root)).create("native", "general-agent", "How far is it?",
+                                      location=fix, user_origin=True)
+    run = RunService(str(root)).claim("native", run.id)
+    with authority.fence(str(root), "native") as state:
+        state.begin(run.id, run.admission_sequence)
+        state.add_generation(run.id, "fixture")
+    released = threading.Event()
+    def execute(*_args, **_kwargs):
+        released.wait(15)
+        return iter(())
+    api = SimpleNamespace(exec_create=lambda *_a, **_kw: {"Id": "fixture"},
+                          exec_start=execute, exec_inspect=lambda *_a: {"ExitCode": 0})
+    backend = SimpleNamespace(container=SimpleNamespace(id="fixture", client=SimpleNamespace(api=api)))
+    runtime = HermesRuntimeManager(
+        sandbox_manager=SimpleNamespace(get_hermes_sandbox_backend=lambda *_a, **_kw: backend,
+            current_container=lambda *_a: backend.container,
+            cleanup_verified=lambda *_a: released.set()),
+        model_config=lambda: SimpleNamespace(url="http://127.0.0.1:1/v1", api_key="fixture",
+                                             model="fixture", context_len=8192))
+    turn = runtime._start(run, str(tmp_path / "workspace"), str(tmp_path / "agent"),
+                          (str(root), "native"), lambda: True, ())
+    try:
+        yield runtime, turn
+    finally:
+        released.set()
+        runtime.stop("native")
+
+
+def test_expiry_interrupts_bound_native_route_without_later_modes(native_location_runtime, monkeypatch):
+    runtime, turn = native_location_runtime
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    calls=[]
+    class Backend(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args): pass
+        def do_GET(self):
+            calls.append(self.path)
+            entered.set()
+            assert release.wait(12)
+            body=json.dumps({"direct":[],"itineraries":[]}).encode()
+            try:
+                self.send_response(200); self.send_header("Content-Length",str(len(body)))
+                self.end_headers(); self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Backend)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    monkeypatch.setenv("ASSIST_ROUTING_URL",f"http://127.0.0.1:{server.server_port}")
+    outcome=[]
+    def invoke():
+        try:
+            with httpx.Client(transport=httpx.HTTPTransport(uds=str(turn.relay.socket_path)),
+                              timeout=12,trust_env=False) as client:
+                outcome.append(client.post("http://relay/egress",json={"name":"travel",
+                    "arguments":{"origin":"CURRENT_LOCATION","destination":"1,2"}}))
+        finally:
+            finished.set()
+    worker=threading.Thread(target=invoke)
+    worker.start()
+    try:
+        assert entered.wait(2), "routing must be in flight before expiry"
+        started=time.monotonic()
+        runtime.stop("native")
+        assert time.monotonic()-started < 2
+        assert finished.wait(1)
+        assert len(calls)==1, "expiry must not start later travel modes"
+        assert not runtime.turns and not turn.relay.operations
+        root, tid = turn.thread_scope
+        service = RunService(root)
+        service.transition(tid, turn.owner_run_id, "error", error="Synthetic expiry")
+        following = service.create(tid, "general-agent", "Next invocation", user_origin=True)
+        with authority.fence(root, tid) as state:
+            state.remove_generation(turn.owner_run_id, "fixture")
+            state.clear(turn.owner_run_id)
+            state.begin(following.id, following.admission_sequence)
+            state.add_generation(following.id, "fixture")
+        next_turn = runtime._start(following, turn.work_dir, str(Path(turn.work_dir).parent / "agent"),
+                                   turn.thread_scope, lambda: True, ())
+        assert next_turn.owner_run_id == following.id
+        runtime.stop(tid)
+    finally:
+        release.set(); worker.join(5)
+        server.shutdown(); server.server_close()
+
+
+@pytest.mark.parametrize("host,delay,budget,max_calls", [
+    ("127.0.0.1",0.25,0.6,3),
+    ("localhost",0,4,4),
+])
+def test_routing_modes_share_deadline_and_support_hostnames(
+        native_location_runtime, monkeypatch, host, delay, budget, max_calls):
+    from assist import hermes_provider_relay as module
+    runtime, turn = native_location_runtime
+    calls=[]
+    class Backend(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args): pass
+        def do_GET(self):
+            calls.append((self.path,self.headers.get("Host")))
+            threading.Event().wait(delay)
+            body=b'{"direct":[],"itineraries":[]}'
+            try:
+                self.send_response(200); self.send_header("Content-Length",str(len(body)))
+                self.end_headers(); self.wfile.write(body)
+            except (BrokenPipeError,ConnectionResetError):pass
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Backend)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    monkeypatch.setattr(module,"_ROUTING_SECONDS",budget)
+    monkeypatch.setenv("ASSIST_ROUTING_URL",f"http://{host}:{server.server_port}")
+    try:
+        with httpx.Client(transport=httpx.HTTPTransport(uds=str(turn.relay.socket_path)),
+                          timeout=3,trust_env=False) as client:
+            response=client.post("http://relay/egress",json={"name":"travel",
+                "arguments":{"origin":"CURRENT_LOCATION","destination":"1,2"}})
+        assert response.status_code==200
+        assert calls and len(calls)<=max_calls
+        if host=="localhost":
+            assert len(calls)==4 and all(authority.startswith("localhost:") for _,authority in calls)
+        assert not turn.relay.connections and not turn.relay.operations
+    finally:
+        server.shutdown(); server.server_close()
+
+
+def test_slow_hostname_resolver_is_terminated_and_reaped(monkeypatch):
+    from assist import hermes_provider_relay as module
+    real_run,real_popen=module.subprocess.run,module.subprocess.Popen
+    children=[]
+    def tracked(*args,**kwargs):
+        child=real_popen(*args,**kwargs); children.append(child); return child
+    def delayed(command,**kwargs):
+        command=list(command)
+        command[3]="import time; time.sleep(10); "+command[3]
+        return real_run(command,**kwargs)
+    monkeypatch.setattr(module.subprocess,"Popen",tracked)
+    monkeypatch.setattr(module.subprocess,"run",delayed)
+    started=time.monotonic()
+    with pytest.raises(module.HermesRelayError,match="name resolution timed out"):
+        module._routing_addresses("localhost",1,0.1)
+    assert time.monotonic()-started<1
+    assert len(children)==1 and children[0].poll() is not None

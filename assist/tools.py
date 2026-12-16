@@ -33,6 +33,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
 import requests
+from langgraph.config import get_config
 from assist import url_fetch
 
 from assist.location import CURRENT_LOCATION, LocationUnavailable, resolve_location_handle
@@ -526,6 +527,20 @@ class _TravelBackendError(Exception):
     "unavailable" rather than misleadingly "couldn't find that place"."""
 
 
+def _routing_json_get(url: str, params: dict):
+    """Use the native invocation's cancellable transport when one is bound."""
+    try:
+        configurable = get_config().get("configurable") or {}
+    except RuntimeError:
+        configurable = {}
+    getter = configurable.get("routing_json_get")
+    if getter is not None:
+        return getter(url, params)
+    response = requests.get(url, params=params, timeout=_TRAVEL_TIMEOUT_S)
+    response.raise_for_status()
+    return response.json()
+
+
 def _motis_get(path: str, params: dict) -> dict | list:
     """GET a MOTIS API path -> parsed JSON (a list for /geocode, a dict for
     /plan).  Raises _TravelBackendError when the
@@ -535,10 +550,7 @@ def _motis_get(path: str, params: dict) -> dict | list:
     if not base:
         raise _TravelBackendError("ASSIST_ROUTING_URL is not set")
     try:
-        resp = requests.get(base.rstrip("/") + path, params=params,
-                            timeout=_TRAVEL_TIMEOUT_S)
-        resp.raise_for_status()
-        return resp.json()
+        return _routing_json_get(base.rstrip("/") + path, params)
     except Exception as e:
         raise _TravelBackendError(f"MOTIS {path} failed: {e}") from e
 
@@ -586,11 +598,8 @@ def _nominatim_geocode(place: str) -> dict | None:
     base = os.getenv("ASSIST_GEOCODER_URL")
     for q in _geocode_variants(place):
         try:
-            resp = requests.get(base.rstrip("/") + "/search",
-                                params={"q": q, "format": "jsonv2", "limit": 5},
-                                timeout=_TRAVEL_TIMEOUT_S)
-            resp.raise_for_status()
-            hits = resp.json()
+            hits = _routing_json_get(base.rstrip("/") + "/search",
+                                     {"q": q, "format": "jsonv2", "limit": 5})
         except Exception as e:
             raise _TravelBackendError(f"Nominatim /search failed: {e}") from e
         hit = _first_usable_hit(hits, place)

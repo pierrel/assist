@@ -142,14 +142,16 @@ def resolve_location_handle(place: str) -> dict | None:
     return {"lat": snapshot.lat, "lon": snapshot.lon, "name": "your location"}
 
 
-def native_location_tools(snapshot: LocationSnapshot | None) -> tuple:
+def native_location_tools(snapshot: LocationSnapshot | None, routing=None) -> tuple:
     """Bind existing private-location tools to one native invocation's observation.
 
     Saved coordinates stay outside the worker and prompt. Routing sends them
     to the configured routing service. Each call uses the same freshness check
-    as ordinary graph tools; no global location store is read.
+    as ordinary graph tools; no global location store is read. A supplied routing
+    scope owns the native call's cancellable transport and shared deadline.
     """
     from functools import wraps
+    from contextlib import nullcontext
 
     from langchain_core.runnables.config import set_config_context
 
@@ -158,10 +160,13 @@ def native_location_tools(snapshot: LocationSnapshot | None) -> tuple:
     def bind(function):
         @wraps(function)
         def invoke(*args, **kwargs):
-            with set_config_context({
-                "configurable": {LOCATION_CONTEXT_KEY: snapshot}
-            }) as context:
-                return context.run(function, *args, **kwargs)
+            scope = routing() if routing is not None and function is not get_location else nullcontext()
+            with scope as getter:
+                configurable = {LOCATION_CONTEXT_KEY: snapshot}
+                if getter is not None:
+                    configurable["routing_json_get"] = getter
+                with set_config_context({"configurable": configurable}) as context:
+                    return context.run(function, *args, **kwargs)
         return invoke
 
     return tuple(bind(function) for function in (get_location, travel, directions))

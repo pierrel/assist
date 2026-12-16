@@ -55,7 +55,6 @@ class HermesRuntimeManager:
             from datetime import datetime
             snapshot = LocationSnapshot(fields["lat"], fields["lon"],
                                         datetime.fromisoformat(fields["observed_at"]))
-        egress_tools = tuple(egress_tools) + native_location_tools(snapshot)
         model = self.model_config()
         # Unix socket paths are limited to 108 bytes. Keep this private,
         # ephemeral mount independent of the user's potentially long root.
@@ -79,6 +78,8 @@ class HermesRuntimeManager:
                 raise HermesRuntimeError("A native invocation already owns this thread")
             self.turns[run.thread_id] = turn
         try:
+            egress_tools = tuple(egress_tools) + native_location_tools(snapshot, relay.routing)
+            relay.egress_tools.update({tool.__name__: tool for tool in egress_tools})
             Path(agent_dir).mkdir(parents=True, exist_ok=True)
             from langchain_core.utils.function_calling import convert_to_openai_tool
             schemas = [convert_to_openai_tool(tool) for tool in egress_tools]
