@@ -35,7 +35,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.messages import convert_to_messages
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from assist.location import LocationSnapshot
+from assist.location import LocationSnapshot, same_observation
 from assist.domain_manager import current_branch
 from assist.git_sync import GitSyncError, read_state as read_git_binding
 from assist.run_service import (AWAITING_APPROVAL_STATUSES, InvalidRunTransition,
@@ -831,7 +831,8 @@ def _submit_existing(tid: str, text: str, key: str, *, run_id: str | None = None
             with threads._RUN_ADMISSION_LOCK:
                 replay = _find_dispatch(tid, dispatch_key)
                 if replay is not None:
-                    if replay.text != text:
+                    if (replay.text != text or (location is not None and not same_observation(
+                            threads._location_to_fields(location), replay.location))):
                         raise HTTPException(status_code=409, detail="Idempotency-Key conflicts with prior message")
                     return replay, False, True
                 try:
@@ -903,7 +904,9 @@ def _create_and_submit(body: _CreateThread, key: str, *, run_id: str | None = No
                     except GitSyncError as error:
                         raise HTTPException(status_code=409, detail="Git source binding is unavailable") from error
                     if (replay.text != body.message or existing_engine != body.harness
-                            or (binding["source"] if binding else None) != expected_domain):
+                            or (binding["source"] if binding else None) != expected_domain
+                            or (body.location is not None and not same_observation(
+                                threads._location_to_fields(body.location.snapshot()), replay.location))):
                         raise HTTPException(status_code=409, detail="Idempotency-Key conflicts with prior message")
                     return tid, replay, expected_domain, True
             if _phone_thread_limit_reached():

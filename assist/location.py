@@ -160,6 +160,12 @@ def native_location_tools(snapshot: LocationSnapshot | None, routing=None) -> tu
     def bind(function):
         @wraps(function)
         def invoke(*args, **kwargs):
+            if function is not get_location:
+                from inspect import signature
+                bound = signature(function).bind(*args, **kwargs)
+                for key, value in bound.arguments.items():
+                    if not isinstance(value, str):
+                        return f"Error: {key} must be text."
             scope = routing() if routing is not None and function is not get_location else nullcontext()
             with scope as getter:
                 configurable = {LOCATION_CONTEXT_KEY: snapshot}
@@ -176,4 +182,12 @@ def changes_saved_phone_location(candidate, owner) -> bool:
     """Identify an explicitly admitted phone fix that needs a separate invocation."""
     return (candidate.location is not None
             and (candidate.dispatch_key or "").startswith("phone:")
-            and (owner is None or candidate.location != owner.location))
+            and (owner is None or not same_observation(candidate.location, owner.location)))
+
+
+def same_observation(first: dict | None, second: dict | None) -> bool:
+    """Compare saved coordinates and UTC instants independently of offset spelling."""
+    if first is None or second is None:
+        return first is second
+    return (first["lat"] == second["lat"] and first["lon"] == second["lon"]
+            and datetime.fromisoformat(first["observed_at"]) == datetime.fromisoformat(second["observed_at"]))

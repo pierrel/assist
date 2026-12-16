@@ -317,6 +317,7 @@ class HermesProviderRelay:
                 transport = socket.socket(family, socket.SOCK_STREAM)
                 connection.sock = transport
                 connected = False
+                response = None
                 with self.condition:
                     self.connections[connection] = transport
                 with active_lock:
@@ -355,6 +356,8 @@ class HermesProviderRelay:
                     if connected:
                         raise HermesRelayError("Routing service request failed") from error
                 finally:
+                    if response is not None:
+                        response.close()
                     connection.close()
                     with active_lock:
                         active.pop(connection, None)

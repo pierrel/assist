@@ -159,3 +159,39 @@ def test_slow_hostname_resolver_is_terminated_and_reaped(monkeypatch):
         module._routing_addresses("localhost",1,0.1)
     assert time.monotonic()-started<1
     assert len(children)==1 and children[0].poll() is not None
+
+
+@pytest.mark.parametrize("status,body", [(503, b'{}'), (200, b'x' * (2 * 1024 * 1024 + 1))])
+def test_routing_response_closed_before_transport_unregistered(native_location_runtime, monkeypatch, status, body):
+    import http.client
+    from assist.hermes_provider_relay import HermesRelayError
+    _, turn = native_location_runtime
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_GET(self):
+            self.send_response(status)
+            self.send_header('Connection', 'close')
+            self.send_header('Content-Length', str(len(body) + 1))
+            self.end_headers()
+            self.wfile.write(body)
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    closed = []
+    original = http.client.HTTPResponse.close
+    def close(response):
+        if response.fp is not None:
+            closed.append(bool(turn.relay.connections))
+        return original(response)
+    monkeypatch.setattr(http.client.HTTPResponse, 'close', close)
+    try:
+        with turn.relay.routing() as getter:
+            with pytest.raises(HermesRelayError) as retained_error:
+                getter(f'http://127.0.0.1:{server.server_port}/plan', {})
+            assert retained_error.value is not None
+            assert closed and all(closed)
+        assert not turn.relay.connections
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)

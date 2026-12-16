@@ -90,3 +90,62 @@ def test_legacy_exposure_metadata_keeps_receipt_reconciliation(hermes_threads):
     receipt_database(tid, owner, [followers[0].id])
     threads._reconcile_hermes_steering(tid)
     assert threads._runs().get(tid, followers[0].id).status == "success"
+
+
+def test_equivalent_offset_fix_does_not_split_phone_steering():
+    from types import SimpleNamespace
+    from assist.location import changes_saved_phone_location
+    owner = SimpleNamespace(location={"lat": 12.5, "lon": 34.5,
+                                      "observed_at": "2026-12-16T12:00:00+00:00"})
+    candidate = SimpleNamespace(location={**owner.location, "observed_at": "2026-12-16T04:00:00-08:00"},
+                                dispatch_key="phone:offset-control")
+    assert not changes_saved_phone_location(candidate, owner)
+    candidate.location["observed_at"] = "2026-12-16T04:00:01-08:00"
+    assert changes_saved_phone_location(candidate, owner)
+
+
+@pytest.mark.parametrize("name,arguments", [
+    ("travel", {"origin": [], "destination": "Station"}),
+    ("directions", {"origin": "Station", "destination": {}, "mode": "walk"}),
+    ("directions", {"origin": "Station", "destination": "Park", "mode": None}),
+])
+def test_native_route_rejects_nontext_before_transport(name, arguments):
+    from assist.location import native_location_tools
+    def routing():
+        raise AssertionError("invalid arguments must not acquire routing transport")
+    tools = {tool.__name__: tool for tool in native_location_tools(None, routing)}
+    assert "must be text" in tools[name](**arguments)
+
+
+def test_message_replay_rejects_explicit_changed_fix_but_accepts_omission(tmp_path, monkeypatch):
+    _real_run_admission(tmp_path, monkeypatch)
+    client = _client(monkeypatch)
+    headers = {**_auth(), "Idempotency-Key": "same-observation-retry"}
+    path = "/api/v1/phone/threads/thread-a/messages"
+    fix = {"lat": 12.5, "lon": 34.5, "observed_at": "2026-12-16T12:00:00+00:00"}
+    assert client.post(path, headers=headers, json={"message": "Where am I?", "location": fix}).status_code == 200
+    equivalent = {**fix, "observed_at": "2026-12-16T04:00:00-08:00"}
+    assert client.post(path, headers=headers, json={"message": "Where am I?", "location": equivalent}).status_code == 200
+    assert client.post(path, headers=headers, json={"message": "Where am I?", "location": {**fix, "lat": 13.5}}).status_code == 409
+    assert client.post(path, headers=headers, json={"message": "Where am I?"}).status_code == 200
+
+
+def test_create_replay_rejects_explicit_changed_fix_but_accepts_omission(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from manage.web import state
+    key = "first-observation-retry"
+    tid = phone_api._phone_thread_id(key)
+    (tmp_path / tid).mkdir()
+    monkeypatch.setattr(state.MANAGER, "root_dir", str(tmp_path))
+    monkeypatch.setattr(state.MANAGER, "thread_dir", lambda _: str(tmp_path / tid))
+    monkeypatch.setattr(phone_api, "read_thread_engine", lambda _: SimpleNamespace(name="deepagents"))
+    monkeypatch.setattr(state, "_get_status", lambda _: {"stage": "idle"})
+    fix = {"lat": 12.5, "lon": 34.5, "observed_at": "2026-12-16T12:00:00+00:00"}
+    replay = SimpleNamespace(id="accepted", text="Where am I?", status="pending", location=fix)
+    monkeypatch.setattr(phone_api, "_find_dispatch", lambda *_: replay)
+    assert phone_api._create_and_submit(phone_api._CreateThread(message="Where am I?"), key)[3]
+    assert phone_api._create_and_submit(phone_api._CreateThread.model_validate_json(json.dumps({"message": "Where am I?", "location": fix})), key)[3]
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as failure:
+        phone_api._create_and_submit(phone_api._CreateThread.model_validate_json(json.dumps({"message": "Where am I?", "location": {**fix, "lon": 35.5}})), key)
+    assert failure.value.status_code == 409
