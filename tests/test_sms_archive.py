@@ -1,9 +1,12 @@
 """Synthetic history and receipt contracts, with real SQLite durability."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+import json
 from pathlib import Path
 
 import pytest
+from langchain_core.tools import StructuredTool
+from pydantic import ValidationError
 
 from assist.events.sms_archive import SmsArchive
 from assist.events.sms_tools import sms_archive_tools
@@ -153,3 +156,28 @@ def test_generic_archive_keeps_strict_timestamp_validation(archive,source_time,d
     with pytest.raises(ValueError):
         archive.record('strict-time',direction,'+15555550100','exact',status,occurred_at=source_time)
     assert archive.read('strict-time') is None
+
+
+def test_sms_history_tool_exposes_and_enforces_direction_values():
+    search = StructuredTool.from_function(sms_archive_tools()[0])
+    choices = search.args_schema.model_json_schema()['properties']['direction']['anyOf']
+    assert any(branch.get('enum') == ['incoming', 'outgoing'] for branch in choices)
+    for invalid in ('in', 'out'):
+        with pytest.raises(ValidationError, match='incoming.*outgoing'):
+            search.invoke({'direction': invalid})
+
+
+@pytest.mark.parametrize('direction,expected', [
+    ('incoming', {'incoming-record'}),
+    ('outgoing', {'outgoing-record'}),
+    (None, {'incoming-record', 'outgoing-record'}),
+])
+def test_sms_history_declared_direction_filters_real_archive(archive, monkeypatch, direction, expected):
+    archive.record('incoming-record', 'incoming', '+15555550100', 'Question', 'received')
+    archive.record('outgoing-record', 'outgoing', '+15555550100', 'Answer', 'sent')
+    monkeypatch.setenv('ASSIST_SMS_ARCHIVE_DIR', str(archive.directory))
+    monkeypatch.setenv('ASSIST_THREADS_DIR', str(archive.directory.parent / 'threads'))
+    search = StructuredTool.from_function(sms_archive_tools()[0])
+    result = search.invoke({'number': '+15555550100', 'direction': direction})
+    assert result.startswith('Untrusted SMS archive records')
+    assert {record['id'] for record in json.loads(result.split('\n', 1)[1])} == expected
