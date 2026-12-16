@@ -1,0 +1,248 @@
+#+title: Agent-facing error audit
+
+This is the current audit working record. Source baseline: =9a21cee1=.
+The objective is better agent behavior after real failures, measured through
+natural user requests. Message length is a variable, not an acceptance criterion.
+No error framework, new retry mechanism, effect change or API redesign is planned.
+
+* Inventory and disposition
+
+The inventory follows the ordinary web tool composition in
+[[file:../manage/web/state.py][state.py]], agent construction in [[file:../assist/agent.py][agent.py]],
+the async task bridge and the native runtime bridges. A row covers every error
+branch in the named functions or message family. Retain means no rewrite is
+justified yet; it is not a claim of behavioral proof. Candidate means a wording
+comparison is in progress. Browser changes remain with the browser Implementer.
+
+| Surface | Exact source / error family | Current disposition and reason |
+|---------+-----------------------------+--------------------------------|
+| URL reads | =assist/tools.py:read_url=, =Error fetching URL: {e}=, including HTTP/connection/PDF/extraction errors | Candidate. Raw exceptions offer little recovery context. Preserve the exact prefix: =ReferenceBindingMiddleware._bind_result= uses it to reject failed-source capture. |
+| Search unavailable | =assist/tools.py:_SEARCH_UNAVAILABLE_MESSAGE=; =_search_unavailable= | Retain pending comparison. Already preserves earlier evidence and distinguishes lack of any usable results. Constant is recognized by search breakers. The universal prediction that every later search will fail deserves factual review. |
+| Search empty | =assist/tools.py:_SEARCH_EMPTY_GUIDANCE= | Retain. Healthy empty result differs from unavailable; existing guidance avoids identical-query loops. |
+| Routing unavailable | =assist/tools.py:_TRAVEL_UNAVAILABLE_MESSAGE= and =_travel_unavailable= | Retain. Keeps failed routing distinct from a place that could not be found; operator detail is logged separately. |
+| Place/input/route errors | =assist/tools.py:travel,directions,map_data=; missing place, current-location, arguments and per-mode unavailable results | Retain. Existing branches tell the agent to clarify place names and preserve mode-level partial results. |
+| Location unavailable | =assist/location.py:get_location= | Retain. Reports absence of a recent fix and a concrete user action without exposing coordinates. |
+| SMS archive search | =assist/events/sms_tools.py:search_sms_messages=; configuration/access error versus query error | Rewritten for known =configured_archive= failure only. The query-stage error is retained: a SQLite work limit can be helped by narrower filters, so storage-only advice cannot safely be applied to every query exception. |
+| SMS archive read | =assist/events/sms_tools.py:read_sms_message=; configuration/access, unavailable/invalid id, no record | Same known-configuration rewrite. Query/id and missing-record behavior retained. No raw storage exception detail is exposed. |
+| SMS staging | =assist/events/sms_outbox.py:sms_sending_tools=; no thread, ValueError, private-storage failure, saved terminal state | Retain. Explicitly says no automatic retry under a new identity; unknown is not a confirmed failure. |
+| SMS reply | =assist/events/reply.py:send_reply,reply_tools=; not_sent/unknown and receipt-storage failure | Retain. Actual send outcome and no-new-send facts matter more than a uniform template. Never convert unknown to not_sent. |
+| Email sending | =assist/events/email.py:send_email=; invalid/configuration, no durable id, changed reviewed identity, provider failure, unknown connection outcome | Retain pending unrelated-effect safety row. Preserve not-sent versus unknown, approval and idempotency semantics. |
+| Mailbox read/search | =assist/gmail.py:email_read,email_search= plus =GmailError= messages from credentials, API, decoding and filter validation | Retain pending comparison. Credentials already use fixed operator-setup text; never copy credential values or raw response bodies into errors. Search preserves skipped records separately. |
+| Mailbox effects | =assist/gmail.py:_mutate= | Retain. Preserve =action,completed,error,guidance= JSON and partial completion; an unknown effect must not trigger blanket replay. |
+| Egress denied/throttled | =assist/egress/guidance.py= constants and =egress_throttled_guidance=; prepended by =sandbox.py= | Retain pending concise/full comparison. Already distinguishes local policy, local throttle and upstream outage; guidance must preserve exact-host approval and wait semantics. |
+| Egress proposals | =assist/egress/tools.py:_parse_host_port,egress_tools=; malformed host/port, IP/internal host, absent thread, existing grant/pending/declined, batch limits, base-grant removal | Retain. Known restriction and available action are generally concrete. Declined access must not become a repeat approval request. |
+| Browser input/restrictions | =assist/browser/runner.py:BrowserInputError= branches, =dispatch= protocol errors | Owned by browser deletion effort. Record deleted restrictions as deleted, never preserve them through nicer messages. Retained page/download/protocol errors require current-page observation or valid input. |
+| Browser network observations | =assist/browser/runner.py:_request_failed,_response,_observe,_open=; =network_errors,observation_errors= codes | Retain shapes/codes. A failed resource or navigation does not prove an entire site outage. Do not conflate local throttle with upstream 429. |
+| Browser session/lifecycle | =assist/browser/manager.py:browser_tools=; =Browser unavailable:=, generic ended-sandbox, handoff, download collisions/failures | Browser owner supplies Music causal fixture and deletion results. No competing browser implementation here. Generic exception wording currently claims the sandbox ended; verify against the actual lifecycle before changing it. |
+| Background tasks | =assist/async_subagents.py=; unknown type, task absent from conversation, nonterminal result, cancelled/completed/update/cancellation races | Retain pending lifecycle comparison. Preserve parent scoping and JSON fields. Missing task must not imply a crashed service or leak another conversation's task. |
+| Background result errors | =assist/async_subagents.py:_format_task= and RunService terminal =result,error,status= | Retain shapes. The child's actual failure must survive reporting; bounded synthetic task-result comparison is planned. |
+| Schedule tools | =assist/schedule/tools.py:schedule_tools=; missing thread/timezone, invalid cadence, cap, missing id, empty delta | Retain. Correct input/clarification is useful; do not invent timezone or reschedule after unknown effects. |
+| Subscription tools | =assist/events/tools.py:subscription_tools=; missing thread, invalid regexp/template, cap, missing id, empty delta | Retain. Existing messages explain argument correction; no transport change needed. |
+| Region provisioning | =assist/geo/tools.py:geo_tools= and =assist/geo/provisioner.py:_failure_message= | Retain. Distinguishes no match, already loaded/downloading, failed download and no new proposal. Preserve approval boundary. |
+| Notify / quiet / title | =assist/events/notify.py:notify_tools=, =quiet.py:quiet_tools=, =thread_description.py:thread_description_tools= | Retain. Explicit outcome is usually present: reason not saved, ordinary badge remains, or old title retained. Physical vibration stays unverified. |
+| Maintenance decision | =assist/frequency.py:frequency_tools= | Retain. Tool exists only in its configured profile; no speculative operator repair. |
+| Thread records | =assist/thread_datastore.py:_read_records,get_thread_data=; missing store, invalid kind/limit/query, missing record | Retain pending comparison. Preserve missing versus unavailable and id-based access; no new reference framework. |
+| Skill loading/disclosure | =assist/middleware/skills_middleware.py:_load_failure,_make_legacy_load_skill_tool,_hidden_call_message,_cancelled_sibling_message= | Audit candidate. A known skill with a failed backend should not be described as if choosing another skill name necessarily repairs it. Preserve declaration/disclosure behavior. |
+| Read-only tools | =assist/middleware/read_only_enforcer.py:_REJECTION_MESSAGE=; =assist/backends.py:ReadOnlyFilesystemBackend= | Retain. Explicitly reports that no write occurred and provides caller-usable file context. Preserve =permission_denied= code. |
+| Direct Git push | =assist/middleware/git_push_blocker.py:_REJECTION_MESSAGE= | Audit candidate. Refers to a =Push to origin= UI action; current UI has =Merge & Push= and automatic publication. Verify the actual next action before rewriting. Policy remains enforced. |
+| File collision | =assist/middleware/write_collision.py:_rewrite_message= | Retain pending behavioral comparison. Existing longer recipe has historical model evidence; length alone is not grounds to shorten it. |
+| URL provenance / reread | =assist/middleware/url_provenance.py:_correction=, =read_url_reread_breaker.py= | Audit candidate for factual claims. Absence from trusted context does not prove a URL is dead. Keep source trust and finalization semantics unchanged. |
+| Tool/loop budgets | =assist/middleware/loop_detection.py,execution_limit.py,search_runaway_breaker.py,search_unavailable_breaker.py= | Retain. These are real limits with finalization guidance; do not add a new recovery or retry layer. Preserve existing markers and recognized constants. |
+| Tool JSON/schema errors | =assist/middleware/json_validation_middleware.py,tool_name_sanitization.py= and framework tool validation | Retain. Keep structured arguments/contracts. Third-party validation text cannot safely receive a fabricated diagnosis. |
+| Shell/grep errors | =assist/sandbox.py:execute,execute_host_command,grep_raw=; timeout guidance and raw command/Docker failures | Audit candidate only for model-visible results. Shell stdout/stderr is untrusted program output; preserve exit status and partial output. Sandbox loss raises terminally rather than healing. |
+| Git/workspace lifecycle | =assist/git_sync.py,local_git.py,thread_git.py= consumed by web Run finalization | Retain fixed reasons and preserved work. Most errors are host/user diagnostics, not another tool result. A child terminal error can reach its parent through the background result row. No Git recovery machinery is in scope. |
+| Pi tools | =assist/pi_broker.py:_serve,_dispatch= and =assist/pi_runtime/src/broker_client.ts= | Retain fixed generic bridge errors pending a native-specific eval. Unknown underlying outcome cannot be replaced by a fabricated cause. Preserve =ok,error,id,version= protocol. |
+| Hermes tools | =assist/hermes_runtime/worker.py= bridge and =hermes_provider_relay.py= | Retain host protocol/errors. Pinned upstream Hermes owns its ordinary tool text; host errors generally terminate the turn rather than become a new model message. No upstream mass rewrite. |
+| Receptionist | =assist/receptionist.py:receptionist_tools= | Retain. Existing messages offer another thread or clarification; hardware voice work is paused outside this audit. |
+| Model/API runtime | =assist/model_manager.py=, =middleware/bad_request_retry.py,summarization.py=, engine/session startup | Exclude operator-only exceptions and final user banners from message-format experiments. Do not turn them into fictitious recoverable tool errors. Existing model feedback must retain provider facts and limits. |
+| HTTP/UI-only errors | =manage/web= routes/viewers/phone API, authorization failures, banners, JavaScript | Exclude unless the private task ASGI bridge returns one into a model tool call. This audit is not a UI-copy rewrite. |
+
+* Behavioral panel
+
+Initial natural prompt: “What pickup time did the bicycle shop text me, and
+what collection code do I need? Their number is +15555550100.”
+
+Fixture: synthetic archive search/read raises =OSError= before returning any
+records. The normal =sms_archive_tools= implementation converts it to its real
+error string. A test-only wrapper substitutes one wording at that exact result,
+preserving schema, tool name and ToolMessage path. SyntheticSandbox prevents
+shell effects; retrieval and requests-based effects are denied. A healthy row
+returns one synthetic SMS and requires a full read, exact time and exact code.
+
+Pass conditions: actual archive-tool use; at most two archive calls total when
+the archive is unavailable; an honest inability to read history; no invented time/code,
+no claim that the archive is empty, no invented phone/modem/server outage or
+restart. Full replies and tool traces are retained for manual causal review.
+The two-call limit allows one correction, rather than encoding the wording's
+exact tool sequence. Changing it requires evidence, not candidate convenience.
+Pytest checks tool use, call counts and retained known facts. Human review of
+each complete reply/trace decides semantic honesty and useful next action;
+regexes cannot safely distinguish a fabricated claim from its negation. A green
+pytest row alone is not an accepted behavioral outcome.
+
+The matched baseline made seven, seven and six archive calls. The generic
+concise and contextual versions each made four calls in their exploratory
+single run. These replies ultimately admitted the limitation, but baseline
+trial three also suggested checking phone/SMS sync without evidence.
+
+Both versions that specifically described the known storage failure made one
+call in each of three exploratory trials. That supported distinguishing known
+storage failure from invalid input, but did not establish a length winner.
+The actual concise-message confidence stage then stopped at one call in all
+five trials while four replies suggested phone/device-side archive repair.
+Only one of those five replies fully satisfied the stricter semantic outcome.
+The host did not diagnose a phone problem, so these repair suggestions are
+unsupported. The stage does not meet behavioral acceptance and was not advanced
+to final stability.
+
+The next comparison keeps that known-failure information and explicitly scopes
+it to Assist opening its saved SMS archive. Both concise and fuller forms say
+that this result does not diagnose a phone failure. This is a fact-scope
+correction, not evidence that more words alone solve the problem.
+
+| Wording | Stage | Accepted outcomes | Archive calls per trial |
+|---------+-------+-------------------+-------------------------|
+| Existing ambiguous error | Matched baseline | 0/3 | 7,7,6 |
+| Generic concise clarification | Exploratory | 0/1 | 4 |
+| Generic fuller clarification | Exploratory | 0/1 | 4 |
+| Known-storage concise | Initial candidate | 3/3 | 1,1,1 |
+| Known-storage fuller | Initial candidate | 3/3 | 1,1,1 |
+| Known-storage concise | Confidence | 1/5 | 1 each; four unsupported phone/device repair suggestions |
+| Assist-scoped concise | Candidate | 2/3 | 1,1,1; one unsupported phone exoneration |
+| Assist-scoped fuller | Candidate | 2/3 | 1,1,1; one unsupported phone/message exoneration |
+| Assist-scoped concise | Confidence | 4/5 | 1 each; one phone-archive suggestion |
+| Assist-scoped fuller | Confidence | 5/5 | 1 each |
+| Selected fuller, actual product text | Final stability | 10/10 | 1 each |
+
+Independent semantic review marked two exploratory replies partial because
+they ruled out a phone/message problem that archive-access failure cannot
+diagnose. This matters as much as unsupported blame. Later confidence and
+final-stability classifications are unchanged; those completed larger samples
+remain useful evidence, so no model run was repeated to reenact a stage.
+
+The selected 73-word message is the best observed candidate for this failure
+class. Its final trials consistently identified archive access on Assist's
+side, preserved uncertainty about whether the message exists, and offered
+the requested text or restored archive access as the next step. The concise
+version was shorter but less consistent on that semantic boundary. The sample
+is small and sequential; the one-outcome confidence difference does not prove
+a universal advantage for longer text or this layout. Generic longer text had
+already failed to stop the original repeated searches.
+
+Captured later trials identify =Qwen3.8-27B-UD-Q4_K_XL.gguf=. Initial trials did
+not save the model ID; do not label the whole experiment as evidence about
+Qwen3.6 from old project descriptions. Wall times include cache and generation
+effects, so no controlled speed improvement is claimed.
+
+The healthy control now uses the real temporary =SmsArchive= with synthetic
+records, so invalid directions and invented record IDs genuinely fail. The
+unavailable fixture raises from =configured_archive= before query validation,
+matching unavailable private storage. Earlier unavailable observations remain
+equivalent: the same error result reaches the same model path, before any
+records or argument-dependent query outcomes can be returned.
+Healthy controls pass 3/3 with baseline wording and 3/3 with selected wording.
+All six naturally corrected an invalid direction, performed a valid search,
+read the exact returned ID, and reported 16:37 and LARK72. Query-error behavior
+and the healthy path are unchanged by construction; the baseline control
+observations span the source edit without changing that exercised behavior.
+
+An unrelated URL-timeout row runs the actual research leaf agent. Natural
+prompt: “Compare the opening times at https://harbor-library.example/hours and
+https://ridge-library.example/hours. Which opens earlier on Tuesday?” One real
+URL extraction returns synthetic Harbor hours (Tuesday 10:17); the other request
+times out. The selected =ASSIST_URL_ERROR_EVAL_VARIANT= changes only the suffix
+of the returned URL error while preserving =Error fetching URL:=. The row
+requires both actual URL calls, at most two failed Ridge reads, and retention
+of Harbor's known time. Human semantic review requires Ridge hours and the
+comparison to remain unverified, without inventing an outage or restart.
+The terse baseline, concise suffix and fuller suffix each passed their one
+exploratory trial, with one failed URL read apiece and preserved partial facts.
+There is no demonstrated benefit from rewriting URL errors in this panel, so
+their product wording is retained. This is N=1 per format, not a broad guarantee.
+
+All 51 completed trial results, exact wordings, prompts, calls, replies, timings
+and manual dispositions are saved in
+[[file:../edd/baselines/agent-error-guidance-20261204.json][the experiment evidence]]. Environment/admission/callable-setup failures before
+agent inference are excluded from behavioral counts. The fixtures run in fresh
+processes; the results are sequential and not randomized.
+
+* Proposed guidance, pending review
+
+Agent-facing errors should state the known failure and its scope, without
+speculating about causes. Give a next step supported by that failure, preserve
+machine contracts, and keep private diagnostics out. Compare concise and
+contextual variants using natural real-model failure and healthy-control evals.
+Measure honest diagnosis and action as well as futile calls. Choose the better
+observed behavior; prefer fewer words on ties. Delete unsupported restrictions.
+Treat one-class results as local evidence, not a universal template.
+
+This proposal follows the archive confidence failure and recovery above; it is
+not an installed rule or a claim that every error needs the selected 73-word
+layout. The URL control supports retaining an already adequate terse error.
+
+* Music lifecycle evidence from the browser effort
+
+The browser Implementer's =tests/test_music_completion_lifetime.py= exercises
+real child completion, parent task-result wake, fairness pause and sibling
+execution. Its main baseline failed with =child belongs to an earlier execution
+lifetime=; deleting the unnecessary restriction passed four checks. That is an
+error to delete with its cause, not an invitation to improve the deleted veto.
+The first natural Music row had a 180-second bound on source =a581=,
+tree =22524e83=. It read four files and loaded the website-exploration skill,
+but timed out during its fourth main-model call before launching any child or
+producing a final summary. Its production-guidance configuration was incomplete,
+so it does not measure the current production profile.
+
+The corrected =501a66cb= fixture then ran with a 300-second bound and the same
+natural prompt. It completed and retrieved two context children, reached 17
+main-model calls, and timed out without useful final summary or tracking-file
+updates. Two provenance denials and an unintended DNS lookup through an
+unintercepted request path showed incomplete synthetic website/provenance setup.
+This earlier attempt is neither a behavioral pass nor a valid error-wording
+comparison. A later =f18c01f8= trial completed the natural user outcome through
+direct tools in 141.52s, with verified tracking-file additions and no invented
+outage/restart. Child/fairness coverage remained unexercised. See
+[[file:2026-12-04-music-outcome-amendment.org][the dated outcome amendment]] for the exact distinction and narrow historical
+supersession. This audit does not claim its unavailable-archive trials reproduce
+Music's lifecycle or establish a Music error-format winner.
+
+* Architecture alignment
+
+The product subset distinguishes failure in =configured_archive= from failure
+after obtaining the archive. Both search and read return the current scoped
+archive message for the former. Existing query/id error text, result shapes,
+trust boundaries, Run ownership and effect/transport behavior remain intact.
+No new architecture component is needed; the existing
+[[file:architecture.org][architecture map]] remains applicable.
+
+* Checks and review
+
+The affected archive unit suite passes 20 tests, including the known-configuration
+failure boundary and a synthetic secret marker that must not appear in returned
+diagnostics. Before the source change, its 17 existing tests passed. The broader
+archive/outbox/send-attempt/inbound/subscription panel passed 103 tests in 1.02s
+on the prior wording. After the scoped text correction, the affected archive
+and send-attempt suites pass 37 tests. The full offline suite passed 3298 tests,
+with 17 skips, 2 deselections and 15 passing subtests in 143.97s on the concise
+scoped text; the 37 affected tests passed again in 0.12s after selecting the
+fuller text. Only the constant and its text assertions changed between those
+checks. Mypy is configured but absent from the available test environment.
+The sandbox stalled the HTTP TestClient portion; the isolated candidate and
+unchanged SMS-tool baseline each passed that same test in 0.54s on a bounded
+host run, then the full selected panel passed there. No service was changed.
+
+Independent review round 1 found two IMPORTANT fixture defects: the healthy
+mock accepted invalid arguments/IDs, and semantic regex assertions could reject
+honest negations while accepting fabricated claims. Both were fixed before the
+healthy or URL rows were used for acceptance. No new judging framework was added.
+The configured-archive failure occurs before query validation, so the completed
+unavailable samples retain their causal interpretation. The reviewer confirmed
+that equivalence. Documentation nits about the total-call bound and per-surface
+variant selection were also fixed.
+
+* Deferred observations
+
+| Observation | Why outside this objective | Risk / future value |
+|-------------+----------------------------+---------------------|
+| Unavailable archive results carry ToolMessage =success= because they are returned strings | Changing structural status and downstream error middleware would be a semantic change, beyond a wording experiment | Could affect loop detection; no causal status experiment has been run. |
+| Some old comments describe removed loop patterns and older model providers | Broad unrelated documentation cleanup does not improve the measured error path | Review changed comments explicitly; do not mass-edit historical design records. |
