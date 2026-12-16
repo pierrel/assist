@@ -33,8 +33,9 @@ import anyio
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.messages import convert_to_messages
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
+from assist.location import LocationSnapshot
 from assist.domain_manager import current_branch
 from assist.git_sync import GitSyncError, read_state as read_git_binding
 from assist.run_service import (AWAITING_APPROVAL_STATUSES, InvalidRunTransition,
@@ -129,14 +130,26 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class _PhoneLocation(_StrictModel):
+    lat: Annotated[float, Field(ge=-90, le=90, allow_inf_nan=False)]
+    lon: Annotated[float, Field(ge=-180, le=180, allow_inf_nan=False)]
+    observed_at: AwareDatetime
+
+    def snapshot(self) -> LocationSnapshot:
+        """Keep the phone observation time, including when the saved fix is old."""
+        return LocationSnapshot(self.lat, self.lon, self.observed_at)
+
+
 class _CreateThread(_StrictModel):
     message: Annotated[str, Field(min_length=1, max_length=MAX_MESSAGE_CHARS)]
     repo_key: str | None = None
     harness: str = "deepagents"
+    location: _PhoneLocation | None = None
 
 
 class _SendMessage(_StrictModel):
     message: Annotated[str, Field(min_length=1, max_length=MAX_MESSAGE_CHARS)]
+    location: _PhoneLocation | None = None
 
 
 class _OpenThread(_StrictModel):
@@ -801,7 +814,8 @@ def _find_dispatch(tid: str, dispatch_key: str):
 
 
 def _submit_existing(tid: str, text: str, key: str, *, run_id: str | None = None,
-                     work_id: str | None = None) -> tuple[Any, bool, bool]:
+                     work_id: str | None = None,
+                     location: LocationSnapshot | None = None) -> tuple[Any, bool, bool]:
     """Durably accept one idempotent turn under the browser and Run fences."""
     _thread_dir(tid)
     dispatch_key = _phone_dispatch_key(key)
@@ -827,7 +841,7 @@ def _submit_existing(tid: str, text: str, key: str, *, run_id: str | None = None
                     raise HTTPException(status_code=409, detail="Thread harness is unavailable") from error
                 try:
                     run, busy = threads._accept_message_run_locked(
-                        tid, text, dispatch_key=dispatch_key,
+                        tid, text, location=location, dispatch_key=dispatch_key,
                         max_pending=MAX_PHONE_PENDING_RUNS, run_id=run_id,
                         work_id=work_id, browser_state=browser_state,
                         browser_map_record=map_record)
@@ -898,7 +912,9 @@ def _create_and_submit(body: _CreateThread, key: str, *, run_id: str | None = No
                 raise HTTPException(status_code=429, detail="Phone initialization is busy")
             try:
                 tid, run_id, selected = threads.create_thread_with_message_core(
-                    body.message, domain, engine=body.harness, thread_id=tid,
+                    body.message, domain, engine=body.harness,
+                    location=body.location.snapshot() if body.location else None,
+                    thread_id=tid,
                     dispatch_key=dispatch_key, run_id=run_id,
                     work_id=work_id)
                 run = threads._runs().get(tid, run_id)
@@ -1026,7 +1042,8 @@ def _public_run_projection(projection: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in projection.items() if key != "cancel_cleanup"}
 
 
-def _reserve_existing(tid: str, text: str, key: str) -> tuple[Any, bool, bool, bool]:
+def _reserve_existing(tid: str, text: str, key: str,
+                      location: LocationSnapshot | None = None) -> tuple[Any, bool, bool, bool]:
     """Reserve before durable visibility, but never make streaming admission truth."""
     run_id = uuid.uuid4().hex
     work_id = uuid.uuid4().hex
@@ -1041,7 +1058,8 @@ def _reserve_existing(tid: str, text: str, key: str) -> tuple[Any, bool, bool, b
         # returns.  Activate first, so every worker that can see that Run can publish.
         if reserved:
             RUN_STREAMS.activate(tid, work_id)
-        run, busy, replay = _submit_existing(tid, text, key, run_id=run_id, work_id=work_id)
+        run, busy, replay = _submit_existing(
+            tid, text, key, run_id=run_id, work_id=work_id, location=location)
     except Exception:
         if reserved:
             RUN_STREAMS.discard(tid, work_id)
@@ -1707,7 +1725,8 @@ async def send_message(tid: str, request: Request) -> dict[str, Any]:
     key = _request_key(request)
     try:
         run, busy, replay, live_text = await anyio.to_thread.run_sync(
-            _reserve_existing, tid, body.message, key)
+            _reserve_existing, tid, body.message, key,
+            body.location.snapshot() if body.location else None)
     except RunStoreUnavailable as error:
         raise HTTPException(status_code=503, detail="run-store-unavailable") from error
     if not busy and not replay:

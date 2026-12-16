@@ -688,8 +688,8 @@ def _resolve_od(origin: str, destination: str):
         o = _geocode(origin)
         d = _geocode(destination)
     except LocationUnavailable:
-        return ("No current or recent browser location is available for this turn. "
-                "Ask the user to send a new message from the web app with location enabled.")
+        return ("No current or recent device location is available for this turn. "
+                "Ask the user to send a new message from the device with location enabled.")
     except _TravelBackendError as e:
         return _travel_unavailable(str(e))  # service down -> "unavailable", not "not found"
     if o is None:

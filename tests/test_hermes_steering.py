@@ -487,3 +487,15 @@ def test_relay_rejects_malformed_receipt_before_journal_access(tmp_path, value):
             relay.steer(value)
     finally:
         relay.close()
+
+
+def test_different_observation_cannot_be_consumed_by_native_owner(hermes_threads):
+    from assist.location import LocationSnapshot
+    from datetime import datetime, timezone
+    tid, owner, _ = owner_and_followers(hermes_threads, count=0)
+    fix = LocationSnapshot(12.5, 34.5, datetime.now(timezone.utc))
+    follower, busy = threads._accept_message_run(tid, "Where am I now?", location=fix)
+    assert busy
+    assert follower.interjection_work_id == owner.work_id
+    assert threads._hermes_steering(owner, [follower.id]) == []
+    assert threads._runs().get(tid, follower.id).status == "pending"

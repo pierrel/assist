@@ -12,6 +12,7 @@ import threading
 from assist.browser import authority
 from assist.hermes_provider_relay import HermesProviderRelay, HermesRelayError
 from assist.model_manager import current_model_config
+from assist.location import LocationSnapshot, native_location_tools
 from assist.sandbox_manager import SandboxManager
 from assist.thread_queue import ThreadHoldExpired, ThreadPauseRequested
 
@@ -47,6 +48,14 @@ class HermesRuntimeManager:
 
     def _start(self, run, work_dir, agent_dir, thread_scope, admitted, egress_tools, steering=None,
                extraction_allowed=None):
+        # Bind the immutable accepted observation, never the mutable global cache.
+        fields = run.location
+        snapshot = None
+        if fields:
+            from datetime import datetime
+            snapshot = LocationSnapshot(fields["lat"], fields["lon"],
+                                        datetime.fromisoformat(fields["observed_at"]))
+        egress_tools = tuple(egress_tools) + native_location_tools(snapshot)
         model = self.model_config()
         # Unix socket paths are limited to 108 bytes. Keep this private,
         # ephemeral mount independent of the user's potentially long root.

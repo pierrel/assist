@@ -516,3 +516,26 @@ those workflows or external client internals. The component names describe
 current responsibilities. The linked browser view describes this branch's
 implemented compatibility delta; separately deployed features need their own
 source-specific views.
+
+* Phone location observations on this branch (unmerged)
+
+C2's authenticated phone admission accepts an optional saved observation with
+its original =observed_at=. C3 persists it on the Run, independently of message
+time. Missing phone state does not borrow the global browser record.
+
+*C27 Private observation tools.* [[file:../assist/location.py][location.py]] owns
+the immutable observation, existing freshness check and =CURRENT_LOCATION=
+handle. C5 binds it to an ordinary main graph invocation. C25 binds the same
+existing =get_location=, =travel= and =directions= functions for C24's admitted
+host-tool transport. Coordinates stay on the host and out of the native worker
+request, model prompt and public phone response. Older observations retain their
+actual time; the existing 24-hour usefulness window is unchanged.
+
+Text-only steering cannot replace a running invocation's observation. A pending
+message with a differing saved observation and messages following it remain
+queued for their own invocation. The active owner keeps its original observation
+and authority until ordinary completion.
+
+This branch currently implements the cache/send boundary. Fresh phone collection,
+its native-suspend stop boundary and physical GNSS validation are still pending;
+this map does not claim that the phone is collecting locations.

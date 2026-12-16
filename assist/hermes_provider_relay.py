@@ -53,7 +53,7 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 class HermesProviderRelay:
-    """Fence native provider traffic and host-bound egress tool requests."""
+    """Fence native provider traffic and explicitly bound host-tool requests."""
 
     def __init__(self, directory: Path, upstream_url: str, api_key: str,
                  model: str, context_length: int, admitted, *, egress_tools=(), steering=None,
@@ -237,7 +237,7 @@ class HermesProviderRelay:
                 self.condition.notify_all()
 
     def egress(self, value):
-        """Invoke only host-bound egress tools under the current admission fence."""
+        """Invoke only registered host tools under the current admission fence."""
         name, arguments = value.get("name"), value.get("arguments")
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise HermesRelayError("Invalid egress request")

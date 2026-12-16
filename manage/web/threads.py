@@ -2079,17 +2079,23 @@ def _runs_before_browser_reset(runs: list[Run]) -> list[Run]:
 
 
 def _pending_run_records(tid: str) -> list[PendingMessage]:
-    """Interjection adapter; never expose a follower across a reset debt."""
+    """Interjection adapter; stop at reset debt or a changed saved observation."""
     runs = _runs().list(tid)
     owner_id = _TURN_INTERJECTION.get(tid, {}).get("run_id")
     owner = next((run for run in runs if run.id == owner_id), None)
     eligible = _runs_before_browser_reset(runs)
+    # Keep a changed observation and all later messages for their own turn.
+    boundary = next((index for index, run in enumerate(eligible)
+                     if run.status == "pending" and run.location is not None
+                     and (owner is None or run.location != owner.location)), len(eligible))
+    eligible = eligible[:boundary]
     return [PendingMessage(
         thread_id=run.thread_id, text=run.text or "", sender=run.sender,
         rider=run.rider, enqueued_at=run.created_at, origin=run.origin, id=run.id)
         for run in eligible
         if (run.status == "pending" and run.mode == "turn" and run.text
             and run.review_snapshot is None
+            and (run.location is None or (owner is not None and run.location == owner.location))
             and (run.interjection_work_id is None
                  or (owner is not None and run.interjection_work_id == owner.work_id))
             and run.assistant_id == "general-agent")]

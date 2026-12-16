@@ -1,6 +1,6 @@
 """Private last-known location state and the model-facing opaque handle.
 
-The web process records a browser fix before admitting a visible turn. A turn
+The web process admits browser fixes and saved phone observations. A turn
 receives the resulting snapshot through ``configurable``; tools can route from
 ``CURRENT_LOCATION`` without putting coordinates or an address in model context.
 The store is deliberately outside per-thread workspaces and is never mounted in
@@ -24,7 +24,7 @@ _MAX_AGE = timedelta(hours=24)
 
 @dataclass(frozen=True, slots=True)
 class LocationSnapshot:
-    """An exact browser fix that tools, but not the model prompt, may use."""
+    """An exact location observation that tools, but not the model prompt, may use."""
 
     lat: float
     lon: float
@@ -106,7 +106,7 @@ def configured_location() -> LocationSnapshot | None:
 
 
 def get_location() -> str:
-    """Check whether a recent browser location is available for travel or directions.
+    """Check whether a recent device location is available for travel or directions.
 
     When it is, pass CURRENT_LOCATION exactly as an origin/destination to
     travel or directions. This tool intentionally does not reveal
@@ -114,8 +114,8 @@ def get_location() -> str:
     """
     snapshot = configured_location()
     if snapshot is None:
-        return ("No current or recent browser location is available for this turn. "
-                "Ask the user to send a new message from the web app with location enabled.")
+        return ("No current or recent device location is available for this turn. "
+                "Ask the user to send a new message from a device with location enabled.")
     age = max(0, int((datetime.now(timezone.utc) - snapshot.observed_at).total_seconds()))
     if age < 60:
         age_text = "just now"
@@ -123,7 +123,7 @@ def get_location() -> str:
         age_text = f"{age // 60} minutes ago"
     else:
         age_text = f"{age // 3600} hours ago"
-    return (f"A recent browser location is available (observed {age_text}). Use "
+    return (f"A recent device location is available (observed {age_text}). Use "
             f"{CURRENT_LOCATION} exactly as the origin or destination in travel or directions; "
             "it is not an address.")
 
@@ -140,3 +140,27 @@ def resolve_location_handle(place: str) -> dict | None:
     if snapshot is None:
         raise LocationUnavailable
     return {"lat": snapshot.lat, "lon": snapshot.lon, "name": "your location"}
+
+
+def native_location_tools(snapshot: LocationSnapshot | None) -> tuple:
+    """Bind existing private-location tools to one native invocation's observation.
+
+    Coordinates remain host-side. Each call uses the same freshness check as
+    ordinary graph tools; no global location store is read.
+    """
+    from functools import wraps
+
+    from langchain_core.runnables.config import set_config_context
+
+    from assist.tools import directions, travel
+
+    def bind(function):
+        @wraps(function)
+        def invoke(*args, **kwargs):
+            with set_config_context({
+                "configurable": {LOCATION_CONTEXT_KEY: snapshot}
+            }) as context:
+                return context.run(function, *args, **kwargs)
+        return invoke
+
+    return tuple(bind(function) for function in (get_location, travel, directions))

@@ -25,11 +25,17 @@ def offer_followups(service: RunService, owner: Run, candidates: Sequence[Run],
     Candidates must be the owner-validated, reset-bounded journal snapshot.
     Only exact eligible IDs acknowledged after native persistence are claimed.
     """
+    # Text-only steering cannot replace this invocation's private observation.
+    boundary = next((index for index, item in enumerate(candidates)
+                     if item.status == "pending" and item.location is not None
+                     and item.location != owner.location), len(candidates))
+    candidates = candidates[:boundary]
     eligible = [item for item in candidates
                 if item.status == "pending" and item.interjection_work_id == owner.work_id
                 and item.sender is None and item.origin is None and item.user_event_id == item.id
                 and item.mode == "turn" and item.assistant_id == "general-agent"
-                and item.text and item.review_snapshot is None and item.approval_id is None]
+                and item.text and item.review_snapshot is None and item.approval_id is None
+                and (item.location is None or item.location == owner.location)]
     for item in eligible:
         if item.id in consumed:
             service.transition(owner.thread_id, item.id, "success", consumed_by=owner.id)
