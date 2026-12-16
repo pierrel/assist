@@ -246,6 +246,9 @@ where reliability is harder than with frontier APIs.
   thread ref and invoke the same explicit server Merge & Push operation as the
   web button, conditional on the displayed published commit still being the
   fetched tip. It never merges local device work or selects a caller-supplied ref.
+  After an uncertain response, the same Git status read can verify whether the
+  exact confirmed commit is an ancestor of freshly fetched source main. Failed
+  verification stays unknown and never retries the merge.
 
 The authenticated phone thread catalog includes urgent, unread, and nullable
 unmerged indicators. A rendered snapshot revision can be acknowledged through
@@ -1593,6 +1596,12 @@ bounded, helper-free Git reads; a diff above 100 files or 2 MiB is unavailable
 for review. If any identity changed, no model sees stale comments. The three
 most recent failed reviews show their saved text for refreshing and
 re-anchoring, even when a later turn replaces the error banner.
+
+Merge & Push rejections distinguish work awaiting approval, queued or active work,
+workspace ownership and another merge request. An approval hold does not mean
+the latest turn is still processing. These rejections perform no merge and do not
+change pending approvals.
+Older clients still receive the existing HTTP 409 / busy outcome.
 
 ## Docker Sandbox
 
