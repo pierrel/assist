@@ -185,3 +185,62 @@ def test_real_routing_response_does_not_log_private_observation(tmp_path, monkey
         server.shutdown()
         server.server_close()
         worker.join(2)
+
+
+@pytest.mark.parametrize('malformed', [False, True])
+def test_routing_header_diagnostics_do_not_log_private_query(monkeypatch, caplog, malformed):
+    import http.server
+    import logging
+    import threading
+    from assist import tools
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_GET(self):
+            body = b'{"direct":[],"itineraries":[]}'
+            headers = b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n'
+            if malformed:
+                headers += b'Invalid header without colon\r\n'
+            self.connection.sendall(headers + b'Connection: close\r\n\r\n' + body)
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    monkeypatch.setenv('ASSIST_ROUTING_URL', f'http://127.0.0.1:{server.server_port}')
+    caplog.set_level(logging.DEBUG)
+    try:
+        assert tools._motis_get('/api/v1/plan', {'fromPlace': '12.5,34.5'}) == {'direct': [], 'itineraries': []}
+        assert '12.5' not in caplog.text and '34.5' not in caplog.text
+        assert 'fromPlace' not in caplog.text
+    finally:
+        server.shutdown(); server.server_close(); worker.join(2)
+
+
+def test_routing_redirect_does_not_forward_private_query(monkeypatch):
+    import http.server
+    import threading
+    from assist import tools
+    received = []
+    class Destination(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_GET(self):
+            received.append(self.path)
+            body = b'{}'
+            self.send_response(200); self.send_header('Content-Length', str(len(body)))
+            self.end_headers(); self.wfile.write(body)
+    destination = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Destination)
+    class Origin(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header('Location', f'http://127.0.0.1:{destination.server_port}' + self.path)
+            self.send_header('Content-Length', '0'); self.end_headers()
+    origin = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin)
+    workers = [threading.Thread(target=s.serve_forever, daemon=True) for s in (origin, destination)]
+    for worker in workers: worker.start()
+    monkeypatch.setenv('ASSIST_ROUTING_URL', f'http://127.0.0.1:{origin.server_port}')
+    try:
+        with pytest.raises(tools._TravelBackendError, match='HTTPError'):
+            tools._motis_get('/api/v1/plan', {'fromPlace': '12.5,34.5'})
+        assert received == []
+    finally:
+        for server in (origin, destination): server.shutdown(); server.server_close()
+        for worker in workers: worker.join(2)

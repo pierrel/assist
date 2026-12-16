@@ -39,9 +39,10 @@ from assist import url_fetch
 from assist.location import CURRENT_LOCATION, LocationUnavailable, resolve_location_handle
 
 logger = logging.getLogger(__name__)
-# urllib3's DEBUG request lines include complete queries and private coordinates.
-# Keep transport warnings/errors; routing failures log only path and error type.
-logging.getLogger("urllib3.connectionpool").setLevel(logging.WARNING)
+# urllib3 request/debug and malformed-header warnings include private URLs.
+# Routing failures provide controlled path/error-type diagnostics below.
+for _transport_logger in ("urllib3.connectionpool", "urllib3.connection"):
+    logging.getLogger(_transport_logger).setLevel(logging.ERROR)
 
 # Self-hosted SearXNG metasearch endpoint (see scripts/searxng.sh /
 # `make searxng-up`).  search_internet REQUIRES this — there is no fallback.
@@ -539,7 +540,11 @@ def _routing_json_get(url: str, params: dict):
     getter = configurable.get("routing_json_get")
     if getter is not None:
         return getter(url, params)
-    response = requests.get(url, params=params, timeout=_TRAVEL_TIMEOUT_S)
+    response = requests.get(url, params=params, timeout=_TRAVEL_TIMEOUT_S,
+                            allow_redirects=False)
+    if 300 <= response.status_code < 400:
+        response.close()
+        raise requests.HTTPError("Routing service redirected; request was not followed")
     response.raise_for_status()
     return response.json()
 
