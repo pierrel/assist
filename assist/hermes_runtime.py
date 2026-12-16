@@ -47,7 +47,7 @@ class HermesRuntimeManager:
         self.retired: set[str] = set()
 
     def _start(self, run, work_dir, agent_dir, thread_scope, admitted, egress_tools, steering=None,
-               extraction_allowed=None):
+               extraction_allowed=None, slice_expired=None):
         # Bind the immutable accepted observation, never the mutable global cache.
         fields = run.location
         snapshot = None
@@ -71,6 +71,7 @@ class HermesRuntimeManager:
             raise
         turn = _Turn(run.work_id, work_dir, directory, relay, run.id, thread_scope)
         relay.admitted = lambda: self._provider_admitted(turn, admitted)
+        relay.slice_expired = slice_expired or (lambda: False)
         with self.lock:
             if run.thread_id in self.turns or run.thread_id in self.retired:
                 relay.server.server_close()
@@ -146,11 +147,12 @@ class HermesRuntimeManager:
                 # Serialize registration and Docker creation with retirement;
                 # stop cannot finish while a late generation is still starting.
                 turn = self._start(run, work_dir, agent_dir, thread_scope, admitted, egress_tools,
-                                   steering, extraction_allowed)
+                                   steering, extraction_allowed, lambda: handle.expired)
         if not fresh:
             if turn.work_id != run.work_id or not run.resume or not turn.paused:
                 raise HermesRuntimeError("Native Hermes invocation does not match this successor")
             turn.relay.admitted = lambda: self._provider_admitted(turn, admitted)
+            turn.relay.slice_expired = lambda: handle.expired
             turn.relay.steering = steering
             turn.relay.extraction_allowed = extraction_allowed
             if self.sandboxes.current_container(work_dir) is not turn.backend.container:

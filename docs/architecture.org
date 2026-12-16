@@ -550,7 +550,10 @@ observation barrier. Fairness successors and failed-turn re-journals retain
 their original private snapshot.
 
 Native routing uses C24's existing connection registry and cancellation fence.
-One four-second deadline covers geocoding variants and all routing modes; expiry
+Each outbound request checks the current queue slice's in-memory expiry; a
+retained worker receives the new slice check before resuming. This avoids journal
+I/O inside the transport deadline. One four-second deadline covers geocoding
+variants and all routing modes; expiry
 or runtime stop shuts down the actual in-flight sockets before host-operation
 drain. Hostname resolution runs in a short-lived, timeout-bounded child rather
 than an uncancellable resolver thread. Connect/resolution units are bounded to

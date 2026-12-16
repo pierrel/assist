@@ -39,6 +39,9 @@ from assist import url_fetch
 from assist.location import CURRENT_LOCATION, LocationUnavailable, resolve_location_handle
 
 logger = logging.getLogger(__name__)
+# urllib3's DEBUG request lines include complete queries and private coordinates.
+# Keep transport warnings/errors; routing failures log only path and error type.
+logging.getLogger("urllib3.connectionpool").setLevel(logging.WARNING)
 
 # Self-hosted SearXNG metasearch endpoint (see scripts/searxng.sh /
 # `make searxng-up`).  search_internet REQUIRES this — there is no fallback.
@@ -552,7 +555,7 @@ def _motis_get(path: str, params: dict) -> dict | list:
     try:
         return _routing_json_get(base.rstrip("/") + path, params)
     except Exception as e:
-        raise _TravelBackendError(f"MOTIS {path} failed: {e}") from e
+        raise _TravelBackendError(f"MOTIS {path} failed ({type(e).__name__})") from e
 
 
 def _first_usable_hit(hits, place: str) -> dict | None:
@@ -601,7 +604,7 @@ def _nominatim_geocode(place: str) -> dict | None:
             hits = _routing_json_get(base.rstrip("/") + "/search",
                                      {"q": q, "format": "jsonv2", "limit": 5})
         except Exception as e:
-            raise _TravelBackendError(f"Nominatim /search failed: {e}") from e
+            raise _TravelBackendError(f"Nominatim /search failed ({type(e).__name__})") from e
         hit = _first_usable_hit(hits, place)
         if hit:
             return hit

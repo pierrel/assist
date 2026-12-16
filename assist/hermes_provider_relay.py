@@ -96,6 +96,7 @@ class HermesProviderRelay:
             raise HermesRelayError("Hermes requires the configured local model endpoint")
         self.endpoint, self.api_key, self.model = endpoint, api_key, model
         self.context_length, self.admitted = context_length, admitted
+        self.slice_expired = lambda: False
         self.egress_tools = {tool.__name__: tool for tool in egress_tools}
         self.steering = steering
         self.extraction_allowed = extraction_allowed
@@ -286,9 +287,9 @@ class HermesProviderRelay:
                         pass
 
         def remaining():
-            # The containing host operation already passed admission. Transport
-            # shutdown revokes its I/O without another blocking journal read.
-            if self.stopped:
+            # Recheck each request against the current in-memory queue slice.
+            # Transport shutdown also revokes I/O, without a journal read.
+            if self.stopped or self.slice_expired():
                 raise HermesRelayError("Native routing was stopped")
             left = deadline - time.monotonic()
             if expired.is_set() or left <= 0:

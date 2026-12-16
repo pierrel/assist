@@ -16,7 +16,7 @@ from assist.run_service import RunService
 
 
 @pytest.fixture
-def native_location_runtime(tmp_path):
+def native_location_setup(tmp_path):
     root = tmp_path / "threads"
     (root / "native").mkdir(parents=True)
     authority.mark_new_thread(str(root), "native")
@@ -40,13 +40,18 @@ def native_location_runtime(tmp_path):
             cleanup_verified=lambda *_a: released.set()),
         model_config=lambda: SimpleNamespace(url="http://127.0.0.1:1/v1", api_key="fixture",
                                              model="fixture", context_len=8192))
-    turn = runtime._start(run, str(tmp_path / "workspace"), str(tmp_path / "agent"),
-                          (str(root), "native"), lambda: True, ())
     try:
-        yield runtime, turn
+        yield runtime, run, str(tmp_path / "workspace"), str(tmp_path / "agent"), (str(root), "native")
     finally:
         released.set()
         runtime.stop("native")
+
+
+@pytest.fixture
+def native_location_runtime(native_location_setup):
+    runtime, run, work, agent, scope = native_location_setup
+    turn = runtime._start(run, work, agent, scope, lambda: True, ())
+    return runtime, turn
 
 
 def test_expiry_interrupts_bound_native_route_without_later_modes(native_location_runtime, monkeypatch):
@@ -195,3 +200,136 @@ def test_routing_response_closed_before_transport_unregistered(native_location_r
         server.shutdown()
         server.server_close()
         worker.join(2)
+
+
+def test_queue_expiry_blocks_later_route_before_stop_dispatch(native_location_setup, monkeypatch):
+    from assist.thread_queue import ThreadAffinityQueue, ThreadHoldExpired
+    runtime, run, work, agent, scope = native_location_setup
+    started, entered, release_http, stopping, release_stop, completed = [threading.Event() for _ in range(6)]
+    errors, responses, calls, handles = [], [], [], []
+    original_start, original_stop = runtime._start, runtime.stop
+    def start(*args, **kwargs):
+        turn = original_start(*args, **kwargs)
+        started.set()
+        return turn
+    def stop(tid):
+        stopping.set()
+        assert release_stop.wait(4)
+        original_stop(tid)
+    monkeypatch.setattr(runtime, '_start', start)
+    monkeypatch.setattr(runtime, 'stop', stop)
+    queue = ThreadAffinityQueue()
+    def drive():
+        try:
+            with queue.acquire('native', hold_timeout_s=1, before_release=lambda: runtime.release_slice('native')) as handle:
+                handles.append(handle)
+                runtime.run_slice(run, work_dir=work, agent_dir=agent, thread_scope=scope,
+                                  handle=handle, admitted=lambda: True)
+        except Exception as error:
+            errors.append(error)
+    driver = threading.Thread(target=drive)
+    driver.start()
+    assert started.wait(2)
+    turn = runtime.turns['native']
+    class Backend(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_GET(self):
+            calls.append(self.path)
+            entered.set()
+            assert release_http.wait(4)
+            body = b'{"direct":[],"itineraries":[]}'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Backend)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv('ASSIST_ROUTING_URL', f'http://127.0.0.1:{server.server_port}')
+    def invoke():
+        try:
+            with httpx.Client(transport=httpx.HTTPTransport(uds=str(turn.relay.socket_path)), timeout=5, trust_env=False) as client:
+                responses.append(client.post('http://relay/egress', json={'name': 'travel',
+                    'arguments': {'origin': 'CURRENT_LOCATION', 'destination': '1,2'}}))
+        finally:
+            completed.set()
+    worker = threading.Thread(target=invoke)
+    worker.start()
+    try:
+        assert entered.wait(2)
+        assert stopping.wait(2)
+        assert handles[0].expired and not turn.relay.stopped
+        release_http.set()
+        assert completed.wait(2)
+        assert len(calls) == 1
+        assert responses[0].status_code == 200
+    finally:
+        release_http.set()
+        release_stop.set()
+        worker.join(5)
+        driver.join(5)
+        server.shutdown()
+        server.server_close()
+    assert len(errors) == 1 and isinstance(errors[0], ThreadHoldExpired)
+    assert not driver.is_alive()
+
+
+def test_resumed_route_uses_new_queue_handle(native_location_runtime, monkeypatch):
+    from dataclasses import replace
+    from assist.thread_queue import ThreadAffinityQueue
+    runtime, turn = native_location_runtime
+    queue = ThreadAffinityQueue()
+    with queue.acquire('old-slice', hold_timeout_s=0.02, before_release=lambda: None) as old:
+        old.cap_timer.join(1)
+        assert old.expired
+    turn.relay.slice_expired = lambda: old.expired
+    assert turn.relay.request_pause()
+    turn.relay.confirm_parked()
+    turn.paused = True
+    run = replace(RunService(turn.thread_scope[0]).get('native', turn.owner_run_id), resume=True)
+    resumed = threading.Event()
+    original = turn.relay.resume
+    def resume():
+        original()
+        resumed.set()
+    monkeypatch.setattr(turn.relay, 'resume', resume)
+    results, errors, calls = [], [], []
+    def drive():
+        try:
+            with queue.acquire('native', hold_timeout_s=5, before_release=lambda: runtime.release_slice('native')) as handle:
+                results.append(runtime.run_slice(run, work_dir=turn.work_dir,
+                    agent_dir=str(Path(turn.work_dir).parent / 'agent'), thread_scope=turn.thread_scope,
+                    handle=handle, admitted=lambda: True))
+        except Exception as error:
+            errors.append(error)
+    driver = threading.Thread(target=drive)
+    driver.start()
+    assert resumed.wait(2)
+    assert not turn.relay.slice_expired()
+    class Backend(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_GET(self):
+            calls.append(self.path)
+            body = b'{"direct":[],"itineraries":[]}'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Backend)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv('ASSIST_ROUTING_URL', f'http://127.0.0.1:{server.server_port}')
+    try:
+        with httpx.Client(transport=httpx.HTTPTransport(uds=str(turn.relay.socket_path)), timeout=3, trust_env=False) as client:
+            response = client.post('http://relay/egress', json={'name': 'travel',
+                'arguments': {'origin': 'CURRENT_LOCATION', 'destination': '1,2'}})
+        assert response.status_code == 200 and len(calls) == 4
+        turn.relay.result = {'reply': 'finished', 'failed': False}
+        turn.finished.set()
+        turn.relay.changed.set()
+        driver.join(3)
+        assert results == ['finished'] and not errors
+    finally:
+        turn.finished.set()
+        turn.relay.changed.set()
+        server.shutdown()
+        server.server_close()
+        driver.join(5)

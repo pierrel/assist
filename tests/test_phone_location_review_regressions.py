@@ -149,3 +149,39 @@ def test_create_replay_rejects_explicit_changed_fix_but_accepts_omission(tmp_pat
     with pytest.raises(HTTPException) as failure:
         phone_api._create_and_submit(phone_api._CreateThread.model_validate_json(json.dumps({"message": "Where am I?", "location": {**fix, "lon": 35.5}})), key)
     assert failure.value.status_code == 409
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_real_routing_response_does_not_log_private_observation(tmp_path, monkeypatch, caplog, status):
+    import http.server
+    import threading
+    from langchain_core.runnables.config import set_config_context
+    from assist import tools
+    from assist.location import LOCATION_CONTEXT_KEY
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_GET(self):
+            body = b'{"direct":[],"itineraries":[]}'
+            self.send_response(status)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    monkeypatch.setenv('ASSIST_ROUTING_URL', f'http://127.0.0.1:{server.server_port}')
+    fix = LocationSnapshot(12.5, 34.5, datetime.now(timezone.utc))
+    try:
+        with set_config_context({'configurable': {LOCATION_CONTEXT_KEY: fix}}) as context:
+            result = context.run(tools.directions, 'CURRENT_LOCATION', '1,2', 'walk')
+        if status == 503:
+            assert 'unavailable' in result.lower()
+            assert 'MOTIS /api/v1/plan' in caplog.text and 'HTTPError' in caplog.text
+        else:
+            assert 'unavailable' not in result.lower()
+        assert '12.5' not in caplog.text and '34.5' not in caplog.text
+        assert 'fromPlace=' not in caplog.text and 'http://' not in caplog.text
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
