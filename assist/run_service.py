@@ -956,6 +956,8 @@ class RunService(PerThreadJsonStore[Run]):
 
     def mark_steering_offered(self, thread_id: str, work_id: str, run_ids: list[str]) -> None:
         """Persist exposure before returning native tickets to their exact owner."""
+        if not run_ids:
+            return
         with self._lock:
             runs = self._read(thread_id)
             changed = False

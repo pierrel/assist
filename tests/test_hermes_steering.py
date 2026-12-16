@@ -31,6 +31,23 @@ def owner_and_followers(hermes_threads, count=2):
     return tid, owner, followers
 
 
+def test_empty_native_exposure_keeps_only_the_required_poll_read(hermes_threads, monkeypatch):
+    tid, owner, _ = owner_and_followers(hermes_threads, count=0)
+    service = threads._runs()
+    original = service._read
+    reads = []
+
+    def read(thread_id):
+        reads.append(thread_id)
+        return original(thread_id)
+
+    monkeypatch.setattr(service, '_read', read)
+    service.mark_steering_offered(tid, owner.work_id, [])
+    assert reads == []
+    assert threads._hermes_steering(owner) == []
+    assert reads == [tid], 'The actual poll still reads and validates its journal snapshot'
+
+
 def test_same_owner_followups_keep_identity_until_persisted(hermes_threads):
     tid, owner, followers = owner_and_followers(hermes_threads)
     assert all(run.interjection_work_id == owner.work_id for run in followers)
