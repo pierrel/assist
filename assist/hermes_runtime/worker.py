@@ -195,7 +195,83 @@ class _ProviderBridge(http.server.BaseHTTPRequestHandler):
                     self.wfile.flush()
 
 
-def _register_boundaries(egress_tools=()):
+class _ThreadMetadata:
+    """Adapt native title callbacks to the trusted current host thread's writer."""
+
+    def __init__(self, database, session_id):
+        self.database, self.session_id = database, session_id
+        self.agent = None
+        self.lock = threading.RLock()
+
+    def exchange(self, operation="read", **values):
+        with self.lock:
+            record = control("/thread-metadata", {"operation": operation, **values})["result"]
+            title, source = record["title"], record["source"]
+            if self.agent is not None:
+                # Native title rows are lazy. Use the same pinned initializer
+                # as its own turn-start titler, then resolve compression anew.
+                self.agent._ensure_db_session()
+            tip = self.database.get_compression_tip(self.session_id)
+            if self.database.get_session(tip) is not None:
+                if source in {"initial", "derived"}:
+                    # Recover a native commit whose callback was interrupted.
+                    saved = self.database.get_session_title(tip)
+                    saved_source = self.database.get_session_title_source(tip)
+                    rank = {"initial": 0, "derived": 1, "llm": 2}
+                    # Deliberate names commit at the host before native storage.
+                    # Only automatic native commits need callback recovery.
+                    if saved and rank.get(saved_source, -1) > rank[source]:
+                        record = control("/thread-metadata", {
+                            "operation": "propose",
+                            "title": saved, "source": saved_source})["result"]
+                        title, source = record["title"], record["source"]
+                if not title or source == "initial":
+                    return record
+                source = "user" if source == "legacy" else source
+                native_title = title[:self.database.MAX_TITLE_LENGTH]
+                # Native compression transfers its unique title to the tip;
+                # setting every ancestor would violate its unique-title index.
+                if (self.database.get_session_title(tip) != native_title
+                        or self.database.get_session_title_source(tip) != source):
+                    try:
+                        if source == "user":
+                            self.database.set_session_title(tip, native_title)
+                        else:
+                            self.database.set_auto_title(tip, native_title, source=source)
+                    except ValueError:
+                        # Host names need not satisfy native session-title uniqueness.
+                        # A rejected search-title projection must not poison user turns.
+                        record["native_title_synced"] = False
+                        logging.getLogger(__name__).warning(
+                            "Canonical title saved; native session title synchronization rejected")
+            return record
+
+    def startup(self):
+        """Wait through cooperative parking before the initial host metadata sync."""
+        operation = uuid.uuid4().hex
+        control("/boundary", {"operation": operation, "kind": "tool", "tool": "thread_metadata"})
+        try:
+            return self.exchange()
+        finally:
+            control("/settled", {"operation": operation})
+
+    def propose(self, title, source):
+        self.exchange("propose", title=title, source=source)
+
+    def rename(self, arguments, **_kwargs):
+        if not isinstance(arguments.get("description"), str) or not arguments["description"].strip():
+            return json.dumps({"error": "The title cannot be empty; the current title was kept."})
+        try:
+            record = self.exchange("rename", title=arguments.get("description"))
+            result = {"title": record["title"], "updated": True}
+            if record.get("native_title_synced") is False:
+                result["warning"] = "The thread name was saved, but native session search kept its prior title."
+            return json.dumps(result)
+        except httpx.HTTPStatusError:
+            return json.dumps({"error": "The title was not updated; the host rejected this request."})
+
+
+def _register_boundaries(egress_tools=(), metadata=None):
     from hermes_cli.plugins import PluginContext, PluginManifest, _delivery_manager
 
     context = PluginContext(PluginManifest(name="assist-host", version="1"), _delivery_manager())
@@ -230,6 +306,15 @@ def _register_boundaries(egress_tools=()):
     context.register_middleware("tool_execution", tool)
     context.register_hook("pre_auxiliary_call", auxiliary_start)
     context.register_hook("post_auxiliary_call", auxiliary_end)
+    if metadata is not None:
+        context.register_tool(
+            name="update_thread_description", toolset="assist_metadata",
+            schema={"name": "update_thread_description",
+                    "description": "Set this thread's description/title when the user asks to rename it. "
+                                   "Pass the requested one-line title. This changes only this thread.",
+                    "parameters": {"type": "object", "properties": {
+                        "description": {"type": "string"}}, "required": ["description"],
+                        "additionalProperties": False}}, handler=metadata.rename)
     for schema in egress_tools:
         name = schema["function"]["name"]
 
@@ -265,6 +350,9 @@ def main(request_path: str) -> None:
     config.setdefault("auxiliary", {}).setdefault("background_review", {})["defer"] = "never"
     # Supported native deadline for vision_analyze's auxiliary branch, not pixel attachment.
     config["auxiliary"].setdefault("vision", {})["timeout"] = 600
+    # Restore the native default, including profiles previously forced off by
+    # the host's separate-title prototype.
+    config["auxiliary"].setdefault("title_generation", {})["model_upgrade_enabled"] = True
     # This client has no native interactive approval transport. Use Hermes's
     # unattended denial policy instead of waiting on an invisible stdin prompt.
     config.setdefault("approvals", {}).update(mode="manual", unattended_mode="deny")
@@ -336,9 +424,11 @@ def main(request_path: str) -> None:
     from tools.delegate_tool_config import gateway_delegation_inline_scope
     from agent import title_generator
 
-    _register_boundaries(request.get("egress_tools", ()))
     threading.Thread(target=bridge.serve_forever, name="hermes-provider", daemon=True).start()
     database = SessionDB(Path(os.environ["HERMES_HOME"]) / "session.db")
+    metadata = (_ThreadMetadata(database, request["session_id"])
+                if request.get("thread_metadata") else None)
+    _register_boundaries(request.get("egress_tools", ()), metadata)
     agent = None
     try:
         # Native compression can rotate the persisted session. Resolve its tip
@@ -355,6 +445,10 @@ def main(request_path: str) -> None:
                 fallback_model={},
                 session_id=session_id, session_db=database,
                 enabled_toolsets=request["toolsets"], quiet_mode=True, cwd="/workspace")
+        if metadata is not None:
+            metadata.agent = agent
+            agent._on_session_title = metadata.propose
+            metadata.startup()
         steering = _Steering(agent, request.get("work_id"))
         try:
             result = agent.run_conversation(request["prompt"], conversation_history=history,

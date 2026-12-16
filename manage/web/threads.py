@@ -175,6 +175,8 @@ from manage.web.state import (
     get_cached_description,
     set_description,
     set_description_if_absent,
+    hermes_thread_title,
+    _normalize_hermes_title,
 )
 
 
@@ -751,9 +753,8 @@ def render_thread(
         is_native = True
         engine_title = "Engine unavailable"
 
-    # Rename is only offered when idle: while busy/initializing the displayed
-    # title is the pending-message snippet, not the description, so editing it
-    # then would bake that snippet (with its "...") in as the permanent title.
+    # Rename remains idle-only: a busy Deep title can be a pending-message
+    # snippet, which must not become the permanent description.
     can_rename = not (busy or is_init)
     rename_button = (
         '<button type="button" onclick="showRename()" aria-label="Rename thread" '
@@ -2500,6 +2501,16 @@ def _pi_initial_description(text: str) -> str:
     return first_line[:_PI_DESCRIPTION_LIMIT] or "Pi thread"
 
 
+def _hermes_initial_description(text: str) -> str:
+    """Derive provisional metadata without rejecting the accepted message."""
+    for line in text.splitlines():
+        try:
+            return _normalize_hermes_title(line)
+        except ValueError:
+            continue  # An empty cleaned line is not a message-admission failure.
+    return "Hermes thread"
+
+
 def _first_pi_user_text(tid: str) -> str | None:
     """Return Pi's earliest durable user text, if this thread has one."""
     for message in _PI_CONVERSATIONS.get_messages(MANAGER.thread_dir(tid)):
@@ -3368,6 +3379,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                         host in EGRESS_BASE_HOSTS or EGRESS_STORE is not None and any(
                             grant.state == "approved" and grant.host == host and grant.port == port
                             for grant in EGRESS_STORE.for_thread(tid))),
+                    metadata=lambda **value: hermes_thread_title(tid, **value),
                     egress_tools=(egress_tools(EGRESS_STORE, EGRESS_BASE_HOSTS,
                                               thread_dir=MANAGER.thread_dir, thread_id=tid)
                                   if EGRESS_STORE is not None else ()))
@@ -3396,7 +3408,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                                     pending_text=run.text or run.pending_text, rider=run.rider,
                                     origin=run.origin)
             _set_status(tid, "paused", pending_message=run.text or run.pending_text,
-                        accumulated_active_ms=carry)
+                        pending_run_id=successor.id, accumulated_active_ms=carry)
             ticket = _RESUME_SCHEDULER.reserve(successor.id, tid)
         _RESUME_SCHEDULER.commit(ticket)
         return
@@ -4777,7 +4789,7 @@ def create_thread_with_message_core(
         if selected_engine == "pi":
             _ensure_pi_description(tid, text)
         elif selected_engine == "hermes":
-            set_description_if_absent(tid, _pi_initial_description(text))
+            set_description_if_absent(tid, _hermes_initial_description(text), source="initial")
         started_at = _now_ms()
         _set_status(tid, "initializing", pending_message=text, domain=selected or "",
                     started_at=started_at)
@@ -5207,7 +5219,7 @@ def _accept_message_run_locked(tid: str, text: str, rider=None,
             if _is_pi_thread(tid):
                 _ensure_pi_description(tid, text)
             else:
-                set_description_if_absent(tid, _pi_initial_description(text))
+                set_description_if_absent(tid, _hermes_initial_description(text), source="initial")
     except ThreadEngineError:
         # Dispatch will make the existing invalid-engine error durable; title
         # best-effort must not change message-admission semantics.
@@ -7489,12 +7501,24 @@ def _delete_thread_after_browser_stop(tid: str) -> None:
 @app.post("/thread/{tid}/rename")
 async def rename_thread(tid: str, description: str = Form("")):
     _existing_thread_dir(tid)
-    new = description.strip()[:120]
-    if new:  # ignore an empty rename — keep the existing title
+    new = description.strip()
+
+    def save():
         try:
+            native = read_thread_engine(MANAGER.thread_dir(tid)).name == "hermes"
+        except ThreadEngineError:
+            native = False
+        if native:
             set_description(tid, new)
-        except FileNotFoundError as error:
-            raise HTTPException(status_code=404, detail="Thread not found") from error
+        elif new:  # Preserve the ordinary web assistant's empty-rename behavior.
+            set_description(tid, new[:120])
+
+    try:
+        await run_in_threadpool(save)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Thread not found") from error
     return RedirectResponse(url=f"/thread/{tid}", status_code=303)
 
 
