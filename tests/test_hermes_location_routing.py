@@ -166,7 +166,8 @@ def test_slow_hostname_resolver_is_terminated_and_reaped(monkeypatch):
     assert len(children)==1 and children[0].poll() is not None
 
 
-@pytest.mark.parametrize("status,body", [(503, b'{}'), (200, b'x' * (2 * 1024 * 1024 + 1))])
+@pytest.mark.parametrize("status,body", [(503, b'{}'), (200, b'x' * (2 * 1024 * 1024 + 1))],
+                         ids=("http-error", "oversized-body"))
 def test_routing_response_closed_before_transport_unregistered(native_location_runtime, monkeypatch, status, body):
     import http.client
     from assist.hermes_provider_relay import HermesRelayError
