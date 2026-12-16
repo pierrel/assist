@@ -293,7 +293,7 @@ def _build_openai_chat_model(
     False, the chat-template kwarg ``enable_thinking=false`` is passed
     via ``extra_body``, which prefills the assistant message with an
     empty ``<think></think>`` block — the canonical way to disable
-    Qwen3 chain-of-thought. Qwen3.8 thinking requests use the published
+    Qwen3 chain-of-thought. Qwen3.8 and Arete thinking requests use the same
     sampling profile across callers; explicit non-thinking and other
     models keep their caller-supplied sampling settings.
     """
@@ -321,7 +321,10 @@ def _build_openai_chat_model(
         "base_url": base_url,
         "api_key": api_key,
     }
-    if "qwen3.8" in model.lower() and enable_thinking is not False:
+    if (
+        any(name in model.lower() for name in ("qwen3.8", "arete"))
+        and enable_thinking is not False
+    ):
         kwargs.update(temperature=1.0, top_p=0.95, presence_penalty=0.0)
         extra_body = {"top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0}
     if extra_body is not None:
@@ -346,9 +349,9 @@ def select_chat_model(
     ``enable_thinking`` (default ``None``): see
     ``_build_openai_chat_model``.  Most callers should use
     :func:`select_assistant_model` instead, which disables reasoning for
-    Qwen3.6 and preserves Qwen3.8's native thinking mode.  This
-    lower-level entry point uses the Qwen3.8 thinking sampling profile
-    unless thinking is explicitly disabled; it also supports the
+    Qwen3.6 and preserves Qwen3.8's and Arete's native thinking mode.  This
+    lower-level entry point uses their thinking sampling profile unless
+    thinking is explicitly disabled; it also supports the
     reasoning-impact A/B eval, which passes an explicit flag.
     """
 
@@ -401,7 +404,7 @@ def select_assistant_model(
     """Chat model configured the way assist actually runs it.
 
     Thin wrapper over :func:`select_chat_model`.  Reasoning is off for the
-    established Qwen3.6 service, while Qwen3.8 uses its native thinking mode.
+    established Qwen3.6 service, while Qwen3.8 and Arete use native thinking.
     An explicit argument always wins.
 
     Both prod and the eval harness build their models through here so their
@@ -410,5 +413,7 @@ def select_assistant_model(
     if enable_thinking is None:
         config = _get_config()
         if config is not None:
-            enable_thinking = "qwen3.8" in config.model.lower()
+            enable_thinking = any(
+                name in config.model.lower() for name in ("qwen3.8", "arete")
+            )
     return select_chat_model(temperature, enable_thinking=enable_thinking)
