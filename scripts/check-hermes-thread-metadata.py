@@ -16,6 +16,7 @@ from manage.web import threads,state,phone_api
 from assist import sandbox_manager as sm
 from assist.browser.manager import BrowserManager
 from assist.hermes_runtime import HermesRuntimeManager
+from assist.hermes_provider_relay import _Handler
 from assist.model_manager import OpenAIConfig
 from assist.pi_preview import PiPreviewPolicy
 from assist.thread_queue import ThreadAffinityQueue
@@ -30,6 +31,12 @@ threads.HERMES_PREVIEW=state.HERMES_PREVIEW=PiPreviewPolicy(ROOT,engine='hermes'
 threads.DOMAINS=[];state.DOMAINS=[]
 scheduled=[]
 threads._RESUME_SCHEDULER.submit=lambda rid,tid,**kw:scheduled.append((rid,tid,kw))
+ordinary_completed=threading.Event()
+original_post=_Handler.do_POST
+def observe_private_completion(handler):
+ original_post(handler)
+ if handler.path=='/result':ordinary_completed.set()
+_Handler.do_POST=observe_private_completion
 client=docker.from_env(timeout=15);events=[];errors=[];title_calls=[];failed_title_calls=[];fail_title=False
 PROMPT='Make a short checklist for a quiet weekend of balcony gardening and save it in garden-plan.md.'
 FOLLOWUP='Leave the checklist as it is.'
@@ -59,6 +66,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
    if fail_title and any('You name chat sessions.' in text(m) for m in p.get('messages',[]) if m.get('role')=='system'):
     failed_title_calls.append(threads.THREAD_QUEUE.current_handle().thread_id)
     self.send_error(503);return
+   if any('You name chat sessions.' in text(m) for m in p.get('messages',[]) if m.get('role')=='system'):
+    assert ordinary_completed.wait(10), 'Title did not join after private ordinary completion'
+    events.append('private-completion-before-healthy-title-200')
    m=answer(p)
    out={'id':'fixture','object':'chat.completion','created':0,'model':'metadata-proof','choices':[{'index':0,'message':m,'finish_reason':'tool_calls' if m.get('tool_calls') else 'stop'}],'usage':{'prompt_tokens':100,'completion_tokens':20,'total_tokens':120}}
    if p.get('stream'):

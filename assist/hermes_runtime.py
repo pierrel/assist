@@ -128,7 +128,7 @@ class HermesRuntimeManager:
             raise
 
     def run_slice(self, run, *, work_dir, agent_dir, thread_scope, handle, admitted,
-                  egress_tools=(), steering=None, extraction_allowed=None, metadata=None):
+                  egress_tools=(), steering=None, extraction_allowed=None, metadata=None, completion_allowed=None):
         """Execute or resume the same worker under the current queue handle."""
         with self.lock:
             turn = self.turns.get(run.thread_id)
@@ -152,7 +152,17 @@ class HermesRuntimeManager:
             turn.relay.resume()
             turn.paused = False
         while True:
-            if handle.expired or turn.relay.stopped or not admitted():
+            if handle.expired:
+                result = turn.relay.result
+                completed = (result is not None and not result["failed"]
+                             and turn.error is None and not turn.relay.stopped
+                             and completion_allowed is not None
+                             and self._provider_admitted(turn, completion_allowed))
+                self.stop(run.thread_id)
+                if completed and completion_allowed():
+                    return result["reply"]
+                raise ThreadHoldExpired("Hermes model admission ended")
+            if turn.relay.stopped or not admitted():
                 self.stop(run.thread_id)
                 raise ThreadHoldExpired("Hermes model admission ended")
             if turn.finished.is_set():

@@ -455,17 +455,16 @@ def main(request_path: str) -> None:
                                             system_message=request.get("system_message"))
         finally:
             steering.finish()
-        # Pinned native review completion and title-thread registries provide
-        # joins; the host Run supplies the bound and cancellation. The host
-        # stops the entire generation, including background tool processes,
-        # before publishing this private worker result to the user.
+        # Keep the completed conversation private while native auxiliary work
+        # joins. The host may preserve this receipt on budget expiry, but must
+        # verify ownership and stop the generation before publishing a reply.
+        control("/result", {"failed": bool(result.get("failed") or result.get("interrupted")),
+                            "reply": result.get("final_response", "")})
         review = getattr(agent, "_background_review_run", None)
         if review is not None:
             review.request_done.wait()
         for title in tuple(title_generator._UPGRADE_THREADS):
             title.join()
-        control("/result", {"failed": bool(result.get("failed") or result.get("interrupted")),
-                            "reply": result.get("final_response", "")})
     finally:
         if agent is not None:
             agent.close()

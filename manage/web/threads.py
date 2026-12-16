@@ -3366,10 +3366,13 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                 _set_status(tid, "processing", pending_message=run.text or run.pending_text,
                             pending_run_id=run.id, started_at=_now_ms())
 
-                def admitted():
-                    return (HERMES_PREVIEW.admits("hermes") and not handle.expired
+                def completion_allowed():
+                    return (HERMES_PREVIEW.admits("hermes")
                             and THREAD_QUEUE.current_handle() is handle
                             and _runs().get(tid, run.id).status == "running")
+
+                def admitted():
+                    return not handle.expired and completion_allowed()
 
                 reply = _HERMES_RUNTIME.run_slice(
                     run, work_dir=work_dir, agent_dir=MANAGER.thread_agent_dir(tid),
@@ -3380,6 +3383,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                             grant.state == "approved" and grant.host == host and grant.port == port
                             for grant in EGRESS_STORE.for_thread(tid))),
                     metadata=lambda **value: hermes_thread_title(tid, **value),
+                    completion_allowed=completion_allowed,
                     egress_tools=(egress_tools(EGRESS_STORE, EGRESS_BASE_HOSTS,
                                               thread_dir=MANAGER.thread_dir, thread_id=tid)
                                   if EGRESS_STORE is not None else ()))

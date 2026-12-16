@@ -40,7 +40,11 @@ warning is recorded (also returned by the rename tool), without failing ordinary
 
 Native titling runs inside the ordinary Hermes invocation; its latency is part
 of ordinary reply completion. Native title-provider failure retains a fallback
-without failing the conversation. No auxiliary title Run or title-specific
+without failing the conversation. Its completed reply is held privately while
+native auxiliary work joins. On budget expiry, the host may preserve that reply
+only after current Run/queue/generation authority and verified teardown; cancelled,
+revoked or failed work cannot use this path. Normal completion still waits for joins.
+No auxiliary title Run or title-specific
 scheduler, cancellation, recovery or unread state exists. Synchronization occurs
 at invocation startup, native title callbacks and explicit renames. Each exchange
 resolves the native compression tip; unrelated tool calls perform no metadata RPC.

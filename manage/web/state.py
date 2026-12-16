@@ -903,7 +903,7 @@ def _write_description(tid: str, description: str, *, source: str = "user") -> N
     _atomic_write(os.path.join(directory, "description.txt"), description,
                   create_parent=False)
     DESCRIPTION_CACHE[tid] = description
-    if native and source != "user":
+    if native and source != prior_source:
         _atomic_write(marker, json.dumps({"source": source}), create_parent=False)
 
 

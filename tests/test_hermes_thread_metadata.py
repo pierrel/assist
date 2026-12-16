@@ -468,3 +468,93 @@ def test_final_auto_marker_failure_keeps_published_text_and_cache_aligned(native
     assert state.get_cached_description(tid) == phone_api._stored_thread_title(tid) == "New native title"
     assert state.hermes_thread_title(tid)["source"] == "initial"
     assert state.hermes_thread_title(tid, "propose", "New native title", "llm")["source"] == "llm"
+
+
+@pytest.mark.parametrize("new_thread", [False, True])
+def test_first_message_does_not_rewrite_unchanged_initial_marker(native_titles, monkeypatch, new_thread):
+    monkeypatch.setattr(threads.HERMES_PREVIEW, "admits", lambda *_: True)
+    original = state._atomic_write
+    marker_writes = []
+    def reject_redundant_marker(path, value, **kwargs):
+        if path.endswith("description.meta.json"):
+            marker_writes.append(value)
+            if len(marker_writes) > 1:
+                raise OSError("synthetic redundant marker replacement failure")
+        return original(path, value, **kwargs)
+    monkeypatch.setattr(state, "_atomic_write", reject_redundant_marker)
+    body = "Please help me plan a balcony garden."
+    if new_thread:
+        tid, run_id, _ = threads.create_thread_with_message_core(body, None, engine="hermes")
+        run = threads._runs().get(tid, run_id)
+    else:
+        tid = native_titles
+        with threads.browser_authority.fence(state.MANAGER.root_dir, tid) as authority:
+            with threads._RUN_ADMISSION_LOCK:
+                run, _ = threads._accept_message_run_locked(tid, body, browser_state=authority)
+    assert run.status == "pending" and run.text == body
+    assert len(threads._runs().list(tid)) == 1
+    assert len(marker_writes) == 1
+    assert state.hermes_thread_title(tid) == {"title": body, "source": "initial"}
+
+
+@pytest.mark.parametrize("case", ["success", "cancelled", "preview-revoked", "worker-error", "failed-result", "container-replaced", "lease-replaced", "teardown-error"])
+def test_expired_native_completion_requires_current_authority_and_teardown(native_titles, tmp_path, case):
+    from types import SimpleNamespace
+    from assist.hermes_runtime import HermesRuntimeManager, HermesRuntimeError, _Turn
+    from assist.thread_queue import ThreadAffinityQueue, ThreadHoldExpired
+    tid = native_titles
+    run = threads._create_run(tid, "An ordinary task")
+    threads._runs().claim(tid, run.id)
+    if case == "cancelled":
+        threads._runs().transition(tid, run.id, "cancelled")
+    control = tmp_path / "completion-relay"
+    control.mkdir()
+    relay = HermesProviderRelay(control, "http://127.0.0.1:1/v1", "fixture", "fixture", 8192, lambda: False)
+    relay.start()
+    relay.result = {"reply": "Completed ordinary reply", "failed": case == "failed-result"}
+    relay.request_pause();relay.confirm_parked()
+    container = SimpleNamespace(id="owned-generation")
+    stopped = []
+    def cleanup(*_args):
+        if case == "teardown-error":
+            raise RuntimeError("synthetic teardown unconfirmed")
+        stopped.append(True)
+    sandbox = SimpleNamespace(current_container=lambda _: object() if case == "container-replaced" else container,
+                              cleanup_verified=cleanup)
+    runtime = HermesRuntimeManager(sandbox_manager=sandbox)
+    turn = _Turn(run.work_id, "workspace", control, relay, run.id,
+                 (state.MANAGER.root_dir, tid), backend=SimpleNamespace(container=container), paused=True)
+    if case == "worker-error":turn.error = RuntimeError("observed worker failure")
+    runtime.turns[tid] = turn
+    with threads.browser_authority.fence(state.MANAGER.root_dir, tid) as owner:
+        owner.begin(run.id, 0);owner.add_generation(run.id, container.id)
+        if case == "lease-replaced":
+            owner.remove_generation(run.id, container.id);owner.clear(run.id);owner.begin("replacement", 1)
+    queue = ThreadAffinityQueue()
+    resumed = SimpleNamespace(thread_id=tid, id=run.id, work_id=run.work_id, resume=True)
+    try:
+        with queue.acquire(tid, before_release=lambda: None) as handle:
+            handle.expired = True
+            def completed_owner():
+                return (case != "preview-revoked" and queue.current_handle() is handle
+                        and threads._runs().get(tid, run.id).status == "running")
+            def invoke():
+                return runtime.run_slice(resumed, work_dir="workspace", agent_dir="unused",
+                    thread_scope=(state.MANAGER.root_dir, tid), handle=handle,
+                    admitted=lambda: False, completion_allowed=completed_owner)
+            if case == "success":
+                assert invoke() == "Completed ordinary reply"
+                assert stopped and tid not in runtime.turns
+            elif case == "teardown-error":
+                with pytest.raises(RuntimeError, match="teardown unconfirmed"):invoke()
+                assert not stopped
+            elif case == "container-replaced":
+                with pytest.raises(HermesRuntimeError, match="generation changed"):invoke()
+                assert not stopped
+            else:
+                with pytest.raises(ThreadHoldExpired):invoke()
+                assert stopped and tid not in runtime.turns
+    finally:
+        if tid in runtime.turns:
+            sandbox.cleanup_verified = lambda *_: stopped.append(True)
+            runtime.stop(tid)

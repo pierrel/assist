@@ -269,7 +269,10 @@ Snapshot reads and background probes do not clear notifications.
   Hermes uses its native provisional title and concise model title generator.
   The native model upgrade runs within the ordinary invocation, so it may add
   reply latency. A title-provider failure keeps the native fallback title and
-  does not fail an otherwise successful conversation. Native
+  does not fail an otherwise successful conversation. If the Run budget expires
+  after the conversation completes, its private reply is preserved only with
+  current ownership and verified generation teardown; cancellation and worker
+  failure are not successful completion. Native
   `update_thread_description` renames only the owning thread. Deliberate names
   and existing names without provenance are protected against later automatic
   proposals. Newly written Hermes names use native character sanitation and the
