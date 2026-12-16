@@ -202,6 +202,43 @@ def test_routing_response_closed_before_transport_unregistered(native_location_r
         worker.join(2)
 
 
+@pytest.mark.parametrize('framing,truncated', [
+    ('length', False), ('length', True), ('close', False),
+    ('chunked', False), ('chunked', True)])
+def test_routing_valid_json_requires_complete_http_body(native_location_runtime, framing, truncated):
+    from assist.hermes_provider_relay import HermesRelayError
+    _, turn = native_location_runtime
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_GET(self):
+            self.send_response(200)
+            if framing == 'length':
+                self.send_header('Content-Length', '3' if truncated else '2')
+            elif framing == 'chunked':
+                self.send_header('Transfer-Encoding', 'chunked')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            if framing == 'chunked':
+                self.wfile.write(b'2\r\n{}\r\n' + (b'' if truncated else b'0\r\n\r\n'))
+            else:
+                self.wfile.write(b'{}')
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        with turn.relay.routing() as getter:
+            if truncated:
+                with pytest.raises(HermesRelayError):
+                    getter(f'http://127.0.0.1:{server.server_port}/plan', {})
+            else:
+                assert getter(f'http://127.0.0.1:{server.server_port}/plan', {}) == {}
+        assert not turn.relay.connections
+    finally:
+        server.shutdown(); server.server_close(); worker.join(2)
+
+
 def test_queue_expiry_blocks_later_route_before_stop_dispatch(native_location_setup, monkeypatch):
     from assist.thread_queue import ThreadAffinityQueue, ThreadHoldExpired
     runtime, run, work, agent, scope = native_location_setup

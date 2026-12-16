@@ -348,6 +348,9 @@ class HermesProviderRelay:
                     remaining()
                     if len(body) > _MAX_BODY:
                         raise HermesRelayError("Routing service response exceeds the host-tool limit")
+                    # read(amt) permits early EOF without raising IncompleteRead.
+                    if response.length not in (None, 0):
+                        raise HermesRelayError("Routing service response ended before its declared length")
                     try:
                         return json.loads(body)
                     except (ValueError, UnicodeError) as error:
