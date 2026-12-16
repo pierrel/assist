@@ -277,6 +277,11 @@ class _ModelNotFoundCacheBuster(BaseCallbackHandler):
             invalidate_config_cache()
 
 
+def is_qwen38_or_arete(model: str) -> bool:
+    """Match Qwen3.8 or Arete names by case-insensitive substring."""
+    return any(name in model.lower() for name in ("qwen3.8", "arete"))
+
+
 def _build_openai_chat_model(
     model: str,
     *,
@@ -321,10 +326,7 @@ def _build_openai_chat_model(
         "base_url": base_url,
         "api_key": api_key,
     }
-    if (
-        any(name in model.lower() for name in ("qwen3.8", "arete"))
-        and enable_thinking is not False
-    ):
+    if is_qwen38_or_arete(model) and enable_thinking is not False:
         kwargs.update(temperature=1.0, top_p=0.95, presence_penalty=0.0)
         extra_body = {"top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0}
     if extra_body is not None:
@@ -413,7 +415,5 @@ def select_assistant_model(
     if enable_thinking is None:
         config = _get_config()
         if config is not None:
-            enable_thinking = any(
-                name in config.model.lower() for name in ("qwen3.8", "arete")
-            )
+            enable_thinking = is_qwen38_or_arete(config.model)
     return select_chat_model(temperature, enable_thinking=enable_thinking)
