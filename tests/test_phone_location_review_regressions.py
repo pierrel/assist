@@ -244,3 +244,47 @@ def test_routing_redirect_does_not_forward_private_query(monkeypatch):
     finally:
         for server in (origin, destination): server.shutdown(); server.server_close()
         for worker in workers: worker.join(2)
+
+
+def test_private_routing_logs_do_not_suppress_concurrent_unrelated_requests(monkeypatch, caplog):
+    import http.server
+    import logging
+    import threading
+    from assist import tools
+
+    entered, release = threading.Event(), threading.Event()
+    results = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_GET(self):
+            if self.path.startswith('/private'):
+                entered.set()
+                assert release.wait(3)
+            body = b'{}'
+            self.connection.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n'
+                b'Invalid header without colon\r\nConnection: close\r\n\r\n' + body)
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    base = f'http://127.0.0.1:{server.server_port}'
+    caplog.set_level(logging.DEBUG)
+    private = threading.Thread(target=lambda: results.append(
+        tools._routing_json_get(base + '/private', {'fromPlace': '12.5,34.5'})))
+    private.start()
+    try:
+        assert entered.wait(2)
+        public = tools.requests.get(base + '/public', params={'q': 'public-canary'}, timeout=2)
+        assert public.json() == {}
+        release.set()
+        private.join(3)
+        assert not private.is_alive() and results == [{}]
+        assert 'public-canary' in caplog.text
+        assert any(record.name == 'urllib3.connection' and record.levelno == logging.WARNING
+                   for record in caplog.records)
+        assert '12.5' not in caplog.text and '34.5' not in caplog.text
+        assert 'fromPlace' not in caplog.text
+    finally:
+        release.set(); private.join(3)
+        server.shutdown(); server.server_close(); serving.join(2)

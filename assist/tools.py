@@ -28,6 +28,7 @@ import subprocess
 import sys
 import time
 import threading
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
@@ -39,10 +40,20 @@ from assist import url_fetch
 from assist.location import CURRENT_LOCATION, LocationUnavailable, resolve_location_handle
 
 logger = logging.getLogger(__name__)
-# urllib3 request/debug and malformed-header warnings include private URLs.
-# Routing failures provide controlled path/error-type diagnostics below.
+_private_routing_request = ContextVar("private_routing_request", default=False)
+
+
+class _RoutingLogFilter(logging.Filter):
+    """Hide private routing URLs without changing unrelated request logging."""
+
+    def filter(self, record):
+        return not _private_routing_request.get()
+
+
+# urllib3 diagnostics include complete URLs, even for malformed response headers.
+# Only the synchronous routing request's context is private; levels stay intact.
 for _transport_logger in ("urllib3.connectionpool", "urllib3.connection"):
-    logging.getLogger(_transport_logger).setLevel(logging.ERROR)
+    logging.getLogger(_transport_logger).addFilter(_RoutingLogFilter())
 
 # Self-hosted SearXNG metasearch endpoint (see scripts/searxng.sh /
 # `make searxng-up`).  search_internet REQUIRES this — there is no fallback.
@@ -540,13 +551,17 @@ def _routing_json_get(url: str, params: dict):
     getter = configurable.get("routing_json_get")
     if getter is not None:
         return getter(url, params)
-    response = requests.get(url, params=params, timeout=_TRAVEL_TIMEOUT_S,
-                            allow_redirects=False)
-    if 300 <= response.status_code < 400:
-        response.close()
-        raise requests.HTTPError("Routing service redirected; request was not followed")
-    response.raise_for_status()
-    return response.json()
+    token = _private_routing_request.set(True)
+    try:
+        response = requests.get(url, params=params, timeout=_TRAVEL_TIMEOUT_S,
+                                allow_redirects=False)
+        if 300 <= response.status_code < 400:
+            response.close()
+            raise requests.HTTPError("Routing service redirected; request was not followed")
+        response.raise_for_status()
+        return response.json()
+    finally:
+        _private_routing_request.reset(token)
 
 
 def _motis_get(path: str, params: dict) -> dict | list:
