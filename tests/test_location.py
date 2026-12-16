@@ -56,3 +56,40 @@ def test_opaque_handle_rejects_a_stale_turn_snapshot(monkeypatch):
     assert "No current" in get_location()
     with pytest.raises(ValueError):
         resolve_location_handle(CURRENT_LOCATION)
+
+
+@pytest.mark.parametrize("age,available", [(0, True), (86401, False)])
+def test_native_tools_bind_observation_and_preserve_freshness(monkeypatch, age, available):
+    from assist import tools
+    from assist.location import native_location_tools
+
+    snapshot = LocationSnapshot(12.5, 34.5,
+                                datetime.now(timezone.utc) - timedelta(seconds=age))
+    monkeypatch.setenv("ASSIST_ROUTING_URL", "http://fixture.invalid")
+    original_geocode = tools._geocode
+    monkeypatch.setattr(tools, "_geocode", lambda place: original_geocode(place)
+                        if place == CURRENT_LOCATION else {"lat": 1.0, "lon": 2.0, "name": place})
+    origins = []
+    def route(origin, destination, mode):
+        origins.append(origin)
+        return {"duration_s": 600, "distance_m": 1000}
+    monkeypatch.setattr(tools, "_plan_direct", route)
+    monkeypatch.setattr(tools, "_plan_transit", lambda *_: None)
+    location, travel, _ = native_location_tools(snapshot)
+    assert (CURRENT_LOCATION in location()) is available
+    result = travel(CURRENT_LOCATION, "fixture destination")
+    if available:
+        assert origins and all(origin["lat"] == 12.5 and origin["lon"] == 34.5 for origin in origins)
+        assert "12.5" not in result and "34.5" not in result
+    else:
+        assert not origins
+
+
+def test_native_location_snapshots_do_not_cross_invocations():
+    from assist.location import native_location_tools
+    recent = LocationSnapshot(12.5, 34.5, datetime.now(timezone.utc))
+    location = native_location_tools(recent)[0]
+    no_location = native_location_tools(None)[0]
+    assert CURRENT_LOCATION in location()
+    assert "No current" in no_location()
+    assert CURRENT_LOCATION in location()

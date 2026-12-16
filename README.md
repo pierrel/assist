@@ -839,6 +839,14 @@ until `ASSIST_PHONE_API_TOKEN` is set in an ignored owner-only deployment
 environment file. Send that value only as `Authorization: Bearer <token>` from
 the phone; never pass it into a sandbox or commit it. The API exposes visible
 thread snapshots, durable idempotent sends, and bounded workspace snapshots.
+Both message POST routes accept an optional saved observation with `lat`, `lon`
+and timezone-aware `observed_at`. An unchanged retry may omit it to preserve the
+accepted snapshot; an explicitly different observation conflicts. See the
+[saved-observation request and retry contract](docs/2026-12-16-phone-saved-observation-contract.org).
+Native Hermes exposes location tools only to the parent agent, through its
+existing plugin availability and execution callbacks. Delegated agents cannot
+invoke them through ordinary tool dispatch. The shared worker socket and
+terminal remain a common trust boundary.
 The current thread snapshot includes optional `thread.active_run` observation
 metadata: public Run ID, logical work ID and status. Running root work takes
 priority over pending follow-ups; pending, completed, child and awaiting-approval
