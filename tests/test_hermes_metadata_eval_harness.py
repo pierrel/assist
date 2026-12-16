@@ -36,6 +36,15 @@ HermesRuntimeManager.stop = stop
 def fail(rid, tid, **kwargs):
     calls.append(rid)
     threads._runs().claim(tid, rid)
+    if mode == 'rename-error' and len(calls) == 1:
+        state.hermes_thread_title(tid, 'propose', 'Plan balcony garden', 'llm')
+        workspace = Path(threads.MANAGER.thread_default_working_dir(tid))
+        workspace.mkdir(parents=True, exist_ok=True)
+        (workspace / 'garden-plan.md').write_text('Check the garden soil and pots before buying supplies.')
+        threads._runs().transition(tid, rid, 'success', result='The checklist is saved.')
+        return
+    if mode == 'rename-error':
+        state.hermes_thread_title(tid, 'rename', 'Balcony weekend')
     if mode == 'term':
         raise SystemExit(124)
     if mode == 'startup':
@@ -53,7 +62,8 @@ except SystemExit as error:
 except RuntimeError as error:
     assert mode == 'teardown' and str(error) == 'Synthetic teardown failure'
 record = json.loads(output.read_text())
-assert len(calls) == len(stops) == 1
+assert len(calls) == (2 if mode == "rename-error" else 1)
+assert len(stops) == 1
 assert not record['natural_pass'] and not record['finished_trial']
 assert owned.exists() == (mode == 'teardown')
 if mode == 'startup':
@@ -63,6 +73,10 @@ if mode == 'teardown':
     assert Path(record['retained_temp_state']).is_dir()
 if mode == 'error':
     assert record['failure_phase'] == 'ordinary_run'
+if mode == 'rename-error':
+    assert record['ordinary_status'] == 'success'
+    assert record['rename_status'] == 'error'
+    assert record['failure_phase'] == 'rename_run'
 
 if mode == 'observer':
     import http.server, io, threading
@@ -107,8 +121,8 @@ if mode == 'observer':
 '''
 
 
-@pytest.mark.parametrize("fault", ["error", "term", "startup", "teardown", "observer"])
-def test_natural_driver_preserves_failed_result_without_rename(tmp_path, fault):
+@pytest.mark.parametrize("fault", ["error", "term", "startup", "teardown", "observer", "rename-error"])
+def test_natural_driver_preserves_failed_result_and_stops_trial(tmp_path, fault):
     script = Path(__file__).resolve().parents[1] / "scripts/eval-hermes-thread-metadata.py"
     result = subprocess.run(
         [sys.executable, "-c", BOOTSTRAP, str(script), str(tmp_path), fault],
@@ -119,5 +133,8 @@ def test_natural_driver_preserves_failed_result_without_rename(tmp_path, fault):
     saved = json.loads((tmp_path / "result.json").read_text())
     if fault == "term":
         assert "ordinary_status" not in saved
+    elif fault == "rename-error":
+        assert saved["ordinary_status"] == "success"
+        assert saved["rename_status"] == "error"
     else:
         assert saved["ordinary_status"] == "error"

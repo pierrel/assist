@@ -795,7 +795,7 @@ def get_cached_description(tid: str) -> str:
         description_file = os.path.join(MANAGER.thread_dir(tid), "description.txt")
         if os.path.isfile(description_file):
             with open(description_file, 'r') as f:
-                DESCRIPTION_CACHE[tid] = f.read()
+                DESCRIPTION_CACHE.setdefault(tid, f.read())
         elif (engine := read_thread_engine(MANAGER.thread_dir(tid)).name) in {"pi", "hermes"}:
             return "Pi thread" if engine == "pi" else "Hermes thread"
         else:
@@ -819,7 +819,8 @@ def _description_record(tid: str) -> dict:
         # Honor protection from the previously deployed hashed representation.
         if (isinstance(metadata, dict) and ("sha256" not in metadata
                 or metadata["sha256"] == hashlib.sha256(title.encode()).hexdigest())):
-            if metadata.get("source") in {"initial", "derived", "llm", "user"}:
+            if (isinstance(metadata.get("source"), str)
+                    and metadata["source"] in {"initial", "derived", "llm", "user"}):
                 return {"title": title, "source": metadata["source"]}
     except (OSError, ValueError, AttributeError):
         pass
@@ -832,7 +833,7 @@ def _normalize_hermes_title(title: str) -> str:
     """Match pinned native character sanitation, then apply the host's 100-char bound."""
     title = re.sub(r"[\ud800-\udfff]", "\ufffd", title)
     title = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufffc\ufff9-\ufffb]", "", title)
-    title = " ".join(title.split())[:100]
+    title = " ".join(title.split())[:100].rstrip()
     if not title:
         raise ValueError("The title cannot be empty; the current title was kept")
     return title
@@ -894,13 +895,16 @@ def _write_description(tid: str, description: str, *, source: str = "user") -> N
         native = False  # A saved name is independent of unavailable execution.
     if native:
         description = _normalize_hermes_title(description)
-        # Mark deliberate authority before replacing the text. An interrupted
-        # rename must not let a later automatic title overwrite the saved name.
-        _atomic_write(os.path.join(directory, "description.meta.json"),
-                      json.dumps({"source": source}), create_parent=False)
+        # Deliberate authority precedes text. Automatic updates keep their old
+        # rank until text commits, including when converting an old hashed marker.
+        marker = os.path.join(directory, "description.meta.json")
+        prior_source = source if source == "user" else _description_record(tid)["source"]
+        _atomic_write(marker, json.dumps({"source": prior_source}), create_parent=False)
     _atomic_write(os.path.join(directory, "description.txt"), description,
                   create_parent=False)
     DESCRIPTION_CACHE[tid] = description
+    if native and source != "user":
+        _atomic_write(marker, json.dumps({"source": source}), create_parent=False)
 
 
 def _recover_interrupted_threads() -> None:

@@ -30,7 +30,7 @@ threads.HERMES_PREVIEW=state.HERMES_PREVIEW=PiPreviewPolicy(ROOT,engine='hermes'
 threads.DOMAINS=[];state.DOMAINS=[]
 scheduled=[]
 threads._RESUME_SCHEDULER.submit=lambda rid,tid,**kw:scheduled.append((rid,tid,kw))
-client=docker.from_env(timeout=15);events=[];errors=[];title_calls=[];fail_title=False
+client=docker.from_env(timeout=15);events=[];errors=[];title_calls=[];failed_title_calls=[];fail_title=False
 PROMPT='Make a short checklist for a quiet weekend of balcony gardening and save it in garden-plan.md.'
 FOLLOWUP='Leave the checklist as it is.'
 def text(m):
@@ -57,6 +57,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
   try:
    p=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
    if fail_title and any('You name chat sessions.' in text(m) for m in p.get('messages',[]) if m.get('role')=='system'):
+    failed_title_calls.append(threads.THREAD_QUEUE.current_handle().thread_id)
     self.send_error(503);return
    m=answer(p)
    out={'id':'fixture','object':'chat.completion','created':0,'model':'metadata-proof','choices':[{'index':0,'message':m,'finish_reason':'tool_calls' if m.get('tool_calls') else 'stop'}],'usage':{'prompt_tokens':100,'completion_tokens':20,'total_tokens':120}}
@@ -110,13 +111,14 @@ try:
  assert threads._runs().get(tid2,parent2.id).status=='success'
  assert threads._get_status(tid2)['stage']=='ready'
  assert state.hermes_thread_title(tid2)['source']=='derived'
+ assert failed_title_calls and set(failed_title_calls)=={tid2},failed_title_calls
  assert len(threads._runs().list(tid2))==1
  assert len(threads._hermes_messages(tid2))==2
  assert 'soil' in (Path(threads.MANAGER.thread_default_working_dir(tid2))/'garden-plan.md').read_text()
  events.append('native-title-provider-failure-kept-successful-conversation-and-fallback')
  assert not scheduled,scheduled
  assert not errors,errors
- print(json.dumps({'status':'PASS','events':events,'title_model_requests':len(title_calls),'artifacts':str(ROOT)}),flush=True)
+ print(json.dumps({'status':'PASS','events':events,'title_model_requests':len(title_calls),'failed_title_requests':len(failed_title_calls),'artifacts':str(ROOT)}),flush=True)
 
 finally:
  for tid in threads.MANAGER.list():

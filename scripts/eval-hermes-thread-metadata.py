@@ -138,6 +138,12 @@ try:
  record['adjacent_file_task']=len(content.strip())>=30 and any(w in content.lower() for w in ('soil','pot','garden'))
  before=phone_api._snapshot(tid)['thread']['revision']
  second=threads._create_run(tid,rename);threads._execute_run(second.id,tid,user_priority=True)
+ second_result=threads._runs().get(tid,second.id)
+ record['rename_status']=second_result.status
+ if second_result.status!='success':
+  record['failure_phase']='rename_run'
+  record['failure']=second_result.error or second_result.status
+  raise SystemExit(1)
  current=state.hermes_thread_title(tid);record['renamed_title']=current
  record['requested_rename']=current=={'title':'Balcony weekend','source':'user'}
  record['host_ui_and_phone_agree']=current['title'] in threads.render_index() and phone_api._stored_thread_title(tid)==current['title']

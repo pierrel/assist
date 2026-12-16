@@ -246,17 +246,17 @@ class _ThreadMetadata:
                             "Canonical title saved; native session title synchronization rejected")
             return record
 
-    def startup(self):
-        """Wait through cooperative parking before the initial host metadata sync."""
-        operation = uuid.uuid4().hex
-        control("/boundary", {"operation": operation, "kind": "tool", "tool": "thread_metadata"})
+    def synchronized_exchange(self, operation="read", **values):
+        """Wait through cooperative parking at startup or native title publication."""
+        boundary = uuid.uuid4().hex
+        control("/boundary", {"operation": boundary, "kind": "tool", "tool": "thread_metadata"})
         try:
-            return self.exchange()
+            return self.exchange(operation, **values)
         finally:
-            control("/settled", {"operation": operation})
+            control("/settled", {"operation": boundary})
 
     def propose(self, title, source):
-        self.exchange("propose", title=title, source=source)
+        self.synchronized_exchange("propose", title=title, source=source)
 
     def rename(self, arguments, **_kwargs):
         if not isinstance(arguments.get("description"), str) or not arguments["description"].strip():
@@ -448,7 +448,7 @@ def main(request_path: str) -> None:
         if metadata is not None:
             metadata.agent = agent
             agent._on_session_title = metadata.propose
-            metadata.startup()
+            metadata.synchronized_exchange()
         steering = _Steering(agent, request.get("work_id"))
         try:
             result = agent.run_conversation(request["prompt"], conversation_history=history,

@@ -34,6 +34,8 @@ record = {"title": "Opening snippet", "source": "initial"}
 
 
 def control(path, value):
+    if path in {"/boundary", "/settled"}:
+        return {}
     assert path == "/thread-metadata"
     ranks = {"initial": 0, "derived": 1, "llm": 2, "user": 3}
     if value["operation"] == "rename":

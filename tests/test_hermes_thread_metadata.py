@@ -268,7 +268,8 @@ def test_web_native_rename_sanitizes_before_bound_and_rejects_empty(native_title
 
 
 @pytest.mark.parametrize("ending", ["resume", "stop", "cancelled"])
-def test_startup_metadata_waits_for_resume_and_rejects_stop(native_titles, tmp_path, ending):
+@pytest.mark.parametrize("publication", [False, True])
+def test_startup_metadata_waits_for_resume_and_rejects_stop(native_titles, tmp_path, ending, publication):
     import importlib.util
     from pathlib import Path
     from types import SimpleNamespace
@@ -288,7 +289,7 @@ def test_startup_metadata_waits_for_resume_and_rejects_stop(native_titles, tmp_p
 
     def invoke():
         try:
-            outcome.append(getattr(metadata, "startup", metadata.exchange)())
+            outcome.append(metadata.propose("New native title", "llm") if publication else metadata.synchronized_exchange())
         except Exception as error:
             outcome.append(error)
 
@@ -298,7 +299,7 @@ def test_startup_metadata_waits_for_resume_and_rejects_stop(native_titles, tmp_p
     thread.start()
     try:
         thread.join(.1)
-        assert thread.is_alive(), "Startup sync failed instead of waiting at the cooperative boundary"
+        assert thread.is_alive(), "Metadata sync failed instead of waiting at the cooperative boundary"
         if ending == "stop":
             relay.stop_admission()
         else:
@@ -310,7 +311,9 @@ def test_startup_metadata_waits_for_resume_and_rejects_stop(native_titles, tmp_p
         if ending != "resume":
             assert isinstance(outcome[0], httpx.HTTPStatusError)
         else:
-            assert outcome[0] == state.hermes_thread_title(native_titles)
+            assert outcome[0] == (None if publication else state.hermes_thread_title(native_titles))
+            if publication:
+                assert state.hermes_thread_title(native_titles)["title"] == "New native title"
     finally:
         relay.stop_admission()
         thread.join(3)
@@ -379,7 +382,7 @@ def test_previously_hashed_provenance_remains_readable(native_titles):
     assert state.hermes_thread_title(tid, "propose", "Late title", "llm") == {"title": title, "source": "user"}
 
 
-@pytest.mark.parametrize("metadata", ["null", "42", "[]", '\"invalid\"'])
+@pytest.mark.parametrize("metadata", ["null", "42", "[]", '\"invalid\"', '{"source": []}', '{"source": {}}'])
 def test_invalid_provenance_keeps_existing_name_protected(native_titles, metadata):
     from pathlib import Path
     tid = native_titles
@@ -387,3 +390,81 @@ def test_invalid_provenance_keeps_existing_name_protected(native_titles, metadat
     (directory / "description.txt").write_text("Existing name")
     (directory / "description.meta.json").write_text(metadata)
     assert state.hermes_thread_title(tid, "propose", "Automatic name", "llm") == {"title": "Existing name", "source": "legacy"}
+
+
+def test_title_normalization_is_idempotent_at_truncation(native_titles):
+    tid = native_titles
+    title = "a" * 99 + " next word"
+    result = state.hermes_thread_title(tid, "rename", title)
+    assert result == state.hermes_thread_title(tid)
+    assert result["title"] == "a" * 99
+
+
+@pytest.mark.parametrize("hashed", [False, True])
+def test_failed_automatic_text_write_can_retry_native_title(native_titles, monkeypatch, hashed):
+    tid = native_titles
+    state.set_description_if_absent(tid, "Opening snippet", source="initial")
+    if hashed:
+        import hashlib, json
+        from pathlib import Path
+        Path(state.MANAGER.thread_dir(tid), "description.meta.json").write_text(json.dumps({
+            "source": "initial", "sha256": hashlib.sha256(b"Opening snippet").hexdigest()}))
+    original = state._atomic_write
+    def fail_text(path, value, **kwargs):
+        if path.endswith("description.txt"):
+            raise OSError("synthetic text replacement failure")
+        return original(path, value, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "_atomic_write", fail_text)
+        with pytest.raises(OSError):
+            state.hermes_thread_title(tid, "propose", "Concise native title", "llm")
+    assert state.hermes_thread_title(tid)["source"] == "initial"
+    assert state.hermes_thread_title(tid, "propose", "Concise native title", "llm") == {
+        "title": "Concise native title", "source": "llm"}
+
+
+@pytest.mark.parametrize("reader", [state.get_cached_description, phone_api._stored_thread_title])
+def test_cache_miss_cannot_replace_a_concurrently_published_name(native_titles, monkeypatch, reader):
+    import builtins
+    import os
+    tid = native_titles
+    state.set_description(tid, "Old title")
+    state.DESCRIPTION_CACHE.clear()
+    original = builtins.open
+    path = os.path.join(state.MANAGER.thread_dir(tid), "description.txt")
+    class ReadThenPublish:
+        def __init__(self, source): self.source = source
+        def __enter__(self): return self
+        def __exit__(self, *args): self.source.close()
+        def read(self, *args):
+            old = self.source.read(*args)
+            state.set_description(tid, "New deliberate title")
+            return old
+    def race(name, mode="r", *args, **kwargs):
+        source = original(name, mode, *args, **kwargs)
+        return ReadThenPublish(source) if os.fspath(name) == path and mode == "r" else source
+    monkeypatch.setattr(builtins, "open", race)
+    assert reader(tid) == "New deliberate title"
+    assert state.DESCRIPTION_CACHE[tid] == "New deliberate title"
+
+
+def test_final_auto_marker_failure_keeps_published_text_and_cache_aligned(native_titles, monkeypatch):
+    from pathlib import Path
+    tid = native_titles
+    state.set_description_if_absent(tid, "Old opening title", source="initial")
+    original = state._atomic_write
+    marker_writes = []
+    def fail_final_marker(path, value, **kwargs):
+        if path.endswith("description.meta.json"):
+            marker_writes.append(value)
+            if len(marker_writes) == 2:
+                raise OSError("synthetic final marker failure")
+        return original(path, value, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "_atomic_write", fail_final_marker)
+        with pytest.raises(OSError):
+            state.hermes_thread_title(tid, "propose", "New native title", "llm")
+    assert Path(state.MANAGER.thread_dir(tid), "description.txt").read_text() == "New native title"
+    assert state.get_cached_description(tid) == phone_api._stored_thread_title(tid) == "New native title"
+    assert state.hermes_thread_title(tid)["source"] == "initial"
+    assert state.hermes_thread_title(tid, "propose", "New native title", "llm")["source"] == "llm"

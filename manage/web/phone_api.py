@@ -220,8 +220,7 @@ def _stored_thread_title(tid: str) -> str:
         title = ""
     if title:
         title = title[:MAX_DESCRIPTION_CHARS]
-        state.DESCRIPTION_CACHE[tid] = title
-        return title
+        return state.DESCRIPTION_CACHE.setdefault(tid, title)[:MAX_DESCRIPTION_CHARS]
     status = state._get_status(tid)
     if status.get("stage") in threads.BUSY_STAGES:
         pending = str(status.get("pending_message") or "").strip().splitlines()
