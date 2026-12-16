@@ -531,15 +531,19 @@ host-tool transport. Coordinates stay out of the native worker request, model
 prompt and public phone response; routing sends exact endpoints to the configured
 MOTIS service, which may run on another host. Older observations retain their
 actual time; the existing 24-hour usefulness window is unchanged.
+Native plugin availability omits these tools in delegated-child contexts, without
+caching the parent's verdict. Existing tool middleware also rejects guessed
+calls unless the calling session matches the live parent's session, including
+after compression. This preserves ordinary parent-only tool dispatch; it does
+not isolate malicious terminal code from the shared worker control socket.
 
 Text-only steering cannot replace a running invocation's observation. A pending
 phone message with a differing saved observation and messages following it remain
 queued for their own invocation. The active owner keeps its original observation
 and authority until ordinary completion.
 
-This branch currently implements the cache/send boundary. Fresh phone collection,
-its native-suspend stop boundary and physical GNSS validation are still pending;
-this map does not claim that the phone is collecting locations.
+Phone collection and native sleep cleanup belong to the phone client. Server
+checks do not establish physical GNSS reception, suspend/resume or battery use.
 
 Native steering exposure is recorded on the pending Run before tickets leave
 the host. Receipt reconciliation and uncertain-delivery handling apply only to
