@@ -17,6 +17,8 @@ from langgraph.types import Command
 from langgraph.constants import TAG_NOSTREAM
 from openai import BadRequestError
 
+from assist.model_manager import uses_qwen_thinking_profile
+
 
 def _overflow(exc):
     return (isinstance(exc, ContextOverflowError)
@@ -36,9 +38,12 @@ class BoundedSummarizationMiddleware(SummarizationMiddleware):
             # reads max_tokens. Keep bounded summaries out of hidden reasoning
             # so their output budget is available for the visible summary.
             extra_body = model.extra_body or {}
-            if any(name in model.model_name.lower() for name in ("qwen3.8", "arete")):
+            if uses_qwen_thinking_profile(model.model_name):
                 settings["temperature"] = 0.1
                 extra_body = {**extra_body, "min_p": 0.05}
+            if "qwen4" in model.model_name.lower():
+                # Qwen4 rejects thinking-off paired with an inherited high effort.
+                extra_body = {**extra_body, "reasoning_effort": "off"}
             settings["extra_body"] = {**extra_body, "max_tokens": output_limit,
                 "chat_template_kwargs": {**extra_body.get("chat_template_kwargs", {}),
                                          "enable_thinking": False}}

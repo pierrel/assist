@@ -86,6 +86,16 @@ class TestProbeEndpoint(TestCase):
     sidestep the conftest stub, with a faked ``httpx.get`` underneath.
     """
 
+    def test_qwen4_discovers_runtime_context_instead_of_training_limit(self):
+        payload = {"data": [{"id": "Qwen4-35B-A3B-Uncensored", "meta": {
+            "n_ctx_train": 1048576}}]}
+        props = {"default_generation_settings": {"n_ctx": 131072}}
+        with patch("assist.model_manager.httpx.get", side_effect=[
+                _make_response(payload), _make_response(props)]):
+            config = _real_probe_endpoint("http://test/v1", "EMPTY")
+        self.assertEqual(config.model, "Qwen4-35B-A3B-Uncensored")
+        self.assertEqual(config.context_len, 131072)
+
     def test_extracts_model_and_context_len(self):
         with patch("assist.model_manager.httpx.get") as fake_get:
             fake_get.return_value = _make_response(_VLLM_PAYLOAD)
@@ -380,7 +390,7 @@ class TestSelectAssistantModel(TestCase):
     """``select_assistant_model`` is the prod/eval-shared constructor.
 
     Its contract: the established Qwen3.6 service disables reasoning, while
-    Qwen3.8 and Arete use native thinking.  Callers can explicitly override
+    Qwen3.8, Arete and Qwen4 use native thinking.  Callers can explicitly override
     either profile.  The whole point is that prod and the eval harness can't
     drift apart on request shape, so these tests pin it.
     """
@@ -434,6 +444,9 @@ class TestSelectAssistantModel(TestCase):
 
         for name, thinking, sampling_profile, disable_thinking in (
             ("Qwen3.8-27B.gguf", None, True, None),
+            ("Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf", None, True, None),
+            ("Qwen4-35B-A3B.gguf", True, True, None),
+            ("qWeN4-35B-A3B.gguf", False, False, False),
             ("Qwen3.8-27B.gguf", True, True, None),
             ("Qwen3.8-27B.gguf", False, False, False),
             ("NousResearch_Arete-27B-Q4_K_M.gguf", None, True, None),
@@ -462,6 +475,10 @@ class TestSelectAssistantModel(TestCase):
                     root = model.root_client.with_options(http_client=client)
                     model.model_copy(update={"root_client": root, "client": root.chat.completions}).invoke("Hi")
                 body = bodies[0]
+                if "qwen4" in name.lower() and thinking is False:
+                    self.assertEqual(body["reasoning_effort"], "off")
+                else:
+                    self.assertNotIn("reasoning_effort", body)
                 if sampling_profile:
                     for key, value in {"temperature": 1.0, "top_p": 0.95, "top_k": 20,
                                        "min_p": 0.0, "presence_penalty": 0.0,
