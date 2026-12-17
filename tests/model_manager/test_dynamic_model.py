@@ -82,6 +82,10 @@ def _make_response(payload: dict, status_code: int = 200) -> MagicMock:
 
 
 class TestProbeEndpoint(TestCase):
+    """Behavior of the live probe — uses ``_real_probe_endpoint`` to
+    sidestep the conftest stub, with a faked ``httpx.get`` underneath.
+    """
+
     def test_qwen4_discovers_runtime_context_instead_of_training_limit(self):
         payload = {"data": [{"id": "Qwen4-35B-A3B-Uncensored", "meta": {
             "n_ctx_train": 1048576}}]}
@@ -91,10 +95,6 @@ class TestProbeEndpoint(TestCase):
             config = _real_probe_endpoint("http://test/v1", "EMPTY")
         self.assertEqual(config.model, "Qwen4-35B-A3B-Uncensored")
         self.assertEqual(config.context_len, 131072)
-
-    """Behavior of the live probe — uses ``_real_probe_endpoint`` to
-    sidestep the conftest stub, with a faked ``httpx.get`` underneath.
-    """
 
     def test_extracts_model_and_context_len(self):
         with patch("assist.model_manager.httpx.get") as fake_get:
@@ -390,7 +390,7 @@ class TestSelectAssistantModel(TestCase):
     """``select_assistant_model`` is the prod/eval-shared constructor.
 
     Its contract: the established Qwen3.6 service disables reasoning, while
-    Qwen3.8 and Arete use native thinking.  Callers can explicitly override
+    Qwen3.8, Arete and Qwen4 use native thinking.  Callers can explicitly override
     either profile.  The whole point is that prod and the eval harness can't
     drift apart on request shape, so these tests pin it.
     """
