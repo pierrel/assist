@@ -270,6 +270,8 @@ Snapshot reads and background probes do not clear notifications.
 - **Hermes native preview.** An operator can enable Hermes for new manual
   browser or phone-API threads; Deep Agents remains the default. The pinned whole
   Hermes runtime owns its prompts, conversation, skills, memory and joined helpers.
+  Qwen4 uses high reasoning effort when native profile preferences are unset;
+  explicit profile reasoning preferences remain effective.
   Assist owns the existing queue, Run authority, sandbox and Git publication.
   When another thread waits, Hermes uses healthy native hooks to wait for active
   foreground tool/model calls to finish and block new native boundaries. A joined
