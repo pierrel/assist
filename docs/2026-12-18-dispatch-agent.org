@@ -1,0 +1,255 @@
+#+TITLE: Dispatch agent
+#+DATE: 2026-12-18
+#+STATUS: design — evals are the first milestone
+
+A =dispatch-agent=: a special thread with its own agent architecture that does
+minimal work itself and dispatches work to one or more other threads, or starts
+a new thread when none fits. Dispatch is an async task handover: the target
+thread picks the work up as a background-tier turn run, and a completion wake
+returns to the dispatcher, which reads the response and answers the user.
+
+* Lineage
+
+- =docs/2026-07-25-async-subagents-asgi.org= — the async task/wake model this
+  reuses (=start_async_task= → hidden task thread → =task-completion= wake).
+  The dispatch agent is the visible-thread analogue: same handover shape,
+  target is a normal thread, no child-run schema.
+- =docs/2026-07-24-agent-protocol-runs.org= — durable Run truth
+  (=assist/run_service.py=); dispatch runs are recorded there.
+- =docs/2026-07-21-voice-call-tech-design.org= §4 — the receptionist, the
+  minimal router whose job the dispatch agent generalizes. Voice keeps its
+  fast vanilla router; the dispatch agent is the deepagent form of the same
+  concept.
+- =docs/2026-06-11-embedder-contract.org= — =AgentSpec= admission rules; the
+  dispatch spec follows them.
+- =docs/2026-07-26-agent-prompt-architecture.org= — wake-handling guidance;
+  the dispatch wake must obey the same rules (check before acting, never
+  restart a completed task, preserve siblings).
+
+* Settled decisions (Pierre)
+
+1. Special thread, not the head. Its own =assistant_id=, its own prompt and
+   architecture. =general-agent= stays the head; the dispatch agent does not
+   replace it and is not a selectable alternative to it — it is a different
+   kind of thread.
+2. Async tools. Dispatching to a thread is handing a task over async, like
+   =start_async_task= is today.
+3. Completion wake. The dispatcher is woken when dispatched work terminates.
+4. Filesystem + skills. Deepagent form, not the vanilla receptionist mold.
+5. Evals first. After this design, the first milestone is the eval file; the
+   emacsos UI comes later.
+6. Wake payload: notification-only (the task-completion wake shape) plus
+   =read_thread_response= for the content.
+7. New threads are whatever a new thread is today: a =general-agent= worker
+   whose first message is the dispatch brief. The dispatcher decides the repo
+   (domain); new threads default to the deepagents engine.
+8. Eval layering: the routing/bias file first (receptionist pattern, no web
+   machinery), the wake e2e file after the wake machinery exists.
+9. Entry point: the =assistant= form field on the two creation routes,
+   deferred to the emacsos UI milestone. The user sees exactly ONE dispatch
+   thread; that invariant is enforced at the UI layer, and the mechanism
+   stays flexible (no server-side one-dispatch-thread constraint).
+
+* Seams
+
+- /Assistant seam/: =assist/thread_manager.py= =ThreadManager.get()= whitelist
+  + spec branch. =dispatch-agent= is a new branch.
+- /Run schema/: dispatch runs are =mode="turn"= runs on the target's visible
+  thread, carrying =dispatch_key= for idempotency. No child-run schema is
+  loosened: a turn run cannot have parent fields, and a child run would
+  require a =sub-= thread id, a =.subagent= marker, and would be exposed to
+  retention pruning that hard-deletes old terminal child threads.
+- /Tool injection/: contextvar pattern (=assist/async_subagents.py= mold) —
+  =thread_manager= cannot import =manage.web= (circular). The web side sets a
+  =DispatchContext= at run start, closed over =_create_run= and the resume
+  scheduler.
+- /Catalog/: =assist/catalog.py= =ThreadCatalog.entries()= for the
+  content-free listing (description, stage, urgent).
+- /Queue/: dispatch runs are background tier
+  (=queue_user_priority=False=); dispatching to a busy thread just queues,
+  and the follow-up/interjection journal steers a thread mid-turn.
+- /Entry/: =POST /threads= and =POST /threads/with-message= gain an
+  =assistant= form field (default =general-agent=).
+
+* Design
+
+** Assistant
+
+- =assistant_id = "dispatch-agent"=, new branch in =ThreadManager.get= (the
+  whitelist at thread_manager.py currently allows five ids).
+- The =assistant_id= lives on the run record, so the thread rebuilds its agent
+  per run and stays a dispatch agent for its whole life.
+- Spec: =role="main"=, =web_main=False=, no =async_subagent_tools=,
+  =tools= = the dispatch family, =main_guidance_skills=False=. The
+  "main role, no async tools" path already exists (inbound SMS triage).
+- Filesystem: the deepagents builder gives it the normal workspace; the web
+  composition supplies =agent_dir= as for a visible main.
+- Prompt: =templates/deepagents/dispatch_system.md.j2= — a dispatcher's prompt,
+  not the general-agent prompt: bias toward handing off to the appropriate
+  thread, write self-contained briefs, report from responses.
+
+** Tools (=assist/dispatch.py=, contextvar-injected)
+
+- =list_threads()= — =ThreadCatalog.entries()=: id, description, stage,
+  urgent. Content-free.
+- =dispatch_thread(selector, description)= — resolve the target
+  (receptionist's =_resolve=: index / exact id / unique substring), then on
+  the web side:
+  #+begin_src
+  _create_run(target_tid, description,
+              origin="dispatch",
+              dispatch_key=f"dispatch:{dispatcher_work_id}:{tool_call_id}",
+              ...)
+  #+end_src
+  and submit to the resume scheduler (background tier). =dispatch_key= is the
+  idempotency key: =RunService.create= find-or-creates on it, so a retried
+  dispatch returns the same run for free. Returns the dispatch record
+  (target, run id, status).
+- =new_thread(domain, first_message)= — =create_thread_with_message_core=
+  with =engine="deepagents"= (explicit, not a form default); the new thread's
+  first run is =assistant_id="general-agent"= (a worker) and the dispatch
+  brief is its first message. The dispatcher decides the repo: domains are a
+  fixed injected set (the receptionist's =_match_domain=: exact wins,
+  ambiguous or missing → ask), and a new thread cannot create a new domain —
+  it picks the best fit from the existing set.
+- =read_thread_response(tid)= — the target's latest response (last AI message
+  of its checkpoint / the dispatched run's result) plus its stage. This is the
+  "act like a sub-agent" read: the dispatcher answers the user from it.
+
+Fan-out is N =dispatch_thread= calls in one turn.
+
+** Dispatch run
+
+- A =mode="turn"= run on the target's visible thread: =origin="dispatch"=,
+  =dispatch_key= as above, background tier.
+- Caps: =MAX_PENDING_PER_THREAD= (32) bounds pending work per target; the
+  dispatch registry caps active dispatches per dispatcher (mirror
+  =MAX_ACTIVE_TASKS_PER_PARENT= = 32).
+- Loop guard: target must not be the dispatcher (deterministic, unambiguous
+  signal). Only dispatch threads have the tools, so a dispatch chain requires
+  a dispatch target — allowed, but self-dispatch is rejected.
+
+** Completion wake
+
+- Dispatch registry: a sidecar in the dispatcher's thread directory
+  (=dispatch.json= or one file per key): =dispatch_key= →
+  ={target_tid, target_run_id, created_at}=. The registry belongs to the
+  dispatcher (the thing woken); the target's run only carries =dispatch_key=.
+- The target's dispatched turn run reaches a terminal state → the wake hook
+  checks whether that run has a dispatch record → creates a wake run on the
+  dispatcher: =origin="dispatch-completion"=,
+  =dispatch_key=f"dispatch-completion:{run.id}"=,
+  =work_id=f"dispatch-completion:{run.work_id}"= — the same shape as
+  =_complete_child_handoff=.
+- Wake text: task ID, agent, status (the task-completion shape). The
+  dispatcher calls =read_thread_response= for the content.
+- Caller audit: the wake fires only from the turn-terminal path of a run that
+  carries a dispatch record. Every terminal-transition site of a dispatched
+  turn run (ready exit, error, timeout, cancel) must be enumerated; the
+  =dispatch-completion= =dispatch_key= makes the wake idempotent. A turn run
+  with no dispatch record never wakes anyone (negative test).
+
+** Entry
+
+How a dispatch thread comes to exist. Options:
+
+- (a) =assistant= form field on the two existing creation routes
+  (=POST /threads=, =POST /threads/with-message=), default =general-agent=.
+  Additive: =create_thread_with_message_core= threads =assistant_id= into
+  =_create_run=. The web UI's new-thread form can gain a control, or stay
+  API-only. No new route, no new concept. The single-purpose-endpoint rule
+  does not bite: =POST /threads= is already a create endpoint and the field
+  is a create-time parameter, not a read endpoint firing a side effect.
+- (b) A dedicated route (=POST /threads/dispatch=). Cleanest separation, a
+  UI button; cost is a new route plus the same core threading — more surface
+  for the same capability.
+- (c) A fixed dispatch thread (one per user; the phone/main chat IS the
+  dispatch thread). No creation UI at all; cost is "which thread is the
+  dispatcher" becoming state, against the assistant_id-lives-on-the-run
+  principle. Really an emacsos UI question: the phone's main conversation
+  points at a dispatch thread.
+- (d) Defer the web entry entirely: the eval milestone needs none (evals
+  drive the agent directly); the entry lands with the emacsos UI work.
+
+Settled: (a) as the mechanism, (d) for timing — no UI control until the
+emacsos milestone. The user sees exactly one dispatch thread; that is a
+UI-layer invariant, and the mechanism stays flexible (multiple dispatch
+threads are representable; the UI never offers a way to make a second one).
+(c) is the emacsos-side decision to settle then. (b) only if (a)'s field
+ever grows teeth.
+
+** Skills
+
+- New /dispatch guidance skill/: the handoff bias — when to reuse a thread
+  vs create one; picking the repo (best-fit domain from the injected set,
+  ask when ambiguous); self-contained briefs (the target gets no parent
+  history: outcome, inputs, constraints, verify, return); wake handling
+  (same rules as task-completion: check before acting, never restart a
+  completed task, preserve sibling results); when to read a response vs
+  answer directly.
+- =maintain-thread-state= (supervision state: what was dispatched, what came
+  back) and =grounding=.
+- The built-in route (dev, git-sync, …) comes along as the safety floor.
+- Not =complex-request= / =orchestrate-repeated-work=: those are
+  =start_async_task= workflows; the dispatch agent has no async-task tools.
+
+* Invariants and tests
+
+- =dispatch_key= idempotency: a retried dispatch returns the same run
+  (existing RunService behavior; assert it holds for dispatch runs).
+- A turn run cannot have parent fields (existing; assert it stays).
+- The wake fires exactly once per dispatch; =dispatch-completion= key dedupes.
+- Interleaving (stateful-feature rule): the dispatch record is written before
+  the target's run is created, and the wake hook reads the registry after the
+  target's terminal write — one deterministic test injects a newer event
+  between read and write for each pair.
+- Negative: a turn run with no dispatch record never wakes; a non-target
+  caller does not fire the wake; self-dispatch is rejected.
+- Exact bound tool set (mechanical test, receptionist precedent): the
+  dispatch agent binds the dispatch family and no async-task tools.
+- Full suite locally before push (no red CI).
+
+* Eval plan (milestone 1)
+
+=edd/eval/test_dispatch_agent.py=, following the =test_receptionist.py=
+pattern: fixture thread dirs + a live dispatch agent + injected dispatch
+callbacks, asserting on the observable routing effect (which tool the model
+called, which callback fired with what args), not prose. Real-LLM (small
+model); one file at a time on the deploy venv; confirm production is not on
+the single LLM slot first.
+
+Contract scenarios:
+- work that fits an existing thread → dispatched to the right one (yield
+  without reading a menu when intent is clear)
+- nothing fits → =new_thread= with the right domain; asks the domain when
+  missing
+- fan-out: N independent outcomes → N =dispatch_thread= calls, each brief
+  self-contained (no shorthand, no assumed parent history)
+- ambiguous selector → surfaces candidates instead of guessing
+- read a thread's response → report to the user; no fabrication of content
+  (what it cannot see it must not narrate)
+- handoff bias: a request it could do itself → hands off; a trivial one-shot
+  question → no thread spawned
+- output shape
+
+Second file (after the wake machinery exists): e2e wake scenarios,
+=test_async_subagents.py= style — real runs, real =dispatch-completion= wake,
+dispatcher reads and reports.
+
+* Forks
+
+All settled: wake payload (notification-only + read tool), new-thread target
+(general-agent worker, dispatcher picks the repo, engine deepagents), eval
+layering (routing file first, wake e2e after), entry point (assistant form
+field + deferred to the emacsos milestone, single-dispatch-thread invariant
+UI-enforced).
+
+Next artifact: =edd/eval/test_dispatch_agent.py= (written; red until
+=assist/dispatch.py= exists), then the implementation.
+
+* Deferred
+
+- emacsos UI (the phone's dispatch conversation).
+- "Main" absorption: the dispatch agent as the head conversation.
+- The hidden-specialist family (=start_async_task=) on the dispatch agent.
+- Voice migration from the receptionist to the dispatch agent.
