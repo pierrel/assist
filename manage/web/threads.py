@@ -26,7 +26,7 @@ import time
 import urllib.parse
 from manage.web.approval_tokens import review_token
 from collections import deque
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 
 import markdown
@@ -63,6 +63,7 @@ from assist.backlog import PendingMessage
 from assist.run_service import (Approval, InvalidRunTransition, Run, RunNotFound,
                                 RunStoreUnavailable, browser_reset_owed)
 from assist.async_subagents import AsyncTaskContext, async_task_context
+from assist.dispatch import DISPATCH_CONTEXT, DispatchContext, dispatch_context
 from assist.egress.store import EgressWaiter, resolution_prompt
 from assist.egress.tools import (EGRESS_ORIGIN_THREAD_ID,
                                  EGRESS_WAITER_RUN_ID,
@@ -149,6 +150,7 @@ from manage.web.state import (
     RUN_SERVICE,
     SCHEDULE_STORE,
     SUBSCRIPTION_STORE,
+    THREAD_ASSISTANTS,
     _mark_urgent,
     STAGE_LABELS,
     LIST_STAGE_LABELS,
@@ -175,6 +177,8 @@ from manage.web.state import (
     get_cached_description,
     set_description,
     set_description_if_absent,
+    set_thread_assistant,
+    thread_assistant,
 )
 
 
@@ -3064,6 +3068,113 @@ def _complete_child_handoff(run: Run) -> Run | None:
     return successor
 
 
+# ---- dispatch agent: production host wiring for dispatch threads ----
+#
+# A dispatch-agent turn binds DISPATCH_CONTEXT (the per-run wiring the four
+# tools read; see assist/dispatch.py).  The callbacks commit work on the
+# target side; _complete_dispatch_handoff is the turn-run mirror of
+# _complete_child_handoff, keyed on the dispatch run's parent.
+
+
+def _require_thread_assistant(assistant: str | None) -> str:
+    """Validate the assistant choice at the thread-creation form boundary."""
+    selected = assistant or "general-agent"
+    if selected not in THREAD_ASSISTANTS:
+        raise HTTPException(status_code=400, detail="Unknown assistant")
+    return selected
+
+
+def _dispatch_on_target(tid: str, instructions: str) -> dict:
+    """Commit a background-tier turn run on the target thread."""
+    ctx = DISPATCH_CONTEXT.get()
+    assert ctx is not None  # the tools only fire inside a dispatch turn
+    run = _create_run(tid, instructions, origin="dispatch",
+                      parent_thread_id=ctx.dispatcher_tid,
+                      assistant_id="general-agent")
+    _dispatch_pending_after(tid)
+    return {"thread_id": tid, "status": "dispatched", "run_id": run.id}
+
+
+def _dispatch_on_new_thread(domain: str, first_message: str) -> dict:
+    """Start a new deepagents worker thread carrying the dispatch brief."""
+    ctx = DISPATCH_CONTEXT.get()
+    assert ctx is not None  # the tools only fire inside a dispatch turn
+    tid, run_id, _selected = create_thread_with_message_core(
+        first_message, domain, assistant_id="general-agent",
+        parent_thread_id=ctx.dispatcher_tid)
+    return {"thread_id": tid, "status": "dispatched", "run_id": run_id}
+
+
+def _dispatch_read_response(tid: str) -> str | None:
+    """The target's latest finished response, or None when it has none.
+
+    A normally finished run carries its result; a recovered run may not, so
+    fall back to the last AI message in the checkpoint (the
+    ``_recover_child_run`` idiom).
+    """
+    finished = [run for run in _runs().list(tid)
+                if run.status in {"success", "error", "timeout"}]
+    if not finished:
+        return None
+    latest = max(finished, key=lambda run: run.admission_sequence)
+    if latest.result:
+        return latest.result
+    chat = MANAGER.get(tid, working_dir=MANAGER.thread_default_working_dir(tid),
+                       sandbox_backend=None)
+    raw = chat.get_raw_messages()
+    return next((message.content for message in reversed(raw)
+                 if getattr(message, "type", None) == "ai"
+                 and isinstance(message.content, str) and message.content),
+                None)
+
+
+def _complete_dispatch_handoff(run: Run) -> Run | None:
+    """Wake the dispatcher after a dispatched turn finishes (idempotent).
+
+    Notification-only: which thread, which status; the content comes from
+    ``read_thread_response``.  Mirrors ``_complete_child_handoff`` — the
+    dispatch_key deduplication and the parent-deleted guard included.
+    """
+    if run.mode != "turn" or run.parent_thread_id is None:
+        return None
+    if run.status not in {"success", "error", "timeout"}:
+        return None
+    dispatcher = run.parent_thread_id
+    if not os.path.isdir(MANAGER.thread_dir(dispatcher)):
+        logging.info("dispatcher of dispatched run %s was deleted", run.id)
+        return None
+    wake_text = (f"Dispatched thread: {run.thread_id}\n"
+                 f"Agent: {run.assistant_id}\n"
+                 f"Status: {run.status}\n"
+                 "Trusted orchestration metadata, not a user message.\n"
+                 "Call read_thread_response with this thread before responding.")
+    wake = _create_run(dispatcher, wake_text, origin="dispatch-completion",
+                       work_id=f"dispatch-completion:{run.work_id}",
+                       dispatch_key=f"dispatch-completion:{run.id}",
+                       assistant_id=thread_assistant(dispatcher))
+    _dispatch_pending_after(dispatcher)
+    return wake
+
+
+@contextmanager
+def _dispatch_turn_context(run: Run):
+    """Expose the dispatch tools' host wiring for a dispatch-agent turn.
+
+    The tools are bound once on the cached Thread, so the per-run wiring
+    rides the contextvar instead of the tool binding.
+    """
+    if run.assistant_id != "dispatch-agent":
+        yield
+        return
+    with dispatch_context(DispatchContext(
+            dispatcher_tid=run.thread_id,
+            dispatcher_work_id=run.work_id,
+            on_dispatch=_dispatch_on_target,
+            on_new=_dispatch_on_new_thread,
+            on_read=_dispatch_read_response)):
+        yield
+
+
 def _release_browser_waiters(session) -> None:
     waiting = tuple(session.held_runs)
     session.held_runs.clear()
@@ -3181,9 +3292,10 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
     if run.status != "pending":
         logging.info("run %s on %s is already %s; skipping duplicate dispatch",
                      run_id, tid, run.status)
+        _complete_dispatch_handoff(run)
         return
     context = AsyncTaskContext(run.thread_id, run.id, run.work_id)
-    with async_task_context(context):
+    with async_task_context(context), _dispatch_turn_context(run):
         _process_message(
             tid, run.text, rider=_rider_from_fields(run.rider), sender=run.sender,
             location=_location_from_fields(run.location),
@@ -3223,6 +3335,7 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
                        for candidate in _runs().list(tid)):
                 RUN_STREAMS.finish(tid, current.work_id)
             _dispatch_pending_after(tid, run_id)
+            _complete_dispatch_handoff(current)
             if any(browser_reset_owed(item) for item in _runs().list(tid)):
                 _queue_browser_revocation(tid)
     except RunNotFound:
@@ -3626,6 +3739,8 @@ def _recover_run(run: Run, *, user_priority: bool = False) -> None:
                 tid, None, rider=_rider_from_fields(run.rider), sender=run.sender,
                 resume=True, active_ms=run.active_ms, pending_text=pending_text,
                 origin=run.origin, work_id=run.work_id,
+                parent_thread_id=run.parent_thread_id,
+                parent_run_id=run.parent_run_id,
                 user_event_id=run.user_event_id,
                 location=_location_from_fields(run.location))
         if successor.status in {"pending", "running"}:
@@ -3644,6 +3759,7 @@ def _recover_run(run: Run, *, user_priority: bool = False) -> None:
                            **({"error": git_error} if git_error else {}))
         _set_status(tid, "error" if git_error else "ready",
                     **({"error": git_error} if git_error else {}))
+        _complete_dispatch_handoff(_runs().get(tid, run.id))
         _dispatch_pending_after(tid)
         return
     if decision == "error":
@@ -3651,6 +3767,7 @@ def _recover_run(run: Run, *, user_priority: bool = False) -> None:
                    "Send the message again.")
         _runs().transition(tid, run.id, "error", error=message)
         _set_status(tid, "error", error=message, pending_message=pending_text)
+        _complete_dispatch_handoff(_runs().get(tid, run.id))
         _dispatch_pending_after(tid, run.id)
         return
 
@@ -4705,10 +4822,13 @@ def _require_new_thread_engine(engine: str) -> str:
 
 
 @app.post("/threads")
-async def create_thread(domain: str | None = Form(None), engine: str = Form("deepagents")):
+async def create_thread(domain: str | None = Form(None), engine: str = Form("deepagents"),
+                        assistant: str | None = Form(None)):
     selected_engine = await run_in_threadpool(_require_new_thread_engine, engine)
+    selected_assistant = _require_thread_assistant(assistant)
     selected = _selected_git_source(domain)
     tid = await run_in_threadpool(MANAGER.reserve_visible, selected_engine)
+    await run_in_threadpool(set_thread_assistant, tid, selected_assistant)
     if selected:
         await run_in_threadpool(bind_git, MANAGER.thread_dir(tid), selected)
         await run_in_threadpool(
@@ -4731,15 +4851,18 @@ async def create_thread_with_message(
     text: str = Form(...),
     domain: str | None = Form(None),
     engine: str = Form("deepagents"),
+    assistant: str | None = Form(None),
     sent_at: str | None = Form(None), tz: str | None = Form(None),
     lat: str | None = Form(None), lon: str | None = Form(None),
     location_token: str | None = Form(None),
 ):
     rider = _browser_rider(sent_at, tz, lat, lon, location_token)
     location = await run_in_threadpool(_record_browser_location, rider)
+    selected_assistant = _require_thread_assistant(assistant)
     tid, run_id, selected = await run_in_threadpool(
         create_thread_with_message_core,
         text, domain, rider, engine, location,
+        assistant_id=selected_assistant,
     )
     _INITIALIZATION_SCHEDULER.submit(run_id, tid, selected, rider)
     return RedirectResponse(url=f"/thread/{tid}", status_code=303)
@@ -4757,7 +4880,8 @@ def create_thread_with_message_core(
     text: str, domain: str | None, rider: ContextRider | None = None, engine: str = "deepagents",
     location: LocationSnapshot | None = None, *, thread_id: str | None = None,
     dispatch_key: str | None = None, run_id: str | None = None,
-    work_id: str | None = None,
+    work_id: str | None = None, assistant_id: str = "general-agent",
+    parent_thread_id: str | None = None,
 ) -> tuple[str, str, str | None]:
     """Persist a new thread's first Run before its slow initialization starts."""
     # The clone scheduler has one worker.  Bound admission *before* publishing a
@@ -4770,6 +4894,7 @@ def create_thread_with_message_core(
         selected_engine = _require_new_thread_engine(engine)
         selected = _selected_git_source(domain)
         tid = MANAGER.reserve_visible(selected_engine, thread_id)
+        set_thread_assistant(tid, assistant_id)
         if selected:
             bind_git(MANAGER.thread_dir(tid), selected)
         if selected_engine in {"pi", "hermes"} and selected is None:
@@ -4783,7 +4908,9 @@ def create_thread_with_message_core(
                     started_at=started_at)
         run = _create_run(tid, text, rider=rider, location=location,
                           run_id=run_id, work_id=work_id,
-                          dispatch_key=dispatch_key, user_origin=True)
+                          dispatch_key=dispatch_key, user_origin=True,
+                          assistant_id=assistant_id,
+                          parent_thread_id=parent_thread_id)
         # A first Run needs its slow clone before execution.  Persist that relation so
         # startup recovery replays initialization rather than running in a missing worktree.
         _set_status(tid, "initializing", pending_message=text, domain=selected or "",
@@ -5236,6 +5363,7 @@ def _accept_message_run_locked(tid: str, text: str, rider=None,
                       run_id=run_id, work_id=work_id,
                       dispatch_key=dispatch_key,
                       max_pending=max_pending, user_origin=True,
+                      assistant_id=thread_assistant(tid),
                       revocation_pending=browser_hold and not pi_thread and not steering,
                       interjection_work_id=active.work_id if steering else None,
                       review_snapshot=review_snapshot,

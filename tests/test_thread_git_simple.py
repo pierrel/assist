@@ -132,7 +132,7 @@ def test_empty_web_thread_publishes_its_configured_branch(
     monkeypatch.setattr(threads, "DOMAINS", [str(source)])
     monkeypatch.setenv("ASSIST_DOMAINS", str(source))
     monkeypatch.setattr(BrowserManager, "confirm_owner_stopped", lambda *args, **kwargs: False)
-    response = asyncio.run(threads.create_thread(str(source), "deepagents"))
+    response = asyncio.run(threads.create_thread(str(source), "deepagents", None))
     tid = response.headers["location"].removeprefix("/thread/")
     worktree = threads.MANAGER.thread_default_working_dir(tid)
     branch, revision = identity(worktree)

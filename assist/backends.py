@@ -139,6 +139,8 @@ MAIN_GUIDANCE_SKILLS_DIR = os.path.join(
     os.path.dirname(__file__), "main_guidance_skills")
 CALLER_SKILLS_ROUTE = "/caller-skills/"
 CALLER_SKILLS_DIR = os.path.join(os.path.dirname(__file__), "caller_skills")
+DISPATCH_SKILLS_ROUTE = "/dispatch-skills/"
+DISPATCH_SKILLS_DIR = os.path.join(os.path.dirname(__file__), "dispatch_skills")
 
 
 class ReadOnlyFilesystemBackend(FilesystemBackend):

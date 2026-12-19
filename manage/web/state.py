@@ -56,7 +56,7 @@ from assist.geo.tools import geo_tools
 from manage.web.drain import RUN_GATE
 from assist.thread_manager import (
     ThreadManager, set_web_tools, set_web_triage_tools, set_web_interrupt_on,
-    set_web_triage_interrupt_on)
+    set_web_triage_interrupt_on, set_web_domains)
 from assist.thread_engine import read_thread_engine
 from assist.pi_preview import NativePreviewPolicy, PiPreviewPolicy
 from assist.location import LocationStore, get_location
@@ -225,6 +225,7 @@ set_web_interrupt_on({**EMAIL_INTERRUPT_ON, **GMAIL_INTERRUPT_ON})
 set_web_triage_interrupt_on(REPLY_INTERRUPT_ON)
 _raw = os.getenv("ASSIST_DOMAINS", "")
 DOMAINS: list[str] = [d.strip() for d in _raw.split(",") if d.strip()]
+set_web_domains(DOMAINS)
 DESCRIPTION_CACHE: Dict[str, str] = {}
 DESCRIPTION_LOCK = threading.Lock()
 DOMAIN_MANAGERS: Dict[str, DomainManager] = {}  # tid -> DomainManager
@@ -823,6 +824,32 @@ def _write_description(tid: str, description: str) -> None:
     _atomic_write(os.path.join(MANAGER.thread_dir(tid), "description.txt"), description,
                   create_parent=False)
     DESCRIPTION_CACHE[tid] = description
+
+
+THREAD_ASSISTANTS = ("general-agent", "dispatch-agent")
+
+
+def set_thread_assistant(tid: str, assistant: str) -> None:
+    """Stamp a thread's assistant identity once, at creation.
+
+    Immutable by construction: a thread never changes assistant later, and
+    the single-dispatch-thread invariant is enforced at the UI layer.
+    """
+    _atomic_write(os.path.join(MANAGER.thread_dir(tid), "assistant.txt"),
+                  assistant, create_parent=False)
+
+
+def thread_assistant(tid: str) -> str:
+    """The thread's assistant; ``general-agent`` when unstamped or unknown.
+
+    A missing or unreadable sidecar is the ordinary no-assistant thread.
+    """
+    try:
+        with open(os.path.join(MANAGER.thread_dir(tid), "assistant.txt")) as f:
+            value = f.read().strip()
+    except OSError:
+        return "general-agent"
+    return value if value in THREAD_ASSISTANTS else "general-agent"
 
 
 def _recover_interrupted_threads() -> None:
