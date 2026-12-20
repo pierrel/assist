@@ -14,6 +14,11 @@ diagram and code owners.
 
 ## Current Capabilities
 
+Phone dictation accepts bounded 30-second PCM windows and returns native word
+and segment timing. The phone can trim confirmed audio during a five-minute
+hold instead of retaining or repeatedly decoding the entire session. The route
+uses local CPU speech only and creates no agent turn.
+
 Assist combines several pieces that are uncommon in off-the-shelf agent
 frameworks, tuned specifically to run well against small local models
 where reliability is harder than with frontier APIs.

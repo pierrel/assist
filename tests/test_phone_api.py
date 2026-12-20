@@ -41,6 +41,54 @@ def _auth() -> dict[str, str]:
     return {"Authorization": "Bearer phone-test-token"}
 
 
+def test_dictation_uses_existing_phone_auth(monkeypatch):
+    from manage.voice import dictation
+    monkeypatch.setattr(dictation, "_transcribe", lambda pcm: {"text": "Synthetic speech", "words": [[0, .1, "Synthetic speech"]], "segment_ends": [.1]})
+    client = _client(monkeypatch)
+    headers = {"Content-Type": "audio/pcm"}
+    assert client.post("/api/v1/phone/dictation", content=b"xx", headers=headers).status_code == 401
+    response = client.post("/api/v1/phone/dictation", content=b"xx",
+                           headers={**headers, **_auth()})
+    assert response.json() == {"text": "Synthetic speech", "words": [[0, .1, "Synthetic speech"]], "segment_ends": [.1]}
+
+
+def test_dictation_auth_and_decode_progress_with_shared_worker_pool_full(monkeypatch):
+    import httpx
+    from manage.voice import dictation
+    monkeypatch.setenv(phone_api.PHONE_API_TOKEN_ENV, "phone-test-token")
+    monkeypatch.setattr(dictation, "_transcribe", lambda pcm: {"text": "Synthetic speech"})
+
+    async def exercise():
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        previous = limiter.total_tokens
+        limiter.total_tokens = 1
+        release = threading.Event()
+        occupied = anyio.Event()
+        def hold_worker():
+            anyio.from_thread.run_sync(occupied.set)
+            release.wait(5)
+        try:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(anyio.to_thread.run_sync, hold_worker)
+                await occupied.wait()
+                try:
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                                 base_url="https://test") as client:
+                        with anyio.fail_after(1):
+                            denied = await client.post("/api/v1/phone/dictation", content=b"xx",
+                                                       headers={"Content-Type": "audio/pcm"})
+                            assert denied.status_code == 401
+                            response = await client.post("/api/v1/phone/dictation", content=b"xx",
+                                headers={"Content-Type": "audio/pcm", **_auth()})
+                            assert response.json() == {"text": "Synthetic speech"}
+                finally:
+                    release.set()
+        finally:
+            release.set()
+            limiter.total_tokens = previous
+    anyio.run(exercise)
+
+
 def _thread_environment(tmp_path, monkeypatch, messages):
     thread_dir = tmp_path / "thread-a"
     workspace = thread_dir / "workspace"

@@ -30,8 +30,10 @@ digraph Assist {
   C25 [label="C25  Native host adapter\nretained invocation · model park/drain"];
   C24 [label="C24  Native provider relay\nRun + queue + exact-generation fence"];
   C26 [label="C26  Native Hermes in C10\npinned runtime · joined children", fillcolor="#fff0df"];
+  C27 [label="C27  Local CPU speech\nbounded phone PCM · one off-loop decode"];
 
   C1a -> C2 [label="HTTP requests"];
+  C2 -> C27 [label="authenticated phone dictation\nno agent Run", dir=both];
   C2 -> C3 [label="admit before dispatch"];
   C3 -> C4 [label="Run ID wakes / fairness state reads", dir=both];
   C4 -> C5 [label="claim + execute Run"];
