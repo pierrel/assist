@@ -230,9 +230,8 @@ def create_dispatch_agent(tools, domains, *, model=None, checkpointer=None,
     from deepagents import create_deep_agent
     from langgraph.checkpoint.memory import InMemorySaver
 
-    from assist.agent import (_create_standard_backend, _egress_skills_middleware,
-                              _execution_egress, _make_retry_middleware,
-                              _tool_name)
+    from assist.agent import (_create_standard_backend, _execution_egress,
+                              _make_retry_middleware, _tool_name)
     from assist.backends import (DISPATCH_SKILLS_DIR, DISPATCH_SKILLS_ROUTE,
                                  SKILLS_DIR, SKILLS_ROUTE, STATEFUL_PATHS,
                                  create_bundled_skills_backend,
@@ -268,6 +267,11 @@ def create_dispatch_agent(tools, domains, *, model=None, checkpointer=None,
 
     egress_tools = _execution_egress(backend)
     skill_tools = list(tools) + list(egress_tools)
+    # One skills middleware for the whole stack: its sources already include
+    # SKILLS_ROUTE (so the egress skill is in the catalog) and its tool
+    # definitions already include the egress tools.  A second, egress-specific
+    # middleware would be a second SmallModelSkillsMiddleware and trip
+    # create_agent's duplicate-instance assertion.
     skills_mw = SmallModelSkillsMiddleware(
         backend=backend,
         sources=[DISPATCH_SKILLS_ROUTE, SKILLS_ROUTE],
@@ -276,7 +280,6 @@ def create_dispatch_agent(tools, domains, *, model=None, checkpointer=None,
         registered_tools=[_tool_name(t) for t in skill_tools],
         tool_definitions=skill_tools,
     )
-    egress_mw = _egress_skills_middleware(backend, egress_tools)
 
     agent = create_deep_agent(
         model=model,
@@ -296,7 +299,6 @@ def create_dispatch_agent(tools, domains, *, model=None, checkpointer=None,
             EmptyResponseRecoveryMiddleware(),
             ExecutionLimitMiddleware(),
             skills_mw,
-            *([egress_mw] if egress_mw else []),
             ModelLoggingMiddleware("dispatch-agent"),
         ],
     )
