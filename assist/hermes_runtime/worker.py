@@ -355,6 +355,15 @@ def main(request_path: str) -> None:
                 fallback_model={},
                 session_id=session_id, session_db=database,
                 enabled_toolsets=request["toolsets"], quiet_mode=True, cwd="/workspace")
+        if "qwen4" in request["model"].lower():
+            from hermes_constants import resolve_reasoning_config
+            from hermes_cli.config import load_config_readonly
+
+            # Direct construction skips the CLI's profile reasoning resolver.
+            # Qwen4 rejects the custom provider's unset default of medium.
+            agent.reasoning_config = resolve_reasoning_config(load_config_readonly(), request["model"])
+            if agent.reasoning_config is None:
+                agent.reasoning_config = {"enabled": True, "effort": "high"}
         steering = _Steering(agent, request.get("work_id"))
         try:
             result = agent.run_conversation(request["prompt"], conversation_history=history,
