@@ -1436,6 +1436,32 @@ async def acknowledge_phone_notification(tid: str, notification_id: str) -> dict
     return await anyio.to_thread.run_sync(acknowledge)
 
 
+@router.post("/threads/{tid}/secrets")
+async def enter_secret(tid: str, request: Request) -> dict[str, Any]:
+    """Accept private entry without echoing validation inputs or creating a Run."""
+    from assist import ephemeral_secrets
+    directory = await anyio.to_thread.run_sync(_thread_dir, tid)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > ephemeral_secrets.MAX_BYTES * 6 + 64:
+            raise HTTPException(status_code=413, detail="Secret request is too large")
+        body.extend(chunk)
+    try:
+        value = json.loads(body)
+        if (not isinstance(value, dict) or set(value) != {"secret"}
+                or not isinstance(value["secret"], str)):
+            raise ValueError
+        value["secret"].encode("utf-8")
+    except (ValueError, UnicodeError):
+        raise HTTPException(status_code=422, detail="Expected a secret text value") from None
+    try:
+        return await anyio.to_thread.run_sync(ephemeral_secrets.put, directory, value["secret"])
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    except (OSError, subprocess.SubprocessError):
+        raise HTTPException(status_code=503, detail="Temporary secret entry unavailable; no secret path was issued") from None
+
+
 @router.get("/threads")
 async def list_threads() -> dict[str, Any]:
     return await anyio.to_thread.run_sync(_list_threads)

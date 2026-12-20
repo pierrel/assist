@@ -821,6 +821,13 @@ class SandboxManager:
                     "mode": "rw",
                 }
 
+            if thread_scope is not None and not readonly_workspace:
+                from assist.ephemeral_secrets import directory as secret_directory
+                secret_dir = secret_directory(os.path.join(*thread_scope))
+                if os.stat(secret_dir).st_uid != st.st_uid:
+                    raise RuntimeError("secret directory must be owned by the sandbox user")
+                volumes[str(secret_dir)] = {"bind": "/secrets", "mode": "ro"}
+
             if hermes_control_dir is not None:
                 volumes[hermes_control_dir] = {"bind": "/run/assist-hermes", "mode": "ro"}
             browser_options = {}
@@ -892,7 +899,8 @@ class SandboxManager:
                 raise
             from assist.sandbox import DockerSandboxBackend
             return DockerSandboxBackend(
-                container, native_agent_dir=agent_dir is not None)
+                container, native_agent_dir=agent_dir is not None,
+                native_secrets=thread_scope is not None and not readonly_workspace)
         except DockerException as e:
             logger.warning("Docker sandbox unavailable: %s", e)
             return None

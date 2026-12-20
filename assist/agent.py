@@ -430,6 +430,10 @@ def create_agent(model: BaseChatModel,
         extra_routes.setdefault(
             MAIN_SKILLS_ROUTE, create_skills_backend(MAIN_SKILLS_DIR))
     if sandbox_backend is None and agent_dir is not None:
+        from assist.ephemeral_secrets import path_for_thread
+        from assist.backends import ReadOnlyFilesystemBackend
+        extra_routes["/secrets/"] = ReadOnlyFilesystemBackend(
+            root_dir=str(path_for_thread(os.path.dirname(agent_dir))), virtual_mode=True)
         extra_routes["/agent/"] = _EmptyFileRecoveryFilesystemBackend(
             root_dir=agent_dir, virtual_mode=True)
     if scratch_dir is not None and sandbox_backend is None:

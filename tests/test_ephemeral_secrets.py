@@ -1,0 +1,106 @@
+"""Synthetic entry boundaries; live tmpfs/timer proof is separate from unit fixtures."""
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from assist import ephemeral_secrets as secrets
+from assist.sandbox import DockerSandboxBackend
+from manage.web import phone_api
+from manage.web.app import app
+
+
+@pytest.fixture
+def entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(secrets, 'directory', lambda _: tmp_path)
+    monkeypatch.setenv(phone_api.PHONE_API_TOKEN_ENV, 'synthetic-token')
+    monkeypatch.setattr(phone_api, '_thread_dir', lambda _: str(tmp_path))
+    return TestClient(app), tmp_path
+
+
+def test_entry_requires_auth_before_lookup(entry, monkeypatch):
+    client, folder = entry
+    monkeypatch.setattr(phone_api, '_thread_dir', lambda _: pytest.fail('lookup before auth'))
+    response = client.post('/api/v1/phone/threads/test/secrets', json={'secret': 'synthetic'})
+    assert response.status_code == 401
+    assert response.headers['cache-control'] == 'no-store'
+    assert not list(folder.iterdir())
+
+
+@pytest.mark.parametrize('value', [ {'secret': {'private': 'synthetic-marker'}},
+    {'secret': 'synthetic-marker', 'extra': True}, {'secret': '\ud800'}, {},
+    {'secret': ''}, {'secret': 'synthetic-marker' * 2000}])
+def test_invalid_input_never_echoes_plaintext(entry, value):
+    client, folder = entry
+    response = client.post('/api/v1/phone/threads/test/secrets',
+        headers={'Authorization': 'Bearer synthetic-token'}, content=json.dumps(value))
+    assert response.status_code in (413, 422)
+    assert 'synthetic-marker' not in response.text
+    assert not list(folder.iterdir())
+
+
+def test_success_arms_before_plaintext_and_returns_no_value(entry, monkeypatch, caplog):
+    client, folder = entry
+    def arm(path, deadline):
+        assert path.read_bytes() == b''
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert deadline > secrets.time.time()
+    monkeypatch.setattr(secrets, '_arm_expiry', arm)
+    response = client.post('/api/v1/phone/threads/test/secrets',
+        headers={'Authorization': 'Bearer synthetic-token'}, json={'secret': 'synthetic-marker'})
+    assert response.status_code == 200
+    issued = response.json()
+    assert set(issued) == {'path', 'expires_at'}
+    assert (folder / Path(issued['path']).name).read_text() == 'synthetic-marker'
+    assert 'synthetic-marker' not in response.text + caplog.text
+
+
+def test_expiry_between_arming_and_write_cannot_recreate_path(entry, monkeypatch):
+    _, folder = entry
+    monkeypatch.setattr(secrets, '_arm_expiry', lambda path, deadline: path.unlink())
+    with pytest.raises(ValueError, match='expired'):
+        secrets.put('test', 'synthetic-marker')
+    assert not list(folder.iterdir())
+
+
+def test_timer_failure_cleans_empty_file_without_plaintext(entry, monkeypatch):
+    client, folder = entry
+    def unavailable(path, deadline):
+        assert path.read_bytes() == b''
+        raise subprocess.CalledProcessError(1, ['synthetic'])
+    monkeypatch.setattr(secrets, '_arm_expiry', unavailable)
+    response = client.post('/api/v1/phone/threads/test/secrets',
+        headers={'Authorization': 'Bearer synthetic-token'}, json={'secret': 'synthetic-marker'})
+    assert response.status_code == 503
+    assert 'synthetic-marker' not in response.text
+    assert not list(folder.iterdir())
+
+
+def test_entry_capacity_is_bounded(entry, monkeypatch):
+    _, folder = entry
+    for index in range(secrets.MAX_FILES):
+        (folder / str(index)).touch()
+    monkeypatch.setattr(secrets, '_arm_expiry', lambda *_: pytest.fail('timer at capacity'))
+    with pytest.raises(ValueError, match='full'):
+        secrets.put('test', 'synthetic-marker')
+    assert len(list(folder.iterdir())) == secrets.MAX_FILES
+
+
+def test_secret_mount_path_is_exact_and_optional():
+    mounted = DockerSandboxBackend(None, native_secrets=True)
+    unmounted = DockerSandboxBackend(None)
+    assert mounted._resolve('/secrets/id') == '/secrets/id'
+    assert mounted._resolve('/secrets2/id') == '/workspace/secrets2/id'
+    assert unmounted._resolve('/secrets/id') == '/workspace/secrets/id'
+
+
+def test_timer_uses_absolute_deadline_and_no_value_in_argv(monkeypatch):
+    calls = []
+    monkeypatch.setattr(secrets.subprocess, 'run', lambda *a, **k: calls.append((a, k)))
+    secrets._arm_expiry(Path('/dev/shm/synthetic'), 1800000000)
+    args, kwargs = calls[0]
+    assert any(arg.startswith('--on-calendar=') for arg in args[0])
+    assert '--timer-property=AccuracySec=1us' in args[0]
+    assert kwargs['timeout'] == 5

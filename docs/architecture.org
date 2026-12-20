@@ -21,6 +21,18 @@ Dashed arrows connect components to stored data. Arrow labels say what crosses
 each boundary. The numbered IDs are stable component names for discussing
 later changes.
 
+* Temporary secret entry
+
+Authenticated native clients submit bounded private text through
+=phone_api.enter_secret= to [[file:../assist/ephemeral_secrets.py][ephemeral_secrets.py]]. It writes
+only to per-thread tmpfs outside persistent thread state. The user timer manager
+owns expiry independently of the web worker. Ordinary sandbox setup mounts that
+thread's directory read-only at =/secrets=; the browser UID cannot traverse its
+0700 directory. Host-backed agents use a read-only file route but retain the
+host user's broader access. Secret values do not enter Runs automatically.
+GnuPG in the execution image supplies standard file encryption; no application
+ciphertext format, credential registry or new cryptographic primitive is added.
+
 * Component key
 
 The overview shows request admission and execution. The second view shows the
