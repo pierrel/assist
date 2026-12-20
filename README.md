@@ -1849,7 +1849,10 @@ Files are 0600 in private 0700 directories on Linux `/dev/shm`, outside Git,
 thread archives and backups. Each value is at most 16 KiB UTF-8, with up to
 16 outstanding files per thread. A five-minute absolute systemd user timer
 unlinks the original file even if the web worker exits. Entry fails if tmpfs
-or the user timer manager is unavailable. The user manager must stay running;
+or the user timer manager is unavailable. Ordinary turns continue without the
+optional mount. If an existing execution lacks that mount, entry is refused until
+that turn finishes and a later execution can mount it; no unreadable path is
+issued and the active execution is not restarted. The user manager must stay running;
 reboot clears tmpfs. Timer dispatch can be delayed under host load. Tmpfs can
 use swap. Expiry does not erase open file descriptors, copies, model context,
 conversation history, or tool output after the agent reads a value.

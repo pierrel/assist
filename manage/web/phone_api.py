@@ -1436,6 +1436,39 @@ async def acknowledge_phone_notification(tid: str, notification_id: str) -> dict
     return await anyio.to_thread.run_sync(acknowledge)
 
 
+def _put_secret(directory: str, value: str) -> dict[str, Any]:
+    """Issue a path only when retained managed generations can read its mount."""
+    from docker.errors import DockerException, NotFound
+    from assist import ephemeral_secrets
+    from assist.browser import authority
+    from assist.sandbox_manager import SandboxManager
+    root, tid = os.path.split(directory)
+    try:
+        # Creation takes these locks in the same order. Keep the generation
+        # fence through publication so a recovered mount cannot race startup.
+        with authority.generation_fence(root, tid, timeout=1):
+            with authority.fence(root, tid, timeout=1) as state:
+                if not state.covered:
+                    raise RuntimeError("managed generation coverage is unknown")
+                generations = list(state.lease["generations"]) if state.lease else []
+            expected = str(ephemeral_secrets.path_for_thread(directory))
+            client = SandboxManager._get_docker_client() if generations else None
+            for generation in generations:
+                try:
+                    container = client.containers.get(generation)
+                except NotFound:
+                    continue
+                if not any(mount.get("Destination") == "/secrets"
+                           and mount.get("Source") == expected
+                           and mount.get("RW") is False
+                           for mount in container.attrs.get("Mounts", [])):
+                    raise HTTPException(status_code=409, detail=
+                        "Current execution has no temporary secret mount; no secret path was issued. Wait for this turn to finish before entering a secret")
+            return ephemeral_secrets.put(directory, value)
+    except (OSError, RuntimeError, DockerException, subprocess.SubprocessError):
+        raise HTTPException(status_code=503, detail="Temporary secret entry unavailable; no secret path was issued") from None
+
+
 @router.post("/threads/{tid}/secrets")
 async def enter_secret(tid: str, request: Request) -> dict[str, Any]:
     """Accept private entry without echoing validation inputs or creating a Run."""
@@ -1455,7 +1488,7 @@ async def enter_secret(tid: str, request: Request) -> dict[str, Any]:
     except (ValueError, UnicodeError):
         raise HTTPException(status_code=422, detail="Expected a secret text value") from None
     try:
-        return await anyio.to_thread.run_sync(ephemeral_secrets.put, directory, value["secret"])
+        return await anyio.to_thread.run_sync(_put_secret, directory, value["secret"])
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
     except (OSError, subprocess.SubprocessError):
