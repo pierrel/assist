@@ -1830,5 +1830,41 @@ all fields and their text when editing. No date or century is inferred. Keep
 phone strings quoted and exact, such as `+12025550123`; national-form digit strings
 are also kept unchanged, without country-prefix guessing. Readable fields are
 available to all ordinary file tools in that repository thread; there is no
-per-contact isolation. Keep passwords and tokens in the secret store. Private Git
+per-contact isolation. Use temporary secret entry for passwords and tokens, and
+GnuPG encrypted files for retained private material. Private Git
 does not encrypt files, history, backups or a phone SD card.
+
+## Temporary secrets and GnuPG
+
+The authenticated phone API accepts `POST /api/v1/phone/threads/{tid}/secrets`
+with JSON `{"secret": "..."}`. Native EmacsOS masked entry uses this endpoint;
+it creates no chat message or model request. The response contains only a
+`/secrets/<random-id>` path and a UTC epoch `expires_at` deadline. Share the
+path in an ordinary message to authorize use. Trusted sandbox file tools and
+shell commands can read that thread's read-only `/secrets` mount. Host-backed
+threads have the equivalent file-tool route; host shell commands use the actual
+host path, and host fallback shares the host user's existing access privileges.
+
+Files are 0600 in private 0700 directories on Linux `/dev/shm`, outside Git,
+thread archives and backups. Each value is at most 16 KiB UTF-8, with up to
+16 outstanding files per thread. A five-minute absolute systemd user timer
+unlinks the original file even if the web worker exits. Entry fails if tmpfs
+or the user timer manager is unavailable. Ordinary turns continue without the
+optional mount. If an existing execution lacks that mount, entry is refused until
+that turn finishes and a later execution can mount it; no unreadable path is
+issued and the active execution is not restarted. The user manager must stay running;
+reboot clears tmpfs. Timer dispatch can be delayed under host load. Tmpfs can
+use swap. Expiry does not erase open file descriptors, copies, model context,
+conversation history, or tool output after the agent reads a value.
+
+The sandbox image includes standard GnuPG. To create a `.gpg` file, use the
+user's supplied public key and verified recipient fingerprint, for example:
+
+```sh
+gpg --batch --recipient '<recipient-fingerprint>' --output /workspace/private.gpg --encrypt /secrets/<id>
+```
+
+Use established GnuPG key management and file/descriptor input for private
+material; keep plaintext and passphrases out of command arguments and logs.
+Existing encrypted repository files and keys are left untouched. This feature
+does not migrate or decrypt an older repository credential store.

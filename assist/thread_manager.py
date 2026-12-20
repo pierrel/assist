@@ -345,7 +345,9 @@ class ThreadManager:
             configurable: dict | None = None,
             triage: bool = False,
             assistant_id: str = "general-agent",
-            browser_tools: tuple = ()) -> Thread:
+            browser_tools: tuple = (),
+            secret_thread_id: str | None = None) -> Thread:
+        """Build a thread; executor-supplied secret_thread_id shares its parent entry."""
         tdir = self.thread_dir(thread_id)
         if not os.path.isdir(tdir):
             raise FileNotFoundError(f"thread directory not found: {thread_id}, {tdir}")
@@ -357,21 +359,24 @@ class ThreadManager:
         tools = (_web_triage_tools if triage else
                  _web_tools + (browser_tools if assistant_id == "general-agent" else ()))
         interrupt_on = _web_triage_interrupt_on if triage else _web_interrupt_on
+        from assist.ephemeral_secrets import path_for_thread
+        secret_dir = (str(path_for_thread(self.thread_dir(secret_thread_id or thread_id)))
+                      if sandbox_backend is None else None)
         specialized = None
         if assistant_id == "context-agent":
             specialized = create_context_agent(
                 self.model, working_dir, self.checkpointer,
-                sandbox_backend=sandbox_backend)
+                sandbox_backend=sandbox_backend, secret_dir=secret_dir)
         elif assistant_id == "critique-agent":
             specialized = create_context_agent(
                 self.model, working_dir, self.checkpointer,
                 sandbox_backend=sandbox_backend,
-                prompt_template="deepagents/dev_critique.md.j2")
+                prompt_template="deepagents/dev_critique.md.j2", secret_dir=secret_dir)
         elif assistant_id == "research-agent":
             specialized = create_research_agent(
                 self.model, working_dir, self.checkpointer,
                 sandbox_backend=sandbox_backend,
-                thread_data_available=True)
+                thread_data_available=True, secret_dir=secret_dir)
         elif assistant_id not in {"general-agent", "delegate-agent"}:
             raise ValueError(f"unknown assistant: {assistant_id}")
         async_tools = (async_task_tools if assistant_id == "general-agent"
@@ -383,7 +388,7 @@ class ThreadManager:
                       sandbox_backend=sandbox_backend,
                       on_queue_state=on_queue_state,
                       thread_datastore_path=self.thread_datastore_path(thread_id),
-                      configurable=configurable)
+                      configurable=configurable, secret_dir=secret_dir)
         if specialized is not None:
             return Thread(working_dir, agent=specialized, **thread_kwargs)
         if assistant_id == "delegate-agent":
