@@ -41,6 +41,7 @@ from assist.backends import (
     create_sandbox_composite_backend,
     create_skills_backend,
     BundledSkillsBackend,
+    ReadOnlyFilesystemBackend,
 )
 from assist.checkpoint_rollback import invoke_with_rollback, RollbackRunnable
 from assist.research_cleanup import ReferencesCleanupRunnable
@@ -346,10 +347,14 @@ def create_agent(model: BaseChatModel,
                  *,
                  agent_dir: str | None = None,
                  scratch_dir: str | None = None,
+                 secret_dir: str | None = None,
                  thread_data_available: bool = False,
                  spec: AgentSpec | None = None,
                  ) -> CompiledStateGraph:
     """Build an Assist main or delegate agent.
+
+    ``secret_dir`` is an explicitly shared host secret-file route for trusted children.
+    Without it, a local ``agent_dir`` selects the thread's own secret route.
 
     ``spec`` is the embedder contract (see ``assist.spec.AgentSpec``
     and docs/2026-06-11-embedder-contract.org): one declaration object
@@ -429,11 +434,13 @@ def create_agent(model: BaseChatModel,
     if async_main:
         extra_routes.setdefault(
             MAIN_SKILLS_ROUTE, create_skills_backend(MAIN_SKILLS_DIR))
-    if sandbox_backend is None and agent_dir is not None:
+    if secret_dir is None and agent_dir is not None:
         from assist.ephemeral_secrets import path_for_thread
-        from assist.backends import ReadOnlyFilesystemBackend
+        secret_dir = str(path_for_thread(os.path.dirname(agent_dir)))
+    if sandbox_backend is None and secret_dir is not None:
         extra_routes["/secrets/"] = ReadOnlyFilesystemBackend(
-            root_dir=str(path_for_thread(os.path.dirname(agent_dir))), virtual_mode=True)
+            root_dir=secret_dir, virtual_mode=True)
+    if sandbox_backend is None and agent_dir is not None:
         extra_routes["/agent/"] = _EmptyFileRecoveryFilesystemBackend(
             root_dir=agent_dir, virtual_mode=True)
     if scratch_dir is not None and sandbox_backend is None:
@@ -557,11 +564,12 @@ def create_agent(model: BaseChatModel,
                                           checkpointer,
                                           [retry_middle, json_validation_mw, tool_name_mw],
                                           sandbox_backend=sandbox_backend,
-                                          default_backend=spec.default_backend)
+                                          default_backend=spec.default_backend,
+                                          secret_dir=secret_dir)
         )
 
     # NOTE: research-agent defaults report files to <working_dir>/references/
-    # and does NOT inherit `default_backend`. A native /agent mount stays shared.
+    # and does NOT inherit `default_backend`. Explicit shared state stays shared.
     # For embedders using `default_backend` (e.g. emacsos file-chat), the
     # research-agent's report writes land on the SERVER's working_dir, not
     # the embedder's filesystem.  Acceptable v1 — research is rare and
@@ -574,7 +582,8 @@ def create_agent(model: BaseChatModel,
             [retry_middle, json_validation_mw, tool_name_mw],
             sandbox_backend=sandbox_backend,
             thread_data_available=thread_data_available,
-            trust_human_messages=not delegate)
+            trust_human_messages=not delegate,
+            secret_dir=secret_dir)
         research_sub = CompiledSubAgent(
             name="research-agent",
             description=(
@@ -718,8 +727,11 @@ def create_context_agent(model: BaseChatModel,
                          sandbox_backend=None,
                          default_backend: BackendProtocol | None = None,
                          prompt_template: str = "deepagents/context_agent.md.j2",
+                         secret_dir: str | None = None,
                          ) -> RollbackRunnable:
     """Create a read-only context agent for codebase exploration.
+
+    ``secret_dir`` retains the caller's read-only host secret route when supplied.
 
     Returns a RollbackRunnable-wrapped agent — on BadRequestError the agent
     rolls back to a previous checkpoint rather than crashing.  This is safe
@@ -758,8 +770,10 @@ def create_context_agent(model: BaseChatModel,
     if sandbox_backend:
         backend = create_sandbox_composite_backend(sandbox_backend)
     else:
-        backend = _create_standard_backend(working_dir,
-                                           default_backend=default_backend)
+        backend = _create_standard_backend(
+            working_dir, default_backend=default_backend,
+            extra_routes=({"/secrets/": ReadOnlyFilesystemBackend(
+                root_dir=secret_dir, virtual_mode=True)} if secret_dir is not None else None))
     execution_egress_tools = _execution_egress(backend)
     egress_skills = _egress_skills_middleware(backend, execution_egress_tools)
     logging_mw = ModelLoggingMiddleware("context-agent")
@@ -809,12 +823,14 @@ def create_research_agent(model: BaseChatModel,
                           sandbox_backend=None,
                           *, egress_tools=(),
                           thread_data_available: bool = False,
-                          trust_human_messages: bool = True) -> RollbackRunnable:
+                          trust_human_messages: bool = True,
+                          secret_dir: str | None = None) -> RollbackRunnable:
     """Create a DeepAgents-based agent suitable for general-purpose research replies.
 
     The direct search/read worker serves every research caller and cannot
     delegate. ``thread_data_available`` gates record lookup tools.
     ``trust_human_messages=False`` preserves a delegate's URL trust boundary.
+    ``secret_dir`` retains a trusted caller's read-only host route outside reports.
 
     Returns report cleanup around a RollbackRunnable; on BadRequestError synchronous
     invocation rolls back to a previous checkpoint.  Research agents only write additive
@@ -895,7 +911,9 @@ def create_research_agent(model: BaseChatModel,
         )
         backend = create_sandbox_composite_backend(references_sandbox)
     else:
-        backend = create_references_backend(working_dir)
+        backend = create_references_backend(
+            working_dir, extra_routes=({"/secrets/": ReadOnlyFilesystemBackend(
+                root_dir=secret_dir, virtual_mode=True)} if secret_dir is not None else None))
     execution_egress_tools = _execution_egress(backend, egress_tools)
     logging_mw = ModelLoggingMiddleware("research-agent")
 

@@ -2841,7 +2841,8 @@ def _execute_child_run(run: Run, *, resume: bool = False) -> None:
                     chat = MANAGER.get(
                         run.thread_id, working_dir=parent_working_dir,
                         sandbox_backend=sandbox, assistant_id=run.assistant_id,
-                        configurable=_child_configurable(run))
+                        configurable=_child_configurable(run),
+                        secret_thread_id=run.parent_thread_id)
                     result = (chat.resume_action(run.resume_decision)
                               if run.resume_decision is not None
                               else chat.resume() if (resume or run.resume)
@@ -2965,7 +2966,8 @@ def _recover_child_run(run: Run) -> None:
         if result is None:
             chat = MANAGER.get(
                 run.thread_id, working_dir=parent_working_dir, sandbox_backend=None,
-                assistant_id=run.assistant_id, configurable=_child_configurable(run))
+                assistant_id=run.assistant_id, configurable=_child_configurable(run),
+                secret_thread_id=run.parent_thread_id)
             snap = chat.agent.get_state(chat.runconfig)
             if (getattr(snap, "next", None) or ()
                     or (getattr(snap, "interrupts", None) or ())):

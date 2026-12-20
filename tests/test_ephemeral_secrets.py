@@ -121,3 +121,33 @@ def test_research_child_keeps_parent_native_secret_path(mounted, tmp_path):
     expected = '/secrets/id' if mounted else '/workspace/references/secrets/id'
     assert child._resolve('/secrets/id') == expected
     assert child._resolve('/references/secrets/id') == '/workspace/references/secrets/id'
+
+
+@pytest.mark.parametrize('role', ['context-agent', 'critique-agent', 'research-agent', 'delegate-agent'])
+def test_host_child_file_tools_read_parent_secret(role, tmp_path):
+    from unittest.mock import MagicMock, patch
+    from assist.thread_manager import ThreadManager
+    from assist import ephemeral_secrets
+
+    root = tmp_path / 'threads'
+    for tid in ('parent', 'child'):
+        (root / tid).mkdir(parents=True)
+    work = root / 'parent' / 'domain'
+    work.mkdir()
+    secret_dir = tmp_path / 'private-entry'
+    secret_dir.mkdir()
+    (secret_dir / 'id').write_text('synthetic-host-child-value')
+    manager = ThreadManager(str(root))
+    manager._model = MagicMock()
+    try:
+        with patch.object(ephemeral_secrets, 'path_for_thread', side_effect=lambda thread_dir:
+                          secret_dir if str(thread_dir) == str(root / 'parent') else tmp_path / 'wrong-thread'), \
+                patch('assist.agent.create_deep_agent') as graph:
+            graph.return_value = MagicMock()
+            manager.get('child', working_dir=str(work), assistant_id=role,
+                        secret_thread_id='parent')
+        backend = graph.call_args.kwargs['backend']
+        assert 'synthetic-host-child-value' in str(backend.read('/secrets/id'))
+        assert backend.write('/secrets/other', 'copy').error is not None
+    finally:
+        manager.conn.close()
