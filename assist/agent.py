@@ -843,7 +843,7 @@ def create_research_agent(model: BaseChatModel,
 
     # Default report paths to <working_dir>/references/, including specialists
     # that inherit this backend. This controls report placement and cleanup,
-    # not trusted-child permissions: a native /agent mount remains available.
+    # not trusted-child permissions: native /agent and /secrets mounts remain available.
     # Local mode blocks `..`; sandbox mode prefixes relative report paths
     # without normalizing them (see assist/research_cleanup.py).
     # Cleanup of intermediate files happens in `ReferencesCleanupRunnable`
@@ -891,6 +891,7 @@ def create_research_agent(model: BaseChatModel,
             work_dir=references_path,
             strip_prefixes=("references",),
             native_agent_dir=sandbox_backend.native_agent_dir,
+            native_secrets=sandbox_backend.native_secrets,
         )
         backend = create_sandbox_composite_backend(references_sandbox)
     else:

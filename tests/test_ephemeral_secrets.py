@@ -104,3 +104,20 @@ def test_timer_uses_absolute_deadline_and_no_value_in_argv(monkeypatch):
     assert any(arg.startswith('--on-calendar=') for arg in args[0])
     assert '--timer-property=AccuracySec=1us' in args[0]
     assert kwargs['timeout'] == 5
+
+
+@pytest.mark.parametrize('mounted', [False, True])
+def test_research_child_keeps_parent_native_secret_path(mounted, tmp_path):
+    from unittest.mock import MagicMock, patch
+    from assist.agent import create_research_agent
+
+    container = MagicMock()
+    container.exec_run.return_value = (0, b'')
+    parent = DockerSandboxBackend(container, native_secrets=mounted)
+    with patch('assist.agent.create_deep_agent') as graph:
+        graph.return_value = MagicMock()
+        create_research_agent(MagicMock(), str(tmp_path), sandbox_backend=parent)
+    child = graph.call_args.kwargs['backend'].default
+    expected = '/secrets/id' if mounted else '/workspace/references/secrets/id'
+    assert child._resolve('/secrets/id') == expected
+    assert child._resolve('/references/secrets/id') == '/workspace/references/secrets/id'
