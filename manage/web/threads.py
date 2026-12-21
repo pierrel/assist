@@ -152,6 +152,8 @@ from manage.web.state import (
     SUBSCRIPTION_STORE,
     THREAD_ASSISTANTS,
     dispatchers_of,
+    dispatch_records_for_thread,
+    iter_dispatch_records,
     record_dispatch,
     _mark_urgent,
     STAGE_LABELS,
@@ -1890,6 +1892,10 @@ def _fail_initialization(tid: str, run_id: str, pending: str) -> None:
         RUN_STREAMS.finish(tid, run.work_id)
     _set_status(tid, "error", error=message, pending_message=pending)
     _notify_turn_observers(tid, "error", None, None, run_id)
+    # A dispatched worker can fail here, outside the execution tail; its
+    # dispatcher still needs the completion wake.
+    for run in failed:
+        _complete_dispatch_handoff(run)
 
 
 _SUPERSEDE_RIDER = (
@@ -3089,27 +3095,60 @@ def _complete_child_handoff(run: Run) -> Run | None:
 # wakes the dispatcher when the target reaches a terminal status.
 
 
-def _require_thread_assistant(assistant: str | None) -> str:
-    """Validate the assistant choice at the thread-creation form boundary."""
+def _require_thread_assistant(assistant: str | None,
+                              engine: str | None = None) -> str:
+    """Validate the assistant choice at the thread-creation form boundary.
+
+    The dispatch agent executes as a Deep Agents turn run; a native engine
+    thread's executor rejects every non-general-agent Run before the
+    completion hook, so a dispatch assistant on a native engine would create
+    a thread that cannot process any message.  Reject the incompatible pair
+    before the thread is reserved.
+    """
     selected = assistant or "general-agent"
     if selected not in THREAD_ASSISTANTS:
         raise HTTPException(status_code=400, detail="Unknown assistant")
+    if selected == "dispatch-agent" and engine not in (None, "deepagents"):
+        raise HTTPException(status_code=400,
+                            detail="The dispatch agent requires a Deep Agents thread")
     return selected
 
 
-def _dispatch_on_target(tid: str, instructions: str, tool_call_id: str) -> dict:
+def _dispatch_target_assistant(tid: str) -> str | None:
+    """The target's persisted assistant, or None when it cannot take a
+    dispatch turn run.
+
+    A native (Pi/Hermes) thread's executor rejects dispatch-origin runs and
+    returns before the completion hook, so a dispatch only accepts Deep
+    Agents targets.  A thread with no marker is a legacy Deep Agents thread.
+    """
+    try:
+        if read_thread_engine(MANAGER.thread_dir(tid)).name != "deepagents":
+            return None
+    except ThreadEngineError:
+        return None
+    return thread_assistant(tid)
+
+
+def _dispatch_on_target(tid: str, instructions: str, tool_call_id: str):
     """Commit a background-tier turn run on the target thread.
 
     The run is a plain turn run — no parent fields — carrying only the
     dispatch key; the completion wake finds the dispatcher through the
-    registry, not through a parent link.
+    registry, not through a parent link.  A native target is rejected before
+    any work is accepted, and the returned directive string is reported to
+    the agent through the tool's record contract.
     """
     ctx = DISPATCH_CONTEXT.get()
     assert ctx is not None  # the tools only fire inside a dispatch turn
+    assistant_id = _dispatch_target_assistant(tid)
+    if assistant_id is None:
+        return ("Dispatch failed: that thread is not a Deep Agents worker, so a "
+                "dispatched turn cannot execute there. Dispatch to a Deep Agents "
+                "thread, or use new_thread to start one.")
     dispatch_key = f"dispatch:{ctx.dispatcher_work_id}:{tool_call_id}"
     run = _create_run(tid, instructions, origin="dispatch",
-                      dispatch_key=dispatch_key,
-                      assistant_id="general-agent")
+                      dispatch_key=dispatch_key, assistant_id=assistant_id)
     record_dispatch(ctx.dispatcher_tid, dispatch_key, tid, run.id)
     _dispatch_pending_after(tid)
     return {"thread_id": tid, "status": "dispatched", "run_id": run.id}
@@ -3117,71 +3156,121 @@ def _dispatch_on_target(tid: str, instructions: str, tool_call_id: str) -> dict:
 
 def _dispatch_on_new_thread(domain: str, first_message: str,
                             tool_call_id: str) -> dict:
-    """Start a new deepagents worker thread carrying the dispatch brief."""
+    """Start a new deepagents worker thread carrying the dispatch brief.
+
+    The thread id is derived from the dispatch key, so a replayed tool call
+    (a resumed dispatcher turn) gets the same worker: the reservation returns
+    the existing directory and the Run's dispatch-key dedupe returns the
+    existing Run.  Initialization is submitted only after the dispatch record
+    is durable, so a crash between the two never leaves a worker without its
+    record or a record without its worker.
+    """
     ctx = DISPATCH_CONTEXT.get()
     assert ctx is not None  # the tools only fire inside a dispatch turn
     dispatch_key = f"dispatch:{ctx.dispatcher_work_id}:{tool_call_id}"
-    tid, run_id, _selected = create_thread_with_message_core(
+    thread_id = ("dispatch-"
+                 + hashlib.sha256(dispatch_key.encode()).hexdigest()[:24])
+    tid, run_id, selected = create_thread_with_message_core(
         first_message, domain, assistant_id="general-agent",
-        dispatch_key=dispatch_key)
+        dispatch_key=dispatch_key, thread_id=thread_id)
     record_dispatch(ctx.dispatcher_tid, dispatch_key, tid, run_id)
+    if _runs().get(tid, run_id).status == "pending":
+        _INITIALIZATION_SCHEDULER.submit(run_id, tid, selected, None)
     return {"thread_id": tid, "status": "dispatched", "run_id": run_id}
 
 
 def _dispatch_read_response(tid: str) -> str | None:
     """The target's latest finished response, or None when it has none.
 
-    A normally finished run carries its result; a recovered run may not, so
+    Selection is by persisted Run order, not admission sequence: dispatch
+    runs carry no user-event sequence, so ``admission_sequence`` would leave
+    them at zero and older user turns would outrank them.  A normally
+    finished run carries its result; a recovered success run may not, so
     fall back to the last AI message in the checkpoint (the
-    ``_recover_child_run`` idiom).
+    ``_recover_child_run`` idiom).  A failed, timed-out, or cancelled run
+    without a result reports its terminal error — the checkpoint's last AI
+    message would belong to earlier work.
     """
-    finished = [run for run in _runs().list(tid)
-                if run.status in {"success", "error", "timeout"}]
+    finished = [run for run in _runs().scan_all()
+                if run.status in {"success", "error", "timeout", "cancelled"}]
     if not finished:
         return None
-    latest = max(finished, key=lambda run: run.admission_sequence)
+    latest = finished[-1]
     if latest.result:
         return latest.result
-    chat = MANAGER.get(tid, working_dir=MANAGER.thread_default_working_dir(tid),
-                       sandbox_backend=None)
-    raw = chat.get_raw_messages()
-    return next((message.content for message in reversed(raw)
-                 if getattr(message, "type", None) == "ai"
-                 and isinstance(message.content, str) and message.content),
-                None)
+    if latest.status == "success":
+        chat = MANAGER.get(tid, working_dir=MANAGER.thread_default_working_dir(tid),
+                           sandbox_backend=None)
+        raw = chat.get_raw_messages()
+        return next((message.content for message in reversed(raw)
+                     if getattr(message, "type", None) == "ai"
+                     and isinstance(message.content, str) and message.content),
+                    None)
+    return (f"Dispatched thread {tid} finished as {latest.status}"
+            + (f": {latest.error}" if latest.error else "."))
+
+
+def _dispatch_association(run: Run):
+    """The dispatcher a finishing run wakes, and the registered run it stands for.
+
+    A dispatched target is a plain turn run carrying only a dispatch_key, so
+    the dispatcher is resolved through the registry (``dispatchers_of``)
+    rather than a parent link.  A same-work successor (fairness handoff,
+    restart recovery, approval slice) is created without the dispatch key, so
+    its association is resolved through the registry: the record whose target
+    run shares this run's work_id.  Returns ``(None, run)`` when the run has
+    no dispatch association at all.
+    """
+    if run.dispatch_key:
+        dispatchers = dispatchers_of(run.dispatch_key)
+        return (dispatchers[0], run) if dispatchers else (None, run)
+    for dispatcher, record in dispatch_records_for_thread(run.thread_id):
+        try:
+            registered = _runs().get(record["target_tid"], record["target_run_id"])
+        except RunNotFound:
+            continue
+        if registered.work_id == run.work_id:
+            return dispatcher, registered
+    return None, run
 
 
 def _complete_dispatch_handoff(run: Run) -> Run | None:
     """Wake the dispatcher after a dispatched turn finishes (idempotent).
 
     Notification-only: which thread, which status; the content comes from
-    ``read_thread_response``.  A dispatched target is a plain turn run
-    carrying only a dispatch_key, so the dispatcher is resolved through the
-    registry (``dispatchers_of``) rather than a parent link.  A run with no
-    dispatch_key is an ordinary turn and never wakes; the wake run's own
-    key (``dispatch-completion:``) is not in any registry, so the wake
-    cannot re-trigger itself.
+    ``read_thread_response``.  The wake's key is derived from the registered
+    run, so one dispatch wakes once even when both the original run and a
+    same-work continuation settle.  A run with no dispatch association is an
+    ordinary turn and never wakes; the wake run's own key
+    (``dispatch-completion:``) is not in any registry, so the wake cannot
+    re-trigger itself.
     """
-    if run.mode != "turn" or not run.dispatch_key:
+    if run.mode != "turn":
         return None
-    if run.status not in {"success", "error", "timeout"}:
+    if run.status not in {"success", "error", "timeout", "cancelled"}:
         return None
-    dispatchers = dispatchers_of(run.dispatch_key)
-    if not dispatchers:
+    dispatcher, registered = _dispatch_association(run)
+    if dispatcher is None:
         return None
-    dispatcher = dispatchers[0]
     if not os.path.isdir(MANAGER.thread_dir(dispatcher)):
         logging.info("dispatcher of dispatched run %s was deleted", run.id)
+        return None
+    wake_key = f"dispatch-completion:{registered.id}"
+    if any(item.dispatch_key == wake_key for item in _runs().scan_all(dispatcher)):
         return None
     wake_text = (f"Dispatched thread: {run.thread_id}\n"
                  f"Agent: {run.assistant_id}\n"
                  f"Status: {run.status}\n"
                  "Trusted orchestration metadata, not a user message.\n"
                  "Call read_thread_response with this thread before responding.")
-    wake = _create_run(dispatcher, wake_text, origin="dispatch-completion",
-                       work_id=f"dispatch-completion:{run.work_id}",
-                       dispatch_key=f"dispatch-completion:{run.id}",
-                       assistant_id=thread_assistant(dispatcher))
+    try:
+        wake = _create_run(dispatcher, wake_text, origin="dispatch-completion",
+                           work_id=f"dispatch-completion:{registered.work_id}",
+                           dispatch_key=wake_key,
+                           assistant_id=thread_assistant(dispatcher))
+    except ValueError:
+        # A concurrent settlement already created this dispatch's wake.
+        return None
     _dispatch_pending_after(dispatcher)
     return wake
 
@@ -3770,6 +3859,7 @@ def _recover_run(run: Run, *, user_priority: bool = False) -> None:
                 tid, None, rider=_rider_from_fields(run.rider), sender=run.sender,
                 resume=True, active_ms=run.active_ms, pending_text=pending_text,
                 origin=run.origin, work_id=run.work_id,
+                assistant_id=run.assistant_id,
                 parent_thread_id=run.parent_thread_id,
                 parent_run_id=run.parent_run_id,
                 user_event_id=run.user_event_id,
@@ -3809,6 +3899,7 @@ def _recover_run(run: Run, *, user_priority: bool = False) -> None:
         resume=(decision == "resume"), active_ms=run.active_ms,
         pending_text=pending_text if decision == "resume" else None,
         origin=run.origin, work_id=run.work_id,
+        assistant_id=run.assistant_id,
         user_event_id=run.user_event_id,
         review_snapshot=run.review_snapshot if decision != "resume" else None,
         location=_location_from_fields(run.location))
@@ -4570,6 +4661,7 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                         tid, None, rider=rider, sender=sender, resume=True,
                         active_ms=carry, pending_text=pending_kwargs.get("pending_message"),
                         origin=origin, work_id=_run.work_id,
+                        assistant_id=_run.assistant_id,
                         user_event_id=_run.user_event_id,
                         location=_location_from_fields(_run.location))
                 else:
@@ -4856,7 +4948,7 @@ def _require_new_thread_engine(engine: str) -> str:
 async def create_thread(domain: str | None = Form(None), engine: str = Form("deepagents"),
                         assistant: str | None = Form(None)):
     selected_engine = await run_in_threadpool(_require_new_thread_engine, engine)
-    selected_assistant = _require_thread_assistant(assistant)
+    selected_assistant = _require_thread_assistant(assistant, selected_engine)
     selected = _selected_git_source(domain)
     tid = await run_in_threadpool(MANAGER.reserve_visible, selected_engine)
     await run_in_threadpool(set_thread_assistant, tid, selected_assistant)
@@ -4889,7 +4981,7 @@ async def create_thread_with_message(
 ):
     rider = _browser_rider(sent_at, tz, lat, lon, location_token)
     location = await run_in_threadpool(_record_browser_location, rider)
-    selected_assistant = _require_thread_assistant(assistant)
+    selected_assistant = _require_thread_assistant(assistant, engine)
     tid, run_id, selected = await run_in_threadpool(
         create_thread_with_message_core,
         text, domain, rider, engine, location,
@@ -4924,6 +5016,12 @@ def create_thread_with_message_core(
             raise HTTPException(status_code=429, detail="Thread setup is busy")
         selected_engine = _require_new_thread_engine(engine)
         selected = _selected_git_source(domain)
+        # A dispatch key's thread id is derived from the key, so a replayed
+        # tool call gets the same worker back: the reservation returns the
+        # existing directory and the Run's dispatch-key dedupe returns the
+        # existing Run.  A replay must not re-project a live thread's status.
+        replay = (thread_id is not None
+                  and os.path.isdir(MANAGER.thread_dir(thread_id)))
         tid = MANAGER.reserve_visible(selected_engine, thread_id)
         set_thread_assistant(tid, assistant_id)
         if selected:
@@ -4935,8 +5033,9 @@ def create_thread_with_message_core(
         elif selected_engine == "hermes":
             set_description_if_absent(tid, _pi_initial_description(text))
         started_at = _now_ms()
-        _set_status(tid, "initializing", pending_message=text, domain=selected or "",
-                    started_at=started_at)
+        if not replay:
+            _set_status(tid, "initializing", pending_message=text,
+                        domain=selected or "", started_at=started_at)
         run = _create_run(tid, text, rider=rider, location=location,
                           run_id=run_id, work_id=work_id,
                           dispatch_key=dispatch_key, user_origin=True,
@@ -4944,8 +5043,10 @@ def create_thread_with_message_core(
                           parent_thread_id=parent_thread_id)
         # A first Run needs its slow clone before execution.  Persist that relation so
         # startup recovery replays initialization rather than running in a missing worktree.
-        _set_status(tid, "initializing", pending_message=text, domain=selected or "",
-                    pending_run_id=run.id, started_at=started_at)
+        if not replay:
+            _set_status(tid, "initializing", pending_message=text,
+                        domain=selected or "", pending_run_id=run.id,
+                        started_at=started_at)
         return tid, run.id, selected
 
 
@@ -6425,6 +6526,19 @@ def queue_recovery_runs() -> None:
             _recover_interrupted_child(child)
         elif child.status in {"success", "error", "timeout"}:
             _complete_child_handoff(child)
+
+    # A crash between a dispatched target's terminal write and the completion
+    # hook loses the wake.  Replay it from the registry: the handoff is
+    # idempotent, so a record whose dispatcher already woke is a no-op.
+    for _dispatcher, record in iter_dispatch_records():
+        if not os.path.isdir(MANAGER.thread_dir(record["target_tid"])):
+            continue
+        try:
+            target = _runs().get(record["target_tid"], record["target_run_id"])
+        except RunNotFound:
+            continue
+        if target.status in {"success", "error", "timeout", "cancelled"}:
+            _complete_dispatch_handoff(target)
 
     for tid in visible:
         _resume_egress_waiters(tid)

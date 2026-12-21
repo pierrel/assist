@@ -152,6 +152,10 @@ def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
             logging.exception("dispatch to thread %s failed", entry.id)
             return (f"Couldn't dispatch to the {entry.description} thread. "
                     "Report the failure; do not retry blindly.")
+        if isinstance(record, str):
+            # The callback rejected the dispatch (e.g. a native target) and
+            # returned a directive for the agent to relay.
+            return record
         return json.dumps({"dispatched": entry.id,
                            "description": entry.description,
                            "status": (record or {}).get("status",
@@ -185,6 +189,8 @@ def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
             logging.exception("new %s thread failed", matched)
             return ("Couldn't start that thread. Report the failure; "
                     "do not retry blindly.")
+        if isinstance(record, str):
+            return record
         return json.dumps({"dispatched": (record or {}).get("thread_id"),
                            "domain": matched,
                            "status": (record or {}).get("status",

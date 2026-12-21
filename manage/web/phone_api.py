@@ -144,6 +144,7 @@ class _CreateThread(_StrictModel):
     message: Annotated[str, Field(min_length=1, max_length=MAX_MESSAGE_CHARS)]
     repo_key: str | None = None
     harness: str = "deepagents"
+    assistant: str | None = None
     location: _PhoneLocation | None = None
 
 
@@ -864,6 +865,12 @@ def _create_and_submit(body: _CreateThread, key: str, *, run_id: str | None = No
     domain = _domain_for_key(body.repo_key)
     if body.repo_key is not None and domain is None:
         raise HTTPException(status_code=422, detail="Unknown repository")
+    assistant = body.assistant or "general-agent"
+    if assistant not in state.THREAD_ASSISTANTS:
+        raise HTTPException(status_code=400, detail="Unknown assistant")
+    if assistant == "dispatch-agent" and body.harness != "deepagents":
+        raise HTTPException(status_code=400,
+                            detail="The dispatch agent requires a Deep Agents thread")
     tid = _phone_thread_id(key)
     dispatch_key = _phone_dispatch_key(key)
     with threads.BrowserManager.bounded_thread_gate(tid), ExitStack() as generation_guard:
@@ -904,6 +911,7 @@ def _create_and_submit(body: _CreateThread, key: str, *, run_id: str | None = No
                     except GitSyncError as error:
                         raise HTTPException(status_code=409, detail="Git source binding is unavailable") from error
                     if (replay.text != body.message or existing_engine != body.harness
+                            or state.thread_assistant(tid) != assistant
                             or (binding["source"] if binding else None) != expected_domain
                             or (body.location is not None and not same_observation(
                                 threads._location_to_fields(body.location.snapshot()), replay.location))):
@@ -919,7 +927,7 @@ def _create_and_submit(body: _CreateThread, key: str, *, run_id: str | None = No
                     location=body.location.snapshot() if body.location else None,
                     thread_id=tid,
                     dispatch_key=dispatch_key, run_id=run_id,
-                    work_id=work_id)
+                    work_id=work_id, assistant_id=assistant)
                 run = threads._runs().get(tid, run_id)
             except (ValueError, ThreadEngineError) as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
@@ -1241,6 +1249,9 @@ def _finish_cancel_cleanup_locked(tid, run_id, projection, runs,
         selected = completed
     projection["status"] = "cancelled"
     projection["updated_at"] = selected.updated_at
+    # A cancelled dispatched worker settles outside the execution tail; its
+    # dispatcher still needs the completion wake (idempotent).
+    threads._complete_dispatch_handoff(completed)
     projection["thread_status"] = state._get_status(tid).get("stage", "ready")
     return 200, {"outcome": "cancelled", "run": _public_run_projection(projection)}
 

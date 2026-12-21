@@ -862,8 +862,10 @@ def _dispatch_record_path(dispatcher_tid: str, dispatch_key: str) -> str:
 def dispatch_record(dispatcher_tid: str, dispatch_key: str) -> dict | None:
     """The dispatcher's record for one dispatch key; ``None`` when absent.
 
-    A turn run with no dispatch record never wakes anyone; this is the only
-    read the completion wake makes of the registry.
+    A turn run whose key has no record never wakes anyone through that key.
+    A same-work continuation (which carries no key) is resolved through
+    ``dispatch_records_for_thread`` instead, and startup reconciliation
+    replays every record whose target reached a terminal run.
     """
     try:
         with open(_dispatch_record_path(dispatcher_tid, dispatch_key)) as f:
@@ -894,14 +896,62 @@ def record_dispatch(dispatcher_tid: str, dispatch_key: str, target_tid: str,
     One file per key, so concurrent fan-out dispatches from one dispatcher
     never read-modify-write a shared registry.  The record is written as soon
     as the target's run exists and before the target is scheduled to execute,
-    so the wake hook (which reads the registry after the target's terminal
-    write) always finds it.
+    so the record is durable before the target can run.  A wake lost between
+    the target's terminal write and the hook is replayed by startup
+    reconciliation, and a same-work continuation resolves its association
+    through this record rather than by copying the key.
     """
     _atomic_write(_dispatch_record_path(dispatcher_tid, dispatch_key),
                   json.dumps({"dispatch_key": dispatch_key,
                               "target_tid": target_tid,
                               "target_run_id": target_run_id,
                               "created_at": datetime.now().isoformat(timespec="seconds")}))
+
+
+def _each_dispatch_record():
+    """Yield ``(dispatcher_tid, record)`` for every registry record on disk.
+
+    The record file name hashes the dispatch key, so the key itself is
+    recovered from the record body; a malformed or unreadable record is
+    skipped.  The file name is the only index, so resolving a target back to
+    its dispatcher is a scan — the registry is read on the completion path,
+    never the hot turn path.
+    """
+    for dispatcher in MANAGER.list():
+        directory = os.path.join(MANAGER.thread_dir(dispatcher), "dispatches")
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        for name in sorted(names):
+            path = os.path.join(directory, name)
+            if not name.endswith(".json") or not os.path.isfile(path):
+                continue
+            try:
+                with open(path) as f:
+                    record = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if (isinstance(record, dict) and record.get("dispatch_key")
+                    and record.get("target_tid") and record.get("target_run_id")):
+                yield dispatcher, record
+
+
+def dispatch_records_for_thread(target_tid: str) -> list[tuple[str, dict]]:
+    """Every ``(dispatcher, record)`` whose registry points at this target.
+
+    A same-work continuation (fairness handoff, restart recovery, approval
+    slice) is created without the dispatch key, so the completion hook
+    resolves the association through the registry instead.
+    """
+    return [(dispatcher, record) for dispatcher, record in _each_dispatch_record()
+            if record.get("target_tid") == target_tid]
+
+
+def iter_dispatch_records() -> list[tuple[str, dict]]:
+    """Every ``(dispatcher, record)`` in the registries, for startup
+    reconciliation of wakes lost between a terminal write and the hook."""
+    return list(_each_dispatch_record())
 
 
 def _recover_interrupted_threads() -> None:
