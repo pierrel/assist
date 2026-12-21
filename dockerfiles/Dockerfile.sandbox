@@ -12,6 +12,7 @@ RUN pacman -Syu --noconfirm && \
         python-matplotlib \
         base-devel \
         git \
+        gnupg \
         grep \
         findutils \
         bash \
