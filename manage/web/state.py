@@ -9,6 +9,7 @@ sit alongside the screen they render (``threads.py``, ``review.py``,
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -850,6 +851,57 @@ def thread_assistant(tid: str) -> str:
     except OSError:
         return "general-agent"
     return value if value in THREAD_ASSISTANTS else "general-agent"
+
+
+def _dispatch_record_path(dispatcher_tid: str, dispatch_key: str) -> str:
+    return os.path.join(MANAGER.thread_dir(dispatcher_tid), "dispatches",
+                        hashlib.sha256(dispatch_key.encode()).hexdigest()[:32]
+                        + ".json")
+
+
+def dispatch_record(dispatcher_tid: str, dispatch_key: str) -> dict | None:
+    """The dispatcher's record for one dispatch key; ``None`` when absent.
+
+    A turn run with no dispatch record never wakes anyone; this is the only
+    read the completion wake makes of the registry.
+    """
+    try:
+        with open(_dispatch_record_path(dispatcher_tid, dispatch_key)) as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def dispatchers_of(dispatch_key: str) -> list[str]:
+    """Every thread whose dispatch registry records ``dispatch_key``.
+
+    The wake hook knows the finishing target run, not its dispatcher, so it
+    scans registries; the key is globally unique (it embeds the dispatcher's
+    work id), so at most one registry matches.
+    """
+    found = []
+    for candidate in MANAGER.list():
+        if os.path.isfile(_dispatch_record_path(candidate, dispatch_key)):
+            found.append(candidate)
+    return found
+
+
+def record_dispatch(dispatcher_tid: str, dispatch_key: str, target_tid: str,
+                    target_run_id: str) -> None:
+    """Record a dispatch in the dispatcher's registry.
+
+    One file per key, so concurrent fan-out dispatches from one dispatcher
+    never read-modify-write a shared registry.  The record is written as soon
+    as the target's run exists and before the target is scheduled to execute,
+    so the wake hook (which reads the registry after the target's terminal
+    write) always finds it.
+    """
+    _atomic_write(_dispatch_record_path(dispatcher_tid, dispatch_key),
+                  json.dumps({"dispatch_key": dispatch_key,
+                              "target_tid": target_tid,
+                              "target_run_id": target_run_id,
+                              "created_at": datetime.now().isoformat(timespec="seconds")}))
 
 
 def _recover_interrupted_threads() -> None:

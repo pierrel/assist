@@ -24,28 +24,32 @@ from __future__ import annotations
 import contextvars
 from contextlib import contextmanager
 import json
+import logging
 from dataclasses import dataclass
 from typing import Callable
 
 from assist.receptionist import _match_domain, _resolve
+from langchain.tools import ToolRuntime
 
 
 @dataclass(frozen=True)
 class DispatchContext:
     """Per-run wiring the dispatch tools need from the web host.
 
-    ``on_dispatch(tid, instructions)`` commits a background-tier turn run on
-    the target thread and returns a small record; ``on_new(domain,
-    first_message)`` creates a new deepagents thread and returns a record;
-    ``on_read(tid)`` returns the target's latest response text or ``None``.
+    ``on_dispatch(tid, instructions, tool_call_id)`` commits a background-tier
+    turn run on the target thread and returns a small record; ``on_new(domain,
+    first_message, tool_call_id)`` creates a new deepagents thread and returns a
+    record; ``on_read(tid)`` returns the target's latest response text or
+    ``None``.  ``tool_call_id`` is the tool call's own id; the production
+    callback folds it (with the dispatcher's work id) into the dispatch key.
     ``dispatcher_tid`` is the loop guard: a dispatch must not target the
     dispatcher's own thread.  Set by ``manage/web/threads.py`` for a
     dispatch-agent turn.
     """
     dispatcher_tid: str
     dispatcher_work_id: str
-    on_dispatch: Callable[[str, str], dict]
-    on_new: Callable[[str, str], dict]
+    on_dispatch: Callable[[str, str, str], dict]
+    on_new: Callable[[str, str, str], dict]
     on_read: Callable[[str], str | None]
 
 
@@ -118,7 +122,8 @@ def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
             lines.append(f"{i}. {e.description}{tag}")
         return "\n".join(lines)
 
-    def dispatch_thread(selector: str, instructions: str) -> str:
+    def dispatch_thread(selector: str, instructions: str,
+                        runtime: ToolRuntime) -> str:
         """Hand a job to an existing thread. ``selector`` is a few words from
         the thread's topic, its number from list_threads, or its id.
         ``instructions`` is the full brief: the target thread has no memory of
@@ -142,8 +147,9 @@ def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
             return ("That is this dispatch thread itself — dispatch to one of "
                     "the other threads instead.")
         try:
-            record = on_dispatch(entry.id, instructions)
+            record = on_dispatch(entry.id, instructions, runtime.tool_call_id)
         except Exception:
+            logging.exception("dispatch to thread %s failed", entry.id)
             return (f"Couldn't dispatch to the {entry.description} thread. "
                     "Report the failure; do not retry blindly.")
         return json.dumps({"dispatched": entry.id,
@@ -151,7 +157,8 @@ def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
                            "status": (record or {}).get("status",
                                                         "dispatched")})
 
-    def new_thread(domain: str, first_message: str) -> str:
+    def new_thread(domain: str, first_message: str,
+                   runtime: ToolRuntime) -> str:
         """Start a NEW thread for work no existing thread owns. ``domain`` is
         which project it belongs to (the user's configured repositories — ask
         if they didn't say, or if several fit; never invent one).
@@ -173,8 +180,9 @@ def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
         if not str(first_message or "").strip():
             return f"Sure — what should the new {matched} thread work on?"
         try:
-            record = on_new(matched, first_message)
+            record = on_new(matched, first_message, runtime.tool_call_id)
         except Exception:
+            logging.exception("new %s thread failed", matched)
             return ("Couldn't start that thread. Report the failure; "
                     "do not retry blindly.")
         return json.dumps({"dispatched": (record or {}).get("thread_id"),
@@ -201,6 +209,7 @@ def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
         try:
             text = on_read(entry.id)
         except Exception:
+            logging.exception("read of thread %s failed", entry.id)
             return "Couldn't read that thread's response."
         if not text or not str(text).strip():
             return (f"The {entry.description} thread has no response yet — it "
@@ -211,14 +220,16 @@ def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
 
 
 def create_dispatch_agent(tools, domains, *, model=None, checkpointer=None,
-                          working_dir=None, sandbox_backend=None):
+                          working_dir=None, sandbox_backend=None,
+                          secret_dir=None):
     """Build the dispatch agent: a deepagent with the four dispatch tools, a
     thin handoff-biased prompt, a filesystem, and the dispatch guidance skill.
 
     The eval passes only ``(tools, domains)`` — an in-memory checkpointer and
     a scratch working dir are fine there.  Production (the dispatch-agent
     branch at the ``ThreadManager.get`` seam) passes the thread's
-    checkpointer, working dir, and sandbox backend.
+    checkpointer, working dir, and sandbox backend.  A supplied ``secret_dir``
+    retains the owning thread's read-only host secret route.
 
     Deliberately NOT ``create_agent``: the dispatch profile is main-role with
     no async lifecycle tools and no web-main prompt — a shape the AgentSpec
@@ -234,6 +245,7 @@ def create_dispatch_agent(tools, domains, *, model=None, checkpointer=None,
                               _make_retry_middleware, _tool_name)
     from assist.backends import (DISPATCH_SKILLS_DIR, DISPATCH_SKILLS_ROUTE,
                                  SKILLS_DIR, SKILLS_ROUTE, STATEFUL_PATHS,
+                                 ReadOnlyFilesystemBackend,
                                  create_bundled_skills_backend,
                                  create_sandbox_composite_backend)
     from assist.middleware.bad_request_retry import BadRequestRetryMiddleware
@@ -262,6 +274,9 @@ def create_dispatch_agent(tools, domains, *, model=None, checkpointer=None,
         backend = create_sandbox_composite_backend(
             sandbox_backend, STATEFUL_PATHS, extra_routes=extra_routes)
     else:
+        if secret_dir is not None:
+            extra_routes["/secrets/"] = ReadOnlyFilesystemBackend(
+                root_dir=secret_dir, virtual_mode=True)
         backend = _create_standard_backend(working_dir,
                                            extra_routes=extra_routes)
 

@@ -53,11 +53,11 @@ class _Dispatch:
         self.config = {"configurable": {"thread_id": "eval-dispatch"}}
         self.messages: list = []
 
-    def _on_dispatch(self, tid, description):
+    def _on_dispatch(self, tid, description, tool_call_id):
         self.dispatched.append((tid, description))
         return {"thread_id": tid, "status": "dispatched"}
 
-    def _on_new(self, domain, first_message):
+    def _on_new(self, domain, first_message, tool_call_id):
         self.created.append((domain, first_message))
         return {"thread_id": "new-eval-thread", "status": "dispatched"}
 

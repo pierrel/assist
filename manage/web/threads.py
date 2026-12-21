@@ -151,6 +151,8 @@ from manage.web.state import (
     SCHEDULE_STORE,
     SUBSCRIPTION_STORE,
     THREAD_ASSISTANTS,
+    dispatchers_of,
+    record_dispatch,
     _mark_urgent,
     STAGE_LABELS,
     LIST_STAGE_LABELS,
@@ -3079,8 +3081,12 @@ def _complete_child_handoff(run: Run) -> Run | None:
 #
 # A dispatch-agent turn binds DISPATCH_CONTEXT (the per-run wiring the four
 # tools read; see assist/dispatch.py).  The callbacks commit work on the
-# target side; _complete_dispatch_handoff is the turn-run mirror of
-# _complete_child_handoff, keyed on the dispatch run's parent.
+# target side as a plain background-tier turn run carrying only a
+# dispatch_key — no parent fields, which is what makes the run's own
+# turn-run status reachable from the run service.  The dispatch_key is
+# recorded in the dispatcher's registry (state.record_dispatch) as soon as
+# the target's run exists; _complete_dispatch_handoff is the mirror that
+# wakes the dispatcher when the target reaches a terminal status.
 
 
 def _require_thread_assistant(assistant: str | None) -> str:
@@ -3091,24 +3097,34 @@ def _require_thread_assistant(assistant: str | None) -> str:
     return selected
 
 
-def _dispatch_on_target(tid: str, instructions: str) -> dict:
-    """Commit a background-tier turn run on the target thread."""
+def _dispatch_on_target(tid: str, instructions: str, tool_call_id: str) -> dict:
+    """Commit a background-tier turn run on the target thread.
+
+    The run is a plain turn run — no parent fields — carrying only the
+    dispatch key; the completion wake finds the dispatcher through the
+    registry, not through a parent link.
+    """
     ctx = DISPATCH_CONTEXT.get()
     assert ctx is not None  # the tools only fire inside a dispatch turn
+    dispatch_key = f"dispatch:{ctx.dispatcher_work_id}:{tool_call_id}"
     run = _create_run(tid, instructions, origin="dispatch",
-                      parent_thread_id=ctx.dispatcher_tid,
+                      dispatch_key=dispatch_key,
                       assistant_id="general-agent")
+    record_dispatch(ctx.dispatcher_tid, dispatch_key, tid, run.id)
     _dispatch_pending_after(tid)
     return {"thread_id": tid, "status": "dispatched", "run_id": run.id}
 
 
-def _dispatch_on_new_thread(domain: str, first_message: str) -> dict:
+def _dispatch_on_new_thread(domain: str, first_message: str,
+                            tool_call_id: str) -> dict:
     """Start a new deepagents worker thread carrying the dispatch brief."""
     ctx = DISPATCH_CONTEXT.get()
     assert ctx is not None  # the tools only fire inside a dispatch turn
+    dispatch_key = f"dispatch:{ctx.dispatcher_work_id}:{tool_call_id}"
     tid, run_id, _selected = create_thread_with_message_core(
         first_message, domain, assistant_id="general-agent",
-        parent_thread_id=ctx.dispatcher_tid)
+        dispatch_key=dispatch_key)
+    record_dispatch(ctx.dispatcher_tid, dispatch_key, tid, run_id)
     return {"thread_id": tid, "status": "dispatched", "run_id": run_id}
 
 
@@ -3139,14 +3155,21 @@ def _complete_dispatch_handoff(run: Run) -> Run | None:
     """Wake the dispatcher after a dispatched turn finishes (idempotent).
 
     Notification-only: which thread, which status; the content comes from
-    ``read_thread_response``.  Mirrors ``_complete_child_handoff`` — the
-    dispatch_key deduplication and the parent-deleted guard included.
+    ``read_thread_response``.  A dispatched target is a plain turn run
+    carrying only a dispatch_key, so the dispatcher is resolved through the
+    registry (``dispatchers_of``) rather than a parent link.  A run with no
+    dispatch_key is an ordinary turn and never wakes; the wake run's own
+    key (``dispatch-completion:``) is not in any registry, so the wake
+    cannot re-trigger itself.
     """
-    if run.mode != "turn" or run.parent_thread_id is None:
+    if run.mode != "turn" or not run.dispatch_key:
         return None
     if run.status not in {"success", "error", "timeout"}:
         return None
-    dispatcher = run.parent_thread_id
+    dispatchers = dispatchers_of(run.dispatch_key)
+    if not dispatchers:
+        return None
+    dispatcher = dispatchers[0]
     if not os.path.isdir(MANAGER.thread_dir(dispatcher)):
         logging.info("dispatcher of dispatched run %s was deleted", run.id)
         return None
