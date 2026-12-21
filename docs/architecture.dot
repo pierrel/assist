@@ -31,7 +31,9 @@ digraph Assist {
   C24 [label="C24  Native provider relay\nRun + queue + exact-generation fence"];
   C26 [label="C26  Native Hermes in C10\npinned runtime · joined children", fillcolor="#fff0df"];
 
-  C1a -> C2 [label="HTTP requests"];
+  C27 [label="C27  Private observation tools\noriginal timestamp · opaque location handle"];
+
+  C1a -> C2 [label="HTTP requests · optional saved observation"];
   C2 -> C3 [label="admit before dispatch"];
   C3 -> C4 [label="Run ID wakes / fairness state reads", dir=both];
   C4 -> C5 [label="claim + execute Run"];
@@ -52,7 +54,10 @@ digraph Assist {
   C4 -> C25 [label="native Run / same-work successor"];
   C25 -> C8 [label="existing generation authority"];
   C25 -> C26 [label="start once · park / resume · verified stop"];
-  C26 -> C24 [label="provider + bound egress requests"];
+  C26 -> C24 [label="provider + bound host-tool requests"];
+  C3 -> C27 [label="private Run observation", style=dashed];
+  C24 -> C27 [label="admitted location / routing calls"];
+  C6 -> C27 [label="per-invocation location / routing", constraint=false];
   C24 -> C8 [label="existing egress tools / cards / grants"];
   C24 -> C12 [label="admitted model request"];
   C26 -> C9 [label="native SessionDB · skills · memory", style=dashed];

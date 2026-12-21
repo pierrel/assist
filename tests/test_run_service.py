@@ -18,6 +18,18 @@ def service(tmp_path):
     return RunService(str(tmp_path))
 
 
+def test_nonempty_native_exposure_preserves_owner_check_and_durability(service, tmp_path):
+    owner = service.create('t1', 'general-agent', 'Create a blue note', user_origin=True)
+    follower = service.create('t1', 'general-agent', 'Make it green',
+                              interjection_work_id=owner.work_id, user_origin=True)
+    with pytest.raises(InvalidRunTransition):
+        service.mark_steering_offered('t1', 'different-work', [follower.id])
+    assert service.get('t1', follower.id).steering_offered is False
+    service.mark_steering_offered('t1', owner.work_id, [follower.id])
+    reloaded = RunService(str(tmp_path))
+    assert reloaded.get('t1', follower.id).steering_offered is True
+
+
 def test_create_is_durable_acceptance_commit(service, tmp_path):
     run = service.create("t1", "general-agent", "hello", rider={"tz": "UTC"})
 

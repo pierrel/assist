@@ -74,7 +74,7 @@ from assist.middleware.interjection import (collect_interjection_ids,
 from assist.middleware.url_provenance import DELEGATE_USER_URLS_KEY
 from assist.events.thread_log import append_event
 from assist.context_rider import ContextRider, CONTEXT_RIDER_KEY
-from assist.location import LOCATION_CONTEXT_KEY, LocationSnapshot
+from assist.location import LOCATION_CONTEXT_KEY, LocationSnapshot, changes_saved_phone_location
 from assist.frequency import FREQUENCY_RUN_ID_KEY
 from assist.events.reply import SMS_SENDER_KEY, SMS_REPLY_REVIEW_ID_KEY
 from assist.events.sms_archive import configured_archive, ID_RE as SMS_RECORD_ID_RE
@@ -2058,10 +2058,11 @@ def _rejournal_claimed_interjections(tid: str, rider) -> int:
             fresh = _create_run(
                 rec.thread_id, rec.text,
                 rider=_rider_from_fields(rec.rider), sender=rec.sender,
+                location=_location_from_fields(source.location),
                 user_origin=rec.sender is None,
                 interjection_work_id=source.work_id if rec.sender is None else None)
             # The retried turn keeps the ORIGINAL message's context rider
-            # (sent_at/tz/lat/lon from the journal entry — recovery fidelity,
+            # and private observation from the journal entry (recovery fidelity,
             # like the restart drain).
             _RESUME_SCHEDULER.submit(fresh.id, tid)
             n += 1
@@ -2083,11 +2084,15 @@ def _runs_before_browser_reset(runs: list[Run]) -> list[Run]:
 
 
 def _pending_run_records(tid: str) -> list[PendingMessage]:
-    """Interjection adapter; never expose a follower across a reset debt."""
+    """Interjection adapter; stop at reset debt or a changed saved observation."""
     runs = _runs().list(tid)
     owner_id = _TURN_INTERJECTION.get(tid, {}).get("run_id")
     owner = next((run for run in runs if run.id == owner_id), None)
     eligible = _runs_before_browser_reset(runs)
+    # Keep a changed observation and all later messages for their own turn.
+    boundary = next((index for index, run in enumerate(eligible)
+                     if run.status == "pending" and changes_saved_phone_location(run, owner)), len(eligible))
+    eligible = eligible[:boundary]
     return [PendingMessage(
         thread_id=run.thread_id, text=run.text or "", sender=run.sender,
         rider=run.rider, enqueued_at=run.created_at, origin=run.origin, id=run.id)
@@ -3342,13 +3347,13 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
         pass  # thread deletion removes its run store while a dispatcher unwinds.
 
 
-def _hermes_steering(run: Run, consumed=()) -> list[dict]:
+def _hermes_steering(run: Run, consumed=(), *, peek=True) -> list[dict]:
     """Offer only this owner's journaled follow-ups; claim persisted identities."""
     with _RUN_ADMISSION_LOCK:
         service = _runs()
         runs = service.list(run.thread_id)
         browser_authority.execution_sequence(runs, run.id)
-        return offer_followups(service, run, _runs_before_browser_reset(runs), consumed)
+        return offer_followups(service, run, _runs_before_browser_reset(runs), consumed, peek=peek)
 
 
 def _reconcile_hermes_steering(tid: str) -> None:
@@ -3360,7 +3365,8 @@ def _reconcile_hermes_steering(tid: str) -> None:
 def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
     """Dispatch native work and retain its process across same-work successors."""
     tid = run.thread_id
-    if run.status == "pending" and run.interjection_work_id is not None:
+    if (run.status == "pending" and run.interjection_work_id is not None
+            and _runs().get(tid, run.id).steering_offered is not False):
         try:
             _reconcile_hermes_steering(tid)
         except Exception:
@@ -3476,7 +3482,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                 reply = _HERMES_RUNTIME.run_slice(
                     run, work_dir=work_dir, agent_dir=MANAGER.thread_agent_dir(tid),
                     thread_scope=(MANAGER.root_dir, tid), handle=handle, admitted=admitted,
-                    steering=lambda consumed: _hermes_steering(run, consumed),
+                    steering=lambda consumed, *, peek=True: _hermes_steering(run, consumed, peek=peek),
                     extraction_allowed=lambda host, port: (
                         host in EGRESS_BASE_HOSTS or EGRESS_STORE is not None and any(
                             grant.state == "approved" and grant.host == host and grant.port == port
@@ -3507,7 +3513,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
             successor = _create_run(tid, None, resume=True, work_id=run.work_id,
                                     user_event_id=run.user_event_id, active_ms=carry,
                                     pending_text=run.text or run.pending_text, rider=run.rider,
-                                    origin=run.origin)
+                                    location=_location_from_fields(run.location), origin=run.origin)
             _set_status(tid, "paused", pending_message=run.text or run.pending_text,
                         accumulated_active_ms=carry)
             ticket = _RESUME_SCHEDULER.reserve(successor.id, tid)
