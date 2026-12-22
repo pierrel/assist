@@ -9,14 +9,22 @@ a crash before its registry record.  Synthetic ids throughout.
 
 The R2 admission-path regressions (record_dispatch resurrection,
 empty-reservation re-adoption, dispatch provenance) reuse the same
-fixture against the real creation core.
+fixture against the real creation core.  The R2 selector regressions
+replay an accepted key after a catalog reorder: a rebuilt tool with no
+retained listing must ask for a fresh list, and the host must resolve the
+original target from the registry before the selector's resolution is
+trusted.
 """
+import json
 import os
 import shutil
+from types import SimpleNamespace
 
 import pytest
 
-from assist.dispatch import DispatchContext, dispatch_context
+from assist.catalog import ThreadCatalog
+from assist.dispatch import (DispatchContext, dispatch_context,
+                             dispatch_tools)
 from manage.web import state, threads
 
 DISPATCHER = "20261221000000-dispatcher"
@@ -368,3 +376,132 @@ def test_dispatch_first_turn_is_not_user_provenance(dispatch_world):
     run2 = threads._runs().get(tid2, run_id2)
     assert run2.origin is None
     assert run2.user_event_id == run2.id
+
+def test_number_without_retained_listing_asks_for_a_fresh_list(
+        dispatch_world, monkeypatch):
+    """R2 finding 1, before acceptance: an UNACCEPTED numbered selector with
+    no retained listing asks for a fresh list.  A rebuilt binding has no
+    listing and the key is not yet accepted, so a number would resolve
+    against the live — reordered — catalog and guess.  It must not reach
+    admission.
+    """
+    worker_b = "20261221000002-worker-b"
+    os.makedirs(os.path.join(state.MANAGER.root_dir, worker_b), exist_ok=True)
+    monkeypatch.setattr(threads, "_dispatch_target_assistant",
+                        lambda tid: "general-agent")
+    order = [TARGET, worker_b, DISPATCHER]
+    monkeypatch.setattr(state.MANAGER, "list", lambda: list(order))
+    catalog = ThreadCatalog(state.MANAGER)
+    runtime = SimpleNamespace(tool_call_id="call-unaccepted")
+
+    ctx = DispatchContext(dispatcher_tid=DISPATCHER,
+                          dispatcher_work_id="dispatcher-work",
+                          on_dispatch=threads._dispatch_on_target,
+                          on_new=threads._dispatch_on_new_thread,
+                          on_read=threads._dispatch_read_response,
+                          on_accepted=threads._dispatch_accepted)
+    with dispatch_context(ctx):
+        # a rebuilt binding: no list_threads call, so no retained listing.
+        rebuilt = dispatch_tools(catalog, [],
+                                 on_dispatch=threads._dispatch_on_target,
+                                 on_new=threads._dispatch_on_new_thread,
+                                 on_read=threads._dispatch_read_response,
+                                 on_accepted=threads._dispatch_accepted)
+        refusal = rebuilt[1]("1", "brief", runtime)
+
+    assert isinstance(refusal, str) and "list_threads" in refusal
+    assert not any(r.dispatch_key == "dispatch:dispatcher-work:call-unaccepted"
+                   for r in threads._runs().scan_all())
+
+
+def test_accepted_key_replay_resolves_the_original_target(
+        dispatch_world, monkeypatch):
+    """R2 finding 1, the causal replay through the real tool: dispatch A,
+    reorder the catalog so A's number now means B, rebuild the tool with no
+    listing, and replay the SAME tool-call key.  The host-owned accepted
+    lookup answers before the mutable selector, so the replay recovers A's
+    Run and acknowledges A — zero second Runs, no overwritten record.
+    """
+    worker_b = "20261221000002-worker-b"
+    os.makedirs(os.path.join(state.MANAGER.root_dir, worker_b), exist_ok=True)
+    with open(os.path.join(state.MANAGER.root_dir, TARGET,
+                           "description.txt"), "w") as fh:
+        fh.write("worker-a-topic\n")
+    with open(os.path.join(state.MANAGER.root_dir, worker_b,
+                           "description.txt"), "w") as fh:
+        fh.write("worker-b-topic\n")
+    monkeypatch.setattr(threads, "_dispatch_target_assistant",
+                        lambda tid: "general-agent")
+    order = [TARGET, worker_b, DISPATCHER]
+    monkeypatch.setattr(state.MANAGER, "list", lambda: list(order))
+    catalog = ThreadCatalog(state.MANAGER)
+    key = "dispatch:dispatcher-work:call-1"
+    runtime = SimpleNamespace(tool_call_id="call-1")
+
+    def tools():
+        return dispatch_tools(catalog, [],
+                              on_dispatch=threads._dispatch_on_target,
+                              on_new=threads._dispatch_on_new_thread,
+                              on_read=threads._dispatch_read_response,
+                              on_accepted=threads._dispatch_accepted)
+
+    ctx = DispatchContext(dispatcher_tid=DISPATCHER,
+                          dispatcher_work_id="dispatcher-work",
+                          on_dispatch=threads._dispatch_on_target,
+                          on_new=threads._dispatch_on_new_thread,
+                          on_read=threads._dispatch_read_response,
+                          on_accepted=threads._dispatch_accepted)
+    with dispatch_context(ctx):
+        first_binding = tools()
+        # list_threads returns numbered TEXT, not JSON (the contract).
+        assert first_binding[0]().startswith("1. ")
+        first = json.loads(first_binding[1]("1", "brief", runtime))
+        assert first["dispatched"] == TARGET
+        record = state.dispatch_record(DISPATCHER, key)
+        assert record is not None and record["target_tid"] == TARGET
+        a_run = record["target_run_id"]
+
+        # the catalog reorders and the tool set is rebuilt: no listing.
+        order.reverse()
+        second = tools()[1]("1", "brief", runtime)
+
+    # the accepted key resolved before the selector: A's acknowledgement.
+    ack = json.loads(second)
+    assert ack["dispatched"] == TARGET
+    assert ack["description"] == "worker-a-topic"
+    # no second Run, no overwritten association.
+    record2 = state.dispatch_record(DISPATCHER, key)
+    assert record2["target_tid"] == TARGET
+    assert record2["target_run_id"] == a_run
+    keyed = [r for r in threads._runs().scan_all() if r.dispatch_key == key]
+    assert len(keyed) == 1 and keyed[0].thread_id == TARGET
+
+
+def test_host_backstop_record_wins_over_resolved_tid(
+        dispatch_world, monkeypatch):
+    """R2 finding 1, host backstop: a direct caller replays the same key
+    against a different (reordered) target.  The host's own accepted lookup
+    wins over the resolved tid — no second Run, no overwritten record, and a
+    repeated accepted replay stays idempotent.
+    """
+    worker_b = "20261221000002-worker-b"
+    os.makedirs(os.path.join(state.MANAGER.root_dir, worker_b), exist_ok=True)
+    registered = _pending(TARGET, work_id=WORK, dispatch_key=DISPATCH_KEY)
+    state.record_dispatch(DISPATCHER, DISPATCH_KEY, TARGET, registered.id)
+    monkeypatch.setattr(threads, "_dispatch_target_assistant",
+                        lambda tid: "general-agent")
+    ctx = DispatchContext(dispatcher_tid=DISPATCHER,
+                          dispatcher_work_id="dispatcher-work",
+                          on_dispatch=threads._dispatch_on_target,
+                          on_new=threads._dispatch_on_new_thread,
+                          on_read=threads._dispatch_read_response,
+                          on_accepted=threads._dispatch_accepted)
+    with dispatch_context(ctx):
+        for _ in range(2):  # repeated accepted replay
+            result = threads._dispatch_on_target(worker_b, "brief", "call-1")
+    assert result == {"thread_id": TARGET, "status": "dispatched",
+                      "run_id": registered.id}
+    assert threads._runs().list(worker_b) == []
+    record = state.dispatch_record(DISPATCHER, DISPATCH_KEY)
+    assert record["target_tid"] == TARGET
+    assert record["target_run_id"] == registered.id

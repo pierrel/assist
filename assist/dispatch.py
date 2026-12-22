@@ -43,14 +43,19 @@ class DispatchContext:
     ``None``.  ``tool_call_id`` is the tool call's own id; the production
     callback folds it (with the dispatcher's work id) into the dispatch key.
     ``dispatcher_tid`` is the loop guard: a dispatch must not target the
-    dispatcher's own thread.  Set by ``manage/web/threads.py`` for a
-    dispatch-agent turn.
+    dispatcher's own thread.  ``on_accepted(dispatch_key)`` is the
+    host-owned accepted-key lookup: it returns the registry record for an
+    already-accepted dispatch key, or ``None``.  The tools consult it before
+    any mutable selector validation, so a rebuilt tool with no listing cannot
+    re-guess a dispatch the host already accepted.  Set by
+    ``manage/web/threads.py`` for a dispatch-agent turn.
     """
     dispatcher_tid: str
     dispatcher_work_id: str
     on_dispatch: Callable[[str, str, str], dict]
     on_new: Callable[[str, str, str], dict]
     on_read: Callable[[str], str | None]
+    on_accepted: Callable[[str], dict | None] = None
 
 
 DISPATCH_CONTEXT: contextvars.ContextVar[DispatchContext | None] = \
@@ -67,7 +72,7 @@ def dispatch_context(ctx: DispatchContext):
         DISPATCH_CONTEXT.reset(token)
 
 
-def _resolve_callbacks(on_dispatch, on_new, on_read):
+def _resolve_callbacks(on_dispatch, on_new, on_read, on_accepted):
     """Injected callback wins; otherwise read the per-run contextvar.
 
     A tool fired outside a dispatch turn with no injected callback is a
@@ -83,24 +88,35 @@ def _resolve_callbacks(on_dispatch, on_new, on_read):
             if ctx is None:
                 return (f"Dispatch wiring is missing for this turn (no "
                         f"{attr} available). Report it; do not retry.")
-            return getattr(ctx, attr)(*args)
+            cb = getattr(ctx, attr)
+            if cb is None:
+                return (f"Dispatch wiring is missing for this turn (no "
+                        f"{attr} available). Report it; do not retry.")
+            return cb(*args)
         return call
 
     return (resolve(on_dispatch, "on_dispatch"),
             resolve(on_new, "on_new"),
-            resolve(on_read, "on_read"))
+            resolve(on_read, "on_read"),
+            resolve(on_accepted, "on_accepted"))
 
 
 def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
-                   on_read=None) -> list:
+                   on_read=None, on_accepted=None) -> list:
     """The four dispatch tools, closing over the read-only ``catalog``, the
     ``domains`` labels, and the host callbacks (injected or contextvar).
 
     Session-scoped: build a fresh set per dispatch turn — ``_last`` (the
-    listing that numbers resolve against) is per-turn state.
+    listing that numbers resolve against) is per-turn state.  Before any
+    mutable selector validation, ``dispatch_thread`` asks the host
+    (``on_accepted``) whether the dispatch key is already accepted: a
+    rebuilt set with no listing recovers the accepted target from the
+    registry instead of guessing, and an unaccepted numbered selector with
+    no listing asks for a fresh list rather than guessing against the live
+    (mutable) catalog.
     """
-    on_dispatch, on_new, on_read = _resolve_callbacks(
-        on_dispatch, on_new, on_read)
+    on_dispatch, on_new, on_read, on_accepted = _resolve_callbacks(
+        on_dispatch, on_new, on_read, on_accepted)
     _last: list = []
 
     def list_threads() -> str:
@@ -130,9 +146,33 @@ def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
         this conversation, so the brief must stand alone — what to do, the
         inputs it needs, and what to return. Dispatch here whenever a thread
         owns the work, even if you could do it yourself."""
+        ctx = DISPATCH_CONTEXT.get()
+        dispatch_key = None
+        if ctx is not None:
+            dispatch_key = f"dispatch:{ctx.dispatcher_work_id}:{runtime.tool_call_id}"
+        accepted = (on_accepted(dispatch_key) if dispatch_key is not None
+                    else None)
+        if accepted is not None:
+            # The key was already accepted: the registry is the trusted
+            # association.  Recover the original target and acknowledge it —
+            # no new admission — so a rebuilt tool with no listing, or a
+            # reordered catalog, cannot admit a duplicate worker or overwrite
+            # the registration.
+            target_tid = accepted["target_tid"]
+            target = catalog.get(target_tid)
+            return json.dumps({"dispatched": target_tid,
+                               "description": (target.description if target
+                                               else target_tid),
+                               "status": "dispatched"})
         stripped = str(selector or "").strip()
-        entries = ((_last or catalog.entries()) if stripped.isdigit()
-                   else catalog.entries())
+        if stripped.isdigit() and not _last:
+            # An unaccepted numbered selection with no retained listing: a
+            # number would guess at a reordering.  Ask for a fresh list.
+            return ("A number only means something against a listing — this "
+                    "turn hasn't listed the threads yet. Call list_threads, "
+                    "then dispatch by the number it shows, or by the thread's "
+                    "topic or id.")
+        entries = _last if stripped.isdigit() else catalog.entries()
         entry, ambiguous = _resolve(selector, entries)
         if entry is None:
             if ambiguous:
@@ -142,7 +182,6 @@ def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
                         "Ask which one, or dispatch by its id.")
             return (f"No thread matches {selector!r}. List the threads, or "
                     "start a new one with new_thread if none owns this.")
-        ctx = DISPATCH_CONTEXT.get()
         if ctx is not None and ctx.dispatcher_tid == entry.id:
             return ("That is this dispatch thread itself — dispatch to one of "
                     "the other threads instead.")

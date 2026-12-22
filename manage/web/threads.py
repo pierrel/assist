@@ -151,6 +151,7 @@ from manage.web.state import (
     SCHEDULE_STORE,
     SUBSCRIPTION_STORE,
     THREAD_ASSISTANTS,
+    dispatch_record,
     dispatchers_of,
     dispatch_records_for_thread,
     iter_dispatch_records,
@@ -3131,6 +3132,20 @@ def _dispatch_target_assistant(tid: str) -> str | None:
     return thread_assistant(tid)
 
 
+def _dispatch_accepted(dispatch_key: str):
+    """The registry record for an already-accepted dispatch key, or None.
+
+    The host-owned accepted-key lookup the tools consult before any mutable
+    selector validation: a rebuilt tool with no retained listing, or a
+    reordered catalog, recovers the accepted target/Run from the registry
+    instead of admitting a duplicate worker.
+    """
+    ctx = DISPATCH_CONTEXT.get()
+    if ctx is None:
+        return None
+    return dispatch_record(ctx.dispatcher_tid, dispatch_key)
+
+
 def _dispatch_on_target(tid: str, instructions: str, tool_call_id: str):
     """Commit a background-tier turn run on the target thread.
 
@@ -3143,15 +3158,41 @@ def _dispatch_on_target(tid: str, instructions: str, tool_call_id: str):
     A replay after a crash between persisting the Run and writing the
     record restores the association; if the run (or a same-work successor)
     already settled, the completion wake was lost and is reconciled here.
+
+    An already-accepted dispatch key resolves its original target before
+    the selector's resolution is trusted.  The tools query the registry
+    (``on_accepted``) before any mutable selector validation, so a rebuilt
+    tool with no listing or a reordered catalog cannot admit a duplicate
+    worker; the host repeats the lookup here as the authoritative backstop
+    for direct callers, so the record wins over the resolved ``tid`` and
+    the same-work replay stays idempotent.
     """
     ctx = DISPATCH_CONTEXT.get()
     assert ctx is not None  # the tools only fire inside a dispatch turn
+    dispatch_key = f"dispatch:{ctx.dispatcher_work_id}:{tool_call_id}"
+    accepted = dispatch_record(ctx.dispatcher_tid, dispatch_key)
+    if accepted is not None and accepted.get("target_tid") != tid:
+        # The key was already accepted for another target: the selector
+        # resolved against a reordered catalog.  The registry is the
+        # trusted association — the original target stands, no second Run
+        # is admitted, and the record is not overwritten.  A settled
+        # logical work's lost wake is reconciled (the wake key dedupes).
+        try:
+            original = _runs().get(accepted["target_tid"],
+                                   accepted["target_run_id"])
+        except RunNotFound:
+            original = None
+        if original is not None:
+            settled = _dispatch_logical_outcome(original)
+            if settled is not None:
+                _complete_dispatch_handoff(settled)
+        return {"thread_id": accepted["target_tid"], "status": "dispatched",
+                "run_id": accepted["target_run_id"]}
     assistant_id = _dispatch_target_assistant(tid)
     if assistant_id is None:
         return ("Dispatch failed: that thread is not a Deep Agents worker, so a "
                 "dispatched turn cannot execute there. Dispatch to a Deep Agents "
                 "thread, or use new_thread to start one.")
-    dispatch_key = f"dispatch:{ctx.dispatcher_work_id}:{tool_call_id}"
     run = _create_run(tid, instructions, origin="dispatch",
                       dispatch_key=dispatch_key, assistant_id=assistant_id)
     record_dispatch(ctx.dispatcher_tid, dispatch_key, tid, run.id)
@@ -3356,7 +3397,8 @@ def _dispatch_turn_context(run: Run):
             dispatcher_work_id=run.work_id,
             on_dispatch=_dispatch_on_target,
             on_new=_dispatch_on_new_thread,
-            on_read=_dispatch_read_response)):
+            on_read=_dispatch_read_response,
+            on_accepted=_dispatch_accepted)):
         yield
 
 
