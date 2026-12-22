@@ -6,8 +6,13 @@ deduplication, same-work association for a successor whose own key is
 unregistered, startup reconciliation of a logical work's outcome (not
 only the registered run), and replay of an already-terminal worker after
 a crash before its registry record.  Synthetic ids throughout.
+
+The R2 admission-path regressions (record_dispatch resurrection,
+empty-reservation re-adoption, dispatch provenance) reuse the same
+fixture against the real creation core.
 """
 import os
+import shutil
 
 import pytest
 
@@ -242,3 +247,87 @@ def test_replay_reconciles_a_settled_successor_of_an_interrupted_original(
     assert len(wakes) == 1
     # The wake stands for the registered run (the association's anchor).
     assert wakes[0].dispatch_key == f"dispatch-completion:{run_id}"
+
+
+# --- R2 admission-path regressions -------------------------------------
+
+
+def test_record_dispatch_does_not_resurrect_a_deleted_dispatcher(
+        dispatch_world):
+    """The registry is owned by the dispatcher's lifetime.
+
+    A recursive parent create would resurrect a dispatcher deleted
+    between the check and the write, leaving an orphan ``dispatches/``
+    tree.  The leaf must publish under an existing dispatcher only.
+    """
+    root = state.MANAGER.root_dir
+    state.record_dispatch(DISPATCHER, DISPATCH_KEY, TARGET, "run-1")
+    record = state.dispatch_record(DISPATCHER, DISPATCH_KEY)
+    assert record is not None and record["target_run_id"] == "run-1"
+    assert os.path.isfile(
+        state._dispatch_record_path(DISPATCHER, DISPATCH_KEY))
+
+    shutil.rmtree(os.path.join(root, DISPATCHER))
+    with pytest.raises(FileNotFoundError):
+        state.record_dispatch(DISPATCHER, "dispatch:dispatcher-work:call-2",
+                              TARGET, "run-2")
+    # The dead dispatcher stays dead: no directory, no record.
+    assert not os.path.exists(os.path.join(root, DISPATCHER))
+    assert state.dispatch_record(DISPATCHER,
+                                 "dispatch:dispatcher-work:call-2") is None
+
+
+def test_empty_reservation_is_re_adopted_not_replayed_as_work(
+        dispatch_world):
+    """A crash right after ``reserve_visible`` leaves a reserved directory
+    with no status.  The retry must restore initialization ownership
+    (re-project ``initializing`` with its ``pending_run_id``) instead of
+    replaying a bare directory as accepted work.
+    """
+    thread_id = "20261221000009-reserved"
+    tid = state.MANAGER.reserve_visible("deepagents", thread_id)
+    assert tid == thread_id
+    assert not state._has_persisted_status(tid)
+
+    tid2, run_id, _ = threads.create_thread_with_message_core(
+        "brief", None, thread_id=thread_id)
+    assert tid2 == thread_id
+    status = state._get_status(tid)
+    assert status["stage"] == "initializing"
+    assert status["pending_run_id"] == run_id
+    assert threads._runs().get(tid, run_id).status == "pending"
+
+
+def test_genuine_replay_keeps_the_persisted_status(dispatch_world):
+    """The re-adoption guard must not fire on a real replay: a thread
+    with a persisted status is never re-projected to ``initializing``.
+    """
+    thread_id = "20261221000010-replayed"
+    tid, run_id, _ = threads.create_thread_with_message_core(
+        "brief", None, thread_id=thread_id)
+    state._set_status(tid, "ready")
+
+    threads.create_thread_with_message_core("brief", None,
+                                            thread_id=thread_id)
+    assert state._get_status(tid)["stage"] == "ready"
+    assert state._get_status(tid).get("pending_run_id") is None
+
+
+def test_dispatch_first_turn_is_not_user_provenance(dispatch_world):
+    """A dispatch worker's first Run carries ``origin="dispatch"`` and no
+    ``user_event_id``; an ordinary browser first turn keeps user
+    provenance.  The old unconditional ``user_origin=True`` would have
+    raised in the RunService provenance guard.
+    """
+    thread_id = "dispatch-" + "0" * 24
+    tid, run_id, _ = threads.create_thread_with_message_core(
+        "brief", None, thread_id=thread_id, dispatch_key=DISPATCH_KEY,
+        origin="dispatch")
+    run = threads._runs().get(tid, run_id)
+    assert run.origin == "dispatch"
+    assert run.user_event_id is None
+
+    tid2, run_id2, _ = threads.create_thread_with_message_core("hello", None)
+    run2 = threads._runs().get(tid2, run_id2)
+    assert run2.origin is None
+    assert run2.user_event_id == run2.id

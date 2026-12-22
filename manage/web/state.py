@@ -493,6 +493,17 @@ def _status_path(tid: str) -> str:
     return os.path.join(MANAGER.thread_dir(tid), "status.json")
 
 
+def _has_persisted_status(tid: str) -> bool:
+    """True iff ``status.json`` exists on disk.
+
+    ``_get_status`` defaults a missing file to ``{"stage": "ready"}``, which
+    cannot distinguish "never persisted" from a ready thread.  Admission
+    replay needs that distinction: a reserved directory with no status file
+    is an empty reservation, not accepted work.
+    """
+    return os.path.isfile(_status_path(tid))
+
+
 def _get_status(tid: str) -> dict:
     path = _status_path(tid)
     if not os.path.isfile(path):
@@ -903,12 +914,25 @@ def record_dispatch(dispatcher_tid: str, dispatch_key: str, target_tid: str,
     target's terminal write and the hook is replayed by startup
     reconciliation, and a same-work continuation resolves its association
     through this record rather than by copying the key.
+
+    The registry is owned by the dispatcher's lifetime: the record's parent
+    directory is created here (under an existing dispatcher), but the leaf
+    is published with ``create_parent=False`` so a dispatcher deleted
+    between the check and the write cannot be resurrected by a recursive
+    parent create.
     """
+    if not os.path.isdir(MANAGER.thread_dir(dispatcher_tid)):
+        raise FileNotFoundError(
+            f"dispatcher {dispatcher_tid} has no thread directory; its "
+            "dispatch registry died with it")
+    os.makedirs(os.path.dirname(_dispatch_record_path(dispatcher_tid, dispatch_key)),
+                exist_ok=True)
     _atomic_write(_dispatch_record_path(dispatcher_tid, dispatch_key),
                   json.dumps({"dispatch_key": dispatch_key,
                               "target_tid": target_tid,
                               "target_run_id": target_run_id,
-                              "created_at": datetime.now().isoformat(timespec="seconds")}))
+                              "created_at": datetime.now().isoformat(timespec="seconds")}),
+                  create_parent=False)
 
 
 def _each_dispatch_record():

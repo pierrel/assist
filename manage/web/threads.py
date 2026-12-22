@@ -166,6 +166,7 @@ from manage.web.state import (
     _get_domain_manager,
     _get_sandbox_backend,
     _get_status,
+    _has_persisted_status,
     _get_timings,
     _has_unmerged_changes,
     _review_base,
@@ -3187,7 +3188,8 @@ def _dispatch_on_new_thread(domain: str, first_message: str,
                  + hashlib.sha256(dispatch_key.encode()).hexdigest()[:24])
     tid, run_id, selected = create_thread_with_message_core(
         first_message, domain, assistant_id="general-agent",
-        dispatch_key=dispatch_key, thread_id=thread_id)
+        dispatch_key=dispatch_key, thread_id=thread_id,
+        origin="dispatch")
     record_dispatch(ctx.dispatcher_tid, dispatch_key, tid, run_id)
     replayed = _runs().get(tid, run_id)
     settled = _dispatch_logical_outcome(replayed)
@@ -5069,8 +5071,15 @@ def create_thread_with_message_core(
     dispatch_key: str | None = None, run_id: str | None = None,
     work_id: str | None = None, assistant_id: str = "general-agent",
     parent_thread_id: str | None = None,
+    origin: str | None = None,
 ) -> tuple[str, str, str | None]:
-    """Persist a new thread's first Run before its slow initialization starts."""
+    """Persist a new thread's first Run before its slow initialization starts.
+
+    ``origin`` marks a background-originated first turn (a dispatch worker).
+    A dispatch run carries ``origin="dispatch"`` and is *not* user provenance:
+    no ``user_event_id``, and no foreground queue promotion.  Ordinary browser
+    and phone callers leave it ``None`` and keep the user-origin default.
+    """
     # The clone scheduler has one worker.  Bound admission *before* publishing a
     # directory or Run, otherwise unauthenticated browser POSTs can retain an
     # arbitrary on-disk clone backlog while that worker is blocked on a remote.
@@ -5087,6 +5096,13 @@ def create_thread_with_message_core(
         replay = (thread_id is not None
                   and os.path.isdir(MANAGER.thread_dir(thread_id)))
         tid = MANAGER.reserve_visible(selected_engine, thread_id)
+        if replay and not _has_persisted_status(tid):
+            # A directory with no status is an *empty reservation*: the first
+            # admission reserved the path and crashed before persisting any
+            # accepted work.  A genuine replay always has a status.  Re-adopt
+            # the reservation so this attempt restores initialization
+            # ownership instead of admitting a Run into a bare directory.
+            replay = False
         set_thread_assistant(tid, assistant_id)
         if selected:
             bind_git(MANAGER.thread_dir(tid), selected)
@@ -5102,7 +5118,8 @@ def create_thread_with_message_core(
                         domain=selected or "", started_at=started_at)
         run = _create_run(tid, text, rider=rider, location=location,
                           run_id=run_id, work_id=work_id,
-                          dispatch_key=dispatch_key, user_origin=True,
+                          dispatch_key=dispatch_key, origin=origin,
+                          user_origin=origin is None,
                           assistant_id=assistant_id,
                           parent_thread_id=parent_thread_id)
         # A first Run needs its slow clone before execution.  Persist that relation so
