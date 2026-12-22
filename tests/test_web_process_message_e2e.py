@@ -1227,3 +1227,60 @@ def test_dispatch_completion_reads_its_own_work_not_a_later_turn(client, monkeyp
         "thread-dispatcher", "check", assistant_id="dispatch-agent")
     with threads._dispatch_turn_context(ad_hoc):
         assert DISPATCH_CONTEXT.get().on_read("thread-e2e") == "answer C"
+
+
+def test_completion_reader_follows_a_repaired_same_work_successor(client, monkeypatch, tmp_path):
+    """An approval-repair successor supersedes a stale terminal answer.
+
+    The supported same-work repair path (``RunService.repair_approval``,
+    the path ``repair_approval_core`` rechecks through) appends a pending
+    successor after an error predecessor whose approval went checkpoint-
+    blocked.  While that successor is pending, the completion must report
+    no response yet — not the failed predecessor's stale terminal state —
+    and after the successor settles with its captured answer, the
+    completion reads that.
+    """
+    from assist.dispatch import DISPATCH_CONTEXT
+    from assist.browser.authority import mark_new_thread
+
+    class _IdleChat:
+        thread_id = "thread-e2e"
+
+    (tmp_path / "thread-dispatcher").mkdir()
+    mark_new_thread(str(tmp_path), "thread-dispatcher")
+    _stub_happy_path(monkeypatch, _IdleChat())
+
+    runs = threads._runs()
+    tid = "thread-e2e"
+    action = {"name": "send_email", "args": {"to": "x@example.test",
+                                             "subject": "S", "body": "B"}}
+    failed = threads._create_run(tid, "blocked job", work_id="work-R")
+    runs.claim(tid, failed.id)
+    record = runs.publish_approval(tid, failed.id, action=action,
+                                   requests=[action],
+                                   proposal={"kind": "send_email", "action": action},
+                                   interrupt_id="gate", checkpoint_id="proposal")
+    decision = {"type": "approve", "approval_interrupt_id": "gate",
+                "email_review_identity": ("New <new@example.test>",
+                                          "cc@example.test")}
+    runs.accept_approval(tid, record.id, decision, [{"type": decision["type"]}])
+    runs.reconcile_approval(tid, record.id, checkpoint_id=None,
+                            blocked_reason="checkpoint fault")
+    # accept_approval already cancelled the execution run; repair_approval
+    # accepts a cancelled predecessor.
+    successor = runs.repair_approval(tid, record.id, checkpoint_id="cp-new")
+    assert successor.status == "pending" and successor.work_id == "work-R"
+
+    wake = threads._create_run(
+        "thread-dispatcher", "completion wake", origin="dispatch-completion",
+        work_id="dispatch-completion:work-R", assistant_id="dispatch-agent")
+
+    def read():
+        with threads._dispatch_turn_context(wake):
+            return DISPATCH_CONTEXT.get().on_read(tid)
+
+    # Unsettled successor: no response yet, never the stale error's state.
+    assert read() is None
+
+    runs.transition(tid, successor.id, "success", result="repaired answer")
+    assert read() == "repaired answer"

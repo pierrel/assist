@@ -3282,24 +3282,27 @@ def _dispatch_completion_reader(wake_run: Run):
 
     A ``dispatch-completion`` wake stands for one registered logical work:
     its host-created work_id is ``dispatch-completion:{registered.work_id}``.
-    The trusted read answers with THAT work's settled Run's captured result on
-    the target thread — never a later job's or an ordinary user turn's
-    checkpoint, which a latest-finished selection would otherwise prefer.  A
-    settled Run with no captured result (historical, or recovered before
-    capture existed) reports unavailable honestly; it is never back-filled
-    from an unbound last checkpoint.  An unsettled work reports no response
-    yet.  The binding is host metadata (origin and the wake's work_id), not a
-    model-facing argument.
+    The trusted read answers with THAT work's captured result on the target
+    thread — never a later job's or an ordinary user turn's checkpoint,
+    which a latest-finished selection would otherwise prefer.  The target's
+    latest same-work run is resolved through the existing
+    ``_dispatch_logical_outcome`` resolver, so a repair or recovery
+    successor supersedes a stale terminal predecessor: while that successor
+    is still pending the work is unsettled and the read reports no response
+    yet.  A settled Run with no captured result (historical, or recovered
+    before capture existed) reports unavailable honestly; it is never
+    back-filled from an unbound last checkpoint.  The binding is host
+    metadata (origin and the wake's work_id), not a model-facing argument.
     """
     registered_work = wake_run.work_id[len("dispatch-completion:"):]
 
     def read(tid: str) -> str | None:
-        settled = [run for run in _runs().list(tid)
-                   if run.work_id == registered_work
-                   and run.status in {"success", "error", "timeout", "cancelled"}]
-        if not settled:
+        same_work = [run for run in _runs().list(tid) if run.work_id == registered_work]
+        if not same_work:
             return None
-        latest = settled[-1]
+        latest = _dispatch_logical_outcome(same_work[-1])
+        if latest is None:
+            return None
         if latest.result:
             return latest.result
         if latest.status == "success":
@@ -4776,13 +4779,16 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                 _terminal = ("awaiting_approval", pending_email.get("body", ""))
             else:
                 if resp and _run is not None:
-                    # Capture this turn's own answer at its owning execution
-                    # boundary, under the queue hold: a dispatch completion must
-                    # read the dispatched work's captured result, not whatever a
-                    # later job or ordinary user turn leaves in the thread's
-                    # checkpoint. The terminal transition in _execute_run_active
-                    # keeps it (a None result preserves the current value) and
-                    # appends the Git notice when one exists.
+                    # Capture this turn's own answer at its success exit:
+                    # the local resp and this turn's run identity bind the
+                    # answer, and no other turn can complete on the thread
+                    # until this _process_message returns.  A dispatch
+                    # completion reads the dispatched work's captured
+                    # result, not whatever a later job or ordinary user
+                    # turn leaves in the thread's checkpoint. The terminal
+                    # transition in _execute_run_active keeps it (a None
+                    # result preserves the current value) and appends the
+                    # Git notice when one exists.
                     _runs().transition(tid, _run.id, "running", result=resp)
                 _set_status(tid, "ready", mark_unseen=not _quiet_ready(_run),
                             **({"git_notice": git_publication_notice}
