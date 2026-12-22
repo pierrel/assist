@@ -1266,8 +1266,8 @@ def test_completion_reader_follows_a_repaired_same_work_successor(client, monkey
     runs.accept_approval(tid, record.id, decision, [{"type": decision["type"]}])
     runs.reconcile_approval(tid, record.id, checkpoint_id=None,
                             blocked_reason="checkpoint fault")
-    # accept_approval already cancelled the execution run; repair_approval
-    # accepts a cancelled predecessor.
+    # reconcile_approval with blocked_reason cancelled the execution run;
+    # repair_approval accepts a cancelled predecessor.
     successor = runs.repair_approval(tid, record.id, checkpoint_id="cp-new")
     assert successor.status == "pending" and successor.work_id == "work-R"
 

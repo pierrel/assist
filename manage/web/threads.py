@@ -4781,14 +4781,12 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                 if resp and _run is not None:
                     # Capture this turn's own answer at its success exit:
                     # the local resp and this turn's run identity bind the
-                    # answer, and no other turn can complete on the thread
-                    # until this _process_message returns.  A dispatch
-                    # completion reads the dispatched work's captured
-                    # result, not whatever a later job or ordinary user
-                    # turn leaves in the thread's checkpoint. The terminal
-                    # transition in _execute_run_active keeps it (a None
-                    # result preserves the current value) and appends the
-                    # Git notice when one exists.
+                    # answer.  A dispatch completion reads the dispatched
+                    # work's captured result, not whatever a later job or
+                    # ordinary user turn leaves in the thread's checkpoint.
+                    # The terminal transition in _execute_run_active keeps
+                    # it (a None result preserves the current value) and
+                    # appends the Git notice when one exists.
                     _runs().transition(tid, _run.id, "running", result=resp)
                 _set_status(tid, "ready", mark_unseen=not _quiet_ready(_run),
                             **({"git_notice": git_publication_notice}
