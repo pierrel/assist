@@ -3277,6 +3277,41 @@ def _dispatch_read_response(tid: str) -> str | None:
             + (f": {latest.error}" if latest.error else "."))
 
 
+def _dispatch_completion_reader(wake_run: Run):
+    """The completion wake's own dispatched work's captured answer.
+
+    A ``dispatch-completion`` wake stands for one registered logical work:
+    its host-created work_id is ``dispatch-completion:{registered.work_id}``.
+    The trusted read answers with THAT work's settled Run's captured result on
+    the target thread — never a later job's or an ordinary user turn's
+    checkpoint, which a latest-finished selection would otherwise prefer.  A
+    settled Run with no captured result (historical, or recovered before
+    capture existed) reports unavailable honestly; it is never back-filled
+    from an unbound last checkpoint.  An unsettled work reports no response
+    yet.  The binding is host metadata (origin and the wake's work_id), not a
+    model-facing argument.
+    """
+    registered_work = wake_run.work_id[len("dispatch-completion:"):]
+
+    def read(tid: str) -> str | None:
+        settled = [run for run in _runs().list(tid)
+                   if run.work_id == registered_work
+                   and run.status in {"success", "error", "timeout", "cancelled"}]
+        if not settled:
+            return None
+        latest = settled[-1]
+        if latest.result:
+            return latest.result
+        if latest.status == "success":
+            return (f"Dispatched work on thread {tid} finished with no "
+                    f"captured answer; none can be proved. Report that; do "
+                    f"not guess.")
+        return (f"Dispatched thread {tid} finished as {latest.status}"
+                + (f": {latest.error}" if latest.error else "."))
+
+    return read
+
+
 def _dispatch_association(run: Run):
     """The dispatcher a finishing run wakes, and the registered run it stands for.
 
@@ -3387,17 +3422,23 @@ def _dispatch_turn_context(run: Run):
     """Expose the dispatch tools' host wiring for a dispatch-agent turn.
 
     The tools are bound once on the cached Thread, so the per-run wiring
-    rides the contextvar instead of the tool binding.
+    rides the contextvar instead of the tool binding.  A dispatch-completion
+    wake reads through its own dispatched work's captured result; any other
+    dispatch-agent turn keeps the ordinary latest-response read.
     """
     if run.assistant_id != "dispatch-agent":
         yield
         return
+    on_read = _dispatch_read_response
+    if (run.origin == "dispatch-completion"
+            and run.work_id.startswith("dispatch-completion:")):
+        on_read = _dispatch_completion_reader(run)
     with dispatch_context(DispatchContext(
             dispatcher_tid=run.thread_id,
             dispatcher_work_id=run.work_id,
             on_dispatch=_dispatch_on_target,
             on_new=_dispatch_on_new_thread,
-            on_read=_dispatch_read_response,
+            on_read=on_read,
             on_accepted=_dispatch_accepted)):
         yield
 
@@ -4651,6 +4692,11 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                         resp or "assistant update", rider.tz if rider else None)
                     git_publication_notice = _git_result_notice(result_branch)
                 except GitSyncError:
+                    if resp and _run is not None:
+                        # The answer is real; only the Git fence failed. Capture
+                        # it on the Run so the work's own completion still reads
+                        # it instead of a later turn's checkpoint.
+                        _runs().transition(tid, _run.id, "running", result=resp)
                     _terminal = ("error", resp)
                     raise
             # Eligible Git finalization runs inside workspace ownership, including no-file-change turns.
@@ -4729,6 +4775,15 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
             elif pending_email and not pending_gmail:
                 _terminal = ("awaiting_approval", pending_email.get("body", ""))
             else:
+                if resp and _run is not None:
+                    # Capture this turn's own answer at its owning execution
+                    # boundary, under the queue hold: a dispatch completion must
+                    # read the dispatched work's captured result, not whatever a
+                    # later job or ordinary user turn leaves in the thread's
+                    # checkpoint. The terminal transition in _execute_run_active
+                    # keeps it (a None result preserves the current value) and
+                    # appends the Git notice when one exists.
+                    _runs().transition(tid, _run.id, "running", result=resp)
                 _set_status(tid, "ready", mark_unseen=not _quiet_ready(_run),
                             **({"git_notice": git_publication_notice}
                                if git_publication_notice else {}))

@@ -1142,3 +1142,88 @@ def test_changed_delivery_identity_requires_fresh_review_without_resuming(client
     assert status["stage"] == "awaiting_approval" and status["pending_email_token"]
     assert threads._runs().get("thread-e2e", run.id).status == "awaiting_approval"
     assert threads.email_approval_preview(status)["from"] == "New <new@example.test>"
+
+
+def test_dispatch_completion_reads_its_own_work_not_a_later_turn(client, monkeypatch, tmp_path):
+    """A completion wake answers with its dispatched work's captured result.
+
+    A and B are two dispatched jobs on one target thread, captured through
+    the real ``_process_message`` boundary (fake agent, real RunService and
+    queue — nothing prefilled); C is an ordinary user turn that runs
+    afterwards and advances the checkpoint.  Each trusted completion must
+    read A/B, never C; the ordinary latest-response read still sees C.  A
+    settled work with no captured result (historical) reports unavailable
+    honestly; an unsettled one reports no response yet.
+    """
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from assist.browser.authority import mark_new_thread
+    from assist.dispatch import DISPATCH_CONTEXT
+
+    class _Chat:
+        def __init__(self, answers):
+            self.answers = list(answers)
+            self.raw = []
+
+        def message(self, text):
+            answer = self.answers.pop(0)
+            self.raw.append(HumanMessage(content=text))
+            self.raw.append(AIMessage(content=answer))
+            return answer
+
+        def pending_reply(self):
+            return None
+
+        def get_messages(self):
+            return [{"role": m.type, "content": m.content} for m in self.raw]
+
+        def get_raw_messages(self):
+            return list(self.raw)
+
+    (tmp_path / "thread-dispatcher").mkdir()
+    mark_new_thread(str(tmp_path), "thread-dispatcher")
+    chat = _Chat(["answer A", "answer B", "answer C"])
+    _stub_happy_path(monkeypatch, chat)
+
+    runs = threads._runs()
+    historical = threads._create_run("thread-e2e", "old job", work_id="work-OLD")
+    runs.transition("thread-e2e", historical.id, "success")
+    job_a = threads._create_run("thread-e2e", "job A", work_id="work-A")
+    threads._execute_run(job_a.id, "thread-e2e")
+    job_b = threads._create_run("thread-e2e", "job B", work_id="work-B")
+    threads._execute_run(job_b.id, "thread-e2e")
+    turn_c = threads._create_run("thread-e2e", "C", work_id="work-C")
+    threads._execute_run(turn_c.id, "thread-e2e")
+
+    # The real capture path stored each executed turn's own answer.
+    assert runs.get("thread-e2e", job_a.id).result == "answer A"
+    assert runs.get("thread-e2e", job_b.id).result == "answer B"
+    assert runs.get("thread-e2e", turn_c.id).result == "answer C"
+
+    def read_via_completion(work_id):
+        wake = threads._create_run(
+            "thread-dispatcher", "completion wake",
+            origin="dispatch-completion",
+            work_id=f"dispatch-completion:{work_id}",
+            assistant_id="dispatch-agent")
+        with threads._dispatch_turn_context(wake):
+            return DISPATCH_CONTEXT.get().on_read("thread-e2e")
+
+    # Each completion reads its OWN dispatched work, never the later C.
+    assert read_via_completion("work-A") == "answer A"
+    assert read_via_completion("work-B") == "answer B"
+
+    # A settled work with no captured result is unavailable, not C.
+    historical_answer = read_via_completion("work-OLD")
+    assert historical_answer is not None
+    assert "answer C" not in historical_answer
+
+    # An unsettled work reports no response yet.
+    threads._create_run("thread-e2e", "job D", work_id="work-D")
+    assert read_via_completion("work-D") is None
+
+    # An ordinary dispatch-agent turn keeps the latest-response read.
+    ad_hoc = threads._create_run(
+        "thread-dispatcher", "check", assistant_id="dispatch-agent")
+    with threads._dispatch_turn_context(ad_hoc):
+        assert DISPATCH_CONTEXT.get().on_read("thread-e2e") == "answer C"

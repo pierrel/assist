@@ -39,8 +39,10 @@ class DispatchContext:
     ``on_dispatch(tid, instructions, tool_call_id)`` commits a background-tier
     turn run on the target thread and returns a small record; ``on_new(domain,
     first_message, tool_call_id)`` creates a new deepagents thread and returns a
-    record; ``on_read(tid)`` returns the target's latest response text or
-    ``None``.  ``tool_call_id`` is the tool call's own id; the production
+    record; ``on_read(tid)`` returns the target's response text or ``None`` —
+    the latest response for an ordinary dispatch turn, or, on a
+    dispatch-completion wake, the completion's own dispatched work's captured
+    answer.  ``tool_call_id`` is the tool call's own id; the production
     callback folds it (with the dispatcher's work id) into the dispatch key.
     ``dispatcher_tid`` is the loop guard: a dispatch must not target the
     dispatcher's own thread.  ``on_accepted(dispatch_key)`` is the
