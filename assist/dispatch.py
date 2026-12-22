@@ -152,18 +152,31 @@ def dispatch_tools(catalog, domains, on_dispatch=None, on_new=None,
             dispatch_key = f"dispatch:{ctx.dispatcher_work_id}:{runtime.tool_call_id}"
         accepted = (on_accepted(dispatch_key) if dispatch_key is not None
                     else None)
-        if accepted is not None:
+        if isinstance(accepted, str):
+            # The host's accepted-key lookup is unavailable (no wiring):
+            # relay the directive rather than treat the key as unaccepted
+            # and re-guess against the mutable catalog.
+            return accepted
+        if accepted:
             # The key was already accepted: the registry is the trusted
-            # association.  Recover the original target and acknowledge it —
-            # no new admission — so a rebuilt tool with no listing, or a
-            # reordered catalog, cannot admit a duplicate worker or overwrite
-            # the registration.
+            # association.  Recover the original target through the host's
+            # own dispatch path — it schedules unfinished accepted work,
+            # restores a settled logical work's missing completion wake,
+            # and dedupes both the Run and the wake by the dispatch key —
+            # so a rebuilt tool with no listing, or a reordered catalog,
+            # cannot admit a duplicate worker or overwrite the
+            # registration.
             target_tid = accepted["target_tid"]
+            record = on_dispatch(target_tid, instructions,
+                                 runtime.tool_call_id)
+            if isinstance(record, str):
+                return record
             target = catalog.get(target_tid)
             return json.dumps({"dispatched": target_tid,
                                "description": (target.description if target
                                                else target_tid),
-                               "status": "dispatched"})
+                               "status": (record or {}).get("status",
+                                                            "dispatched")})
         stripped = str(selector or "").strip()
         if stripped.isdigit() and not _last:
             # An unaccepted numbered selection with no retained listing: a

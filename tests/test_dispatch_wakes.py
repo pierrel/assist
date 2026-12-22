@@ -10,10 +10,11 @@ a crash before its registry record.  Synthetic ids throughout.
 The R2 admission-path regressions (record_dispatch resurrection,
 empty-reservation re-adoption, dispatch provenance) reuse the same
 fixture against the real creation core.  The R2 selector regressions
-replay an accepted key after a catalog reorder: a rebuilt tool with no
-retained listing must ask for a fresh list, and the host must resolve the
-original target from the registry before the selector's resolution is
-trusted.
+replay an accepted key after a catalog reorder: only an UNACCEPTED
+numbered selection with no retained listing asks for a fresh list, and an
+accepted key's replay must resolve the original target from the registry
+before the selector's resolution is trusted — reusing the host's pending
+scheduling and settled-work completion-wake reconciliation.
 """
 import json
 import os
@@ -505,3 +506,150 @@ def test_host_backstop_record_wins_over_resolved_tid(
     record = state.dispatch_record(DISPATCHER, DISPATCH_KEY)
     assert record["target_tid"] == TARGET
     assert record["target_run_id"] == registered.id
+
+
+def test_accepted_replay_schedules_unfinished_work(dispatch_world,
+                                                    monkeypatch):
+    """R2 blocker 1, pending: the accepted Run is unfinished and the queue
+    step was interrupted.  The replayed tool call routes the original target
+    through the host's dispatch path, which schedules the unfinished work —
+    without admitting a second Run.
+    """
+    with open(os.path.join(state.MANAGER.root_dir, TARGET,
+                           "description.txt"), "w") as fh:
+        fh.write("worker-a-topic\n")
+    monkeypatch.setattr(threads, "_dispatch_target_assistant",
+                        lambda tid: "general-agent")
+    order = [TARGET, DISPATCHER]
+    monkeypatch.setattr(state.MANAGER, "list", lambda: list(order))
+    catalog = ThreadCatalog(state.MANAGER)
+    key = "dispatch:dispatcher-work:call-1"
+    runtime = SimpleNamespace(tool_call_id="call-1")
+    scheduled = []
+    monkeypatch.setattr(threads, "_dispatch_pending_after",
+                        lambda *a: scheduled.append(a))
+
+    def tools():
+        return dispatch_tools(catalog, [],
+                              on_dispatch=threads._dispatch_on_target,
+                              on_new=threads._dispatch_on_new_thread,
+                              on_read=threads._dispatch_read_response,
+                              on_accepted=threads._dispatch_accepted)
+
+    ctx = DispatchContext(dispatcher_tid=DISPATCHER,
+                          dispatcher_work_id="dispatcher-work",
+                          on_dispatch=threads._dispatch_on_target,
+                          on_new=threads._dispatch_on_new_thread,
+                          on_read=threads._dispatch_read_response,
+                          on_accepted=threads._dispatch_accepted)
+    with dispatch_context(ctx):
+        first = tools()
+        assert first[0]().startswith("1. ")
+        ack = json.loads(first[1]("1", "brief", runtime))
+        assert ack["dispatched"] == TARGET
+        record = state.dispatch_record(DISPATCHER, key)
+        a_run = record["target_run_id"]
+        runs_before = threads._runs().list(TARGET)
+        assert len(runs_before) == 1 and runs_before[0].status == "pending"
+
+        # the queue step was interrupted: the accepted Run is still
+        # pending.  A rebuilt tool with no listing replays the same key.
+        scheduled.clear()
+        replay = tools()[1]("1", "brief", runtime)
+
+    replay_ack = json.loads(replay)
+    assert replay_ack["dispatched"] == TARGET
+    assert replay_ack["description"] == "worker-a-topic"
+    # the original was scheduled, not re-admitted: one Run, no overwrite.
+    assert scheduled and all(call[0] == TARGET for call in scheduled)
+    assert len(threads._runs().list(TARGET)) == 1
+    record2 = state.dispatch_record(DISPATCHER, key)
+    assert record2["target_run_id"] == a_run
+
+
+def test_accepted_replay_restores_the_missing_completion_wake(
+        dispatch_world, monkeypatch):
+    """R2 blocker 1, settled: the original's logical work settled without
+    its completion wake firing.  The replayed tool call restores exactly one
+    wake; a second replay stays at exactly one (the wake key dedupes).
+    """
+    with open(os.path.join(state.MANAGER.root_dir, TARGET,
+                           "description.txt"), "w") as fh:
+        fh.write("worker-a-topic\n")
+    monkeypatch.setattr(threads, "_dispatch_target_assistant",
+                        lambda tid: "general-agent")
+    order = [TARGET, DISPATCHER]
+    monkeypatch.setattr(state.MANAGER, "list", lambda: list(order))
+    catalog = ThreadCatalog(state.MANAGER)
+    key = "dispatch:dispatcher-work:call-1"
+    runtime = SimpleNamespace(tool_call_id="call-1")
+
+    def tools():
+        return dispatch_tools(catalog, [],
+                              on_dispatch=threads._dispatch_on_target,
+                              on_new=threads._dispatch_on_new_thread,
+                              on_read=threads._dispatch_read_response,
+                              on_accepted=threads._dispatch_accepted)
+
+    ctx = DispatchContext(dispatcher_tid=DISPATCHER,
+                          dispatcher_work_id="dispatcher-work",
+                          on_dispatch=threads._dispatch_on_target,
+                          on_new=threads._dispatch_on_new_thread,
+                          on_read=threads._dispatch_read_response,
+                          on_accepted=threads._dispatch_accepted)
+    with dispatch_context(ctx):
+        first = tools()
+        assert first[0]().startswith("1. ")
+        ack = json.loads(first[1]("1", "brief", runtime))
+        assert ack["dispatched"] == TARGET
+        record = state.dispatch_record(DISPATCHER, key)
+        a_run = record["target_run_id"]
+
+        # the worker's logical work settled, but the completion hook never
+        # fired: no wake exists yet.
+        run = threads._runs().get(TARGET, a_run)
+        _settle(TARGET, run, "success", result="worker finished")
+        assert _wakes() == []
+
+        # a rebuilt tool with no listing replays the same key.
+        replay = tools()[1]("1", "brief", runtime)
+
+    replay_ack = json.loads(replay)
+    assert replay_ack["dispatched"] == TARGET
+    assert replay_ack["description"] == "worker-a-topic"
+    wakes = _wakes()
+    assert len(wakes) == 1
+    assert wakes[0].dispatch_key == f"dispatch-completion:{a_run}"
+    # a second replay stays at exactly one wake.
+    with dispatch_context(ctx):
+        tools()[1]("1", "brief", runtime)
+    assert len(_wakes()) == 1
+
+
+def test_optional_on_accepted_does_not_raise(dispatch_world, monkeypatch):
+    """R2 blocker 2: a default context (no on_accepted) must not raise
+    TypeError.  The resolved lookup is unavailable, so the tool relays the
+    directive rather than treating the key as unaccepted and re-guessing.
+    """
+    monkeypatch.setattr(threads, "_dispatch_target_assistant",
+                        lambda tid: "general-agent")
+    order = [TARGET, DISPATCHER]
+    monkeypatch.setattr(state.MANAGER, "list", lambda: list(order))
+    catalog = ThreadCatalog(state.MANAGER)
+    runtime = SimpleNamespace(tool_call_id="call-1")
+
+    ctx = DispatchContext(dispatcher_tid=DISPATCHER,
+                          dispatcher_work_id="dispatcher-work",
+                          on_dispatch=threads._dispatch_on_target,
+                          on_new=threads._dispatch_on_new_thread,
+                          on_read=threads._dispatch_read_response)
+    tools = dispatch_tools(catalog, [],
+                           on_dispatch=threads._dispatch_on_target,
+                           on_new=threads._dispatch_on_new_thread,
+                           on_read=threads._dispatch_read_response)
+    with dispatch_context(ctx):
+        result = tools[1]("1", "brief", runtime)
+
+    assert isinstance(result, str) and "on_accepted" in result
+    assert state.dispatch_record(
+        DISPATCHER, "dispatch:dispatcher-work:call-1") is None
