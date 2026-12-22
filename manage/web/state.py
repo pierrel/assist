@@ -863,9 +863,10 @@ def dispatch_record(dispatcher_tid: str, dispatch_key: str) -> dict | None:
     """The dispatcher's record for one dispatch key; ``None`` when absent.
 
     A turn run whose key has no record never wakes anyone through that key.
-    A same-work continuation (which carries no key) is resolved through
-    ``dispatch_records_for_thread`` instead, and startup reconciliation
-    replays every record whose target reached a terminal run.
+    A same-work continuation (which carries no key, or only its own
+    unregistered one) is resolved through ``dispatch_records_for_thread``
+    instead, and startup reconciliation replays every record whose logical
+    work reached a terminal run.
     """
     try:
         with open(_dispatch_record_path(dispatcher_tid, dispatch_key)) as f:
@@ -894,10 +895,12 @@ def record_dispatch(dispatcher_tid: str, dispatch_key: str, target_tid: str,
     """Record a dispatch in the dispatcher's registry.
 
     One file per key, so concurrent fan-out dispatches from one dispatcher
-    never read-modify-write a shared registry.  The record is written as soon
-    as the target's run exists and before the target is scheduled to execute,
-    so the record is durable before the target can run.  A wake lost between
-    the target's terminal write and the hook is replayed by startup
+    never read-modify-write a shared registry.  The record is written as
+    soon as the target's run exists, before the target is scheduled to
+    execute; the crash gap between persisting the run and writing the
+    record is recovered by the replay path, which restores the association
+    and reconciles any settled logical work.  A wake lost between the
+    target's terminal write and the hook is replayed by startup
     reconciliation, and a same-work continuation resolves its association
     through this record rather than by copying the key.
     """
@@ -941,8 +944,8 @@ def dispatch_records_for_thread(target_tid: str) -> list[tuple[str, dict]]:
     """Every ``(dispatcher, record)`` whose registry points at this target.
 
     A same-work continuation (fairness handoff, restart recovery, approval
-    slice) is created without the dispatch key, so the completion hook
-    resolves the association through the registry instead.
+    slice) carries no dispatch key or only its own unregistered one, so the
+    completion hook resolves the association through the registry instead.
     """
     return [(dispatcher, record) for dispatcher, record in _each_dispatch_record()
             if record.get("target_tid") == target_tid]

@@ -3138,6 +3138,10 @@ def _dispatch_on_target(tid: str, instructions: str, tool_call_id: str):
     registry, not through a parent link.  A native target is rejected before
     any work is accepted, and the returned directive string is reported to
     the agent through the tool's record contract.
+
+    A replay after a crash between persisting the Run and writing the
+    record restores the association; if the run (or a same-work successor)
+    already settled, the completion wake was lost and is reconciled here.
     """
     ctx = DISPATCH_CONTEXT.get()
     assert ctx is not None  # the tools only fire inside a dispatch turn
@@ -3150,7 +3154,15 @@ def _dispatch_on_target(tid: str, instructions: str, tool_call_id: str):
     run = _create_run(tid, instructions, origin="dispatch",
                       dispatch_key=dispatch_key, assistant_id=assistant_id)
     record_dispatch(ctx.dispatcher_tid, dispatch_key, tid, run.id)
-    _dispatch_pending_after(tid)
+    settled = _dispatch_logical_outcome(run)
+    if settled is not None:
+        # A replay after a crash between persisting the Run and writing the
+        # record restored the association; the logical work already settled,
+        # so its completion wake was lost.  Reconcile it (the wake key
+        # deduplicates).
+        _complete_dispatch_handoff(settled)
+    else:
+        _dispatch_pending_after(tid)
     return {"thread_id": tid, "status": "dispatched", "run_id": run.id}
 
 
@@ -3161,9 +3173,12 @@ def _dispatch_on_new_thread(domain: str, first_message: str,
     The thread id is derived from the dispatch key, so a replayed tool call
     (a resumed dispatcher turn) gets the same worker: the reservation returns
     the existing directory and the Run's dispatch-key dedupe returns the
-    existing Run.  Initialization is submitted only after the dispatch record
-    is durable, so a crash between the two never leaves a worker without its
-    record or a record without its worker.
+    existing Run.  The dispatch record is written as soon as the worker's
+    Run exists, before the worker is scheduled; a replay therefore restores
+    the association even after a crash between the two.  A replayed worker
+    whose logical work already settled (itself, or a same-work successor)
+    lost its completion wake, so it is reconciled here; unfinished work is
+    scheduled only after the record is durable.
     """
     ctx = DISPATCH_CONTEXT.get()
     assert ctx is not None  # the tools only fire inside a dispatch turn
@@ -3174,7 +3189,15 @@ def _dispatch_on_new_thread(domain: str, first_message: str,
         first_message, domain, assistant_id="general-agent",
         dispatch_key=dispatch_key, thread_id=thread_id)
     record_dispatch(ctx.dispatcher_tid, dispatch_key, tid, run_id)
-    if _runs().get(tid, run_id).status == "pending":
+    replayed = _runs().get(tid, run_id)
+    settled = _dispatch_logical_outcome(replayed)
+    if settled is not None:
+        # A replay after a crash between persisting the worker's Run and
+        # writing the record restored the association; the logical work
+        # already settled, so its completion wake was lost.  Reconcile it
+        # (the wake key deduplicates).
+        _complete_dispatch_handoff(settled)
+    elif replayed.status == "pending":
         _INITIALIZATION_SCHEDULER.submit(run_id, tid, selected, None)
     return {"thread_id": tid, "status": "dispatched", "run_id": run_id}
 
@@ -3182,16 +3205,17 @@ def _dispatch_on_new_thread(domain: str, first_message: str,
 def _dispatch_read_response(tid: str) -> str | None:
     """The target's latest finished response, or None when it has none.
 
-    Selection is by persisted Run order, not admission sequence: dispatch
-    runs carry no user-event sequence, so ``admission_sequence`` would leave
-    them at zero and older user turns would outrank them.  A normally
-    finished run carries its result; a recovered success run may not, so
-    fall back to the last AI message in the checkpoint (the
+    Selection is the target thread's own persisted Run list and order: a
+    global scan would let a finished unrelated (e.g. hidden child) Run
+    outrank the target's work, and dispatch runs carry no user-event
+    sequence, so ``admission_sequence`` would leave them at zero.
+    A normally finished run carries its result; a recovered success run
+    may not, so fall back to the last AI message in the checkpoint (the
     ``_recover_child_run`` idiom).  A failed, timed-out, or cancelled run
     without a result reports its terminal error — the checkpoint's last AI
     message would belong to earlier work.
     """
-    finished = [run for run in _runs().scan_all()
+    finished = [run for run in _runs().list(tid)
                 if run.status in {"success", "error", "timeout", "cancelled"}]
     if not finished:
         return None
@@ -3216,14 +3240,17 @@ def _dispatch_association(run: Run):
     A dispatched target is a plain turn run carrying only a dispatch_key, so
     the dispatcher is resolved through the registry (``dispatchers_of``)
     rather than a parent link.  A same-work successor (fairness handoff,
-    restart recovery, approval slice) is created without the dispatch key, so
-    its association is resolved through the registry: the record whose target
-    run shares this run's work_id.  Returns ``(None, run)`` when the run has
-    no dispatch association at all.
+    restart recovery, approval slice) carries no dispatch key or only its
+    own unregistered one (an approval slice's), so it is resolved through
+    the registry: the record whose target run shares this run's work_id.
+    A key that no registry carries therefore falls through to the same
+    resolution.  Returns ``(None, run)`` when the run has no dispatch
+    association at all.
     """
     if run.dispatch_key:
         dispatchers = dispatchers_of(run.dispatch_key)
-        return (dispatchers[0], run) if dispatchers else (None, run)
+        if dispatchers:
+            return dispatchers[0], run
     for dispatcher, record in dispatch_records_for_thread(run.thread_id):
         try:
             registered = _runs().get(record["target_tid"], record["target_run_id"])
@@ -3256,7 +3283,7 @@ def _complete_dispatch_handoff(run: Run) -> Run | None:
         logging.info("dispatcher of dispatched run %s was deleted", run.id)
         return None
     wake_key = f"dispatch-completion:{registered.id}"
-    if any(item.dispatch_key == wake_key for item in _runs().scan_all(dispatcher)):
+    if any(item.dispatch_key == wake_key for item in _runs().list(dispatcher)):
         return None
     wake_text = (f"Dispatched thread: {run.thread_id}\n"
                  f"Agent: {run.assistant_id}\n"
@@ -3273,6 +3300,43 @@ def _complete_dispatch_handoff(run: Run) -> Run | None:
         return None
     _dispatch_pending_after(dispatcher)
     return wake
+
+
+def _dispatch_logical_outcome(run: Run) -> Run | None:
+    """The target's latest same-work run, when the logical work has settled.
+
+    A fairness or recovery successor may have left the registered run
+    interrupted while finishing the same logical work; the wake belongs to
+    the latest run of that work, not only to the registered run.  Returns
+    ``None`` while the work is still unsettled (pending or running).
+    """
+    same_work = [candidate for candidate in _runs().list(run.thread_id)
+                 if candidate.work_id == run.work_id]
+    latest = same_work[-1] if same_work else run
+    if latest.status in {"success", "error", "timeout", "cancelled"}:
+        return latest
+    return None
+
+
+def _reconcile_dispatch_wakes() -> None:
+    """Replay completion wakes lost between a terminal write and the hook.
+
+    A crash between the target's terminal write and the completion hook
+    loses the wake.  The registry is the index: for every record whose
+    logical work has settled — the registered run or a same-work
+    successor — replay the idempotent handoff.  A record whose dispatcher
+    already woke is a no-op, because the wake key deduplicates.
+    """
+    for _dispatcher, record in iter_dispatch_records():
+        if not os.path.isdir(MANAGER.thread_dir(record["target_tid"])):
+            continue
+        try:
+            target = _runs().get(record["target_tid"], record["target_run_id"])
+        except RunNotFound:
+            continue
+        settled = _dispatch_logical_outcome(target)
+        if settled is not None:
+            _complete_dispatch_handoff(settled)
 
 
 @contextmanager
@@ -6528,17 +6592,8 @@ def queue_recovery_runs() -> None:
             _complete_child_handoff(child)
 
     # A crash between a dispatched target's terminal write and the completion
-    # hook loses the wake.  Replay it from the registry: the handoff is
-    # idempotent, so a record whose dispatcher already woke is a no-op.
-    for _dispatcher, record in iter_dispatch_records():
-        if not os.path.isdir(MANAGER.thread_dir(record["target_tid"])):
-            continue
-        try:
-            target = _runs().get(record["target_tid"], record["target_run_id"])
-        except RunNotFound:
-            continue
-        if target.status in {"success", "error", "timeout", "cancelled"}:
-            _complete_dispatch_handoff(target)
+    # hook loses the wake.  Replay it from the registry.
+    _reconcile_dispatch_wakes()
 
     for tid in visible:
         _resume_egress_waiters(tid)
