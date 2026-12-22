@@ -277,6 +277,41 @@ def test_record_dispatch_does_not_resurrect_a_deleted_dispatcher(
                                  "dispatch:dispatcher-work:call-2") is None
 
 
+def test_dispatcher_deleted_between_check_and_registry_creation(
+        dispatch_world, monkeypatch):
+    """The deletion race the pre-check test misses: the dispatcher
+    directory is deleted *after* the existence check returns True and
+    *before* the registry directory is created.  A recursive parent
+    create would resurrect it; the non-recursive mkdir must fail with
+    ``FileNotFoundError`` and leave the dispatcher dead.
+    """
+    root = state.MANAGER.root_dir
+    dispatcher_dir = os.path.join(root, DISPATCHER)
+    # The first record warms the registry (dispatches/ already exists),
+    # exactly as production does before the raced call.
+    state.record_dispatch(DISPATCHER, DISPATCH_KEY, TARGET, "run-1")
+    real_isdir = os.path.isdir
+    raced = []
+
+    def race_isdir(path):
+        result = real_isdir(path)
+        if (result and not raced
+                and os.path.normpath(path) == os.path.normpath(dispatcher_dir)):
+            raced.append(True)
+            shutil.rmtree(dispatcher_dir)
+        return result
+
+    monkeypatch.setattr(state.os.path, "isdir", race_isdir)
+    with pytest.raises(FileNotFoundError):
+        state.record_dispatch(DISPATCHER, "dispatch:dispatcher-work:call-2",
+                              TARGET, "run-2")
+    assert raced == [True]
+    # The dead dispatcher stays dead: no directory, no record.
+    assert not os.path.exists(dispatcher_dir)
+    assert state.dispatch_record(DISPATCHER,
+                                 "dispatch:dispatcher-work:call-2") is None
+
+
 def test_empty_reservation_is_re_adopted_not_replayed_as_work(
         dispatch_world):
     """A crash right after ``reserve_visible`` leaves a reserved directory
@@ -300,15 +335,17 @@ def test_empty_reservation_is_re_adopted_not_replayed_as_work(
 
 def test_genuine_replay_keeps_the_persisted_status(dispatch_world):
     """The re-adoption guard must not fire on a real replay: a thread
-    with a persisted status is never re-projected to ``initializing``.
+    with a persisted status is never re-projected to ``initializing``,
+    and the dispatch-key dedupe returns the same accepted Run.
     """
     thread_id = "20261221000010-replayed"
     tid, run_id, _ = threads.create_thread_with_message_core(
-        "brief", None, thread_id=thread_id)
+        "brief", None, thread_id=thread_id, dispatch_key=DISPATCH_KEY)
     state._set_status(tid, "ready")
 
-    threads.create_thread_with_message_core("brief", None,
-                                            thread_id=thread_id)
+    tid2, run_id2, _ = threads.create_thread_with_message_core(
+        "brief", None, thread_id=thread_id, dispatch_key=DISPATCH_KEY)
+    assert run_id2 == run_id
     assert state._get_status(tid)["stage"] == "ready"
     assert state._get_status(tid).get("pending_run_id") is None
 
