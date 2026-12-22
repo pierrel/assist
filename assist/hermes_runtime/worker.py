@@ -195,8 +195,16 @@ class _ProviderBridge(http.server.BaseHTTPRequestHandler):
                     self.wfile.flush()
 
 
-def _register_boundaries(egress_tools=()):
+def _register_boundaries(egress_tools=(), parent_session=lambda: None):
     from hermes_cli.plugins import PluginContext, PluginManifest, _delivery_manager
+    from agent.delegation_context import is_delegated_child_context
+    from tools.registry import no_cache_check_fn
+
+    location_tools = {"get_location", "travel", "directions"}
+
+    @no_cache_check_fn
+    def location_available():
+        return not is_delegated_child_context()
 
     context = PluginContext(PluginManifest(name="assist-host", version="1"), _delivery_manager())
 
@@ -218,6 +226,11 @@ def _register_boundaries(egress_tools=()):
         control("/settled", {"operation": metadata.get("api_request_id")})
 
     def tool(tool_name, args, next_call, **metadata):
+        # Native callbacks swallow raised errors; return without dispatch instead.
+        if tool_name in location_tools:
+            parent = parent_session()
+            if not parent or metadata.get("session_id") != parent:
+                return "Device location tools are available only to the parent agent."
         operation = uuid.uuid4().hex
         control("/boundary", {"operation": operation, "kind": "tool", "tool": tool_name,
                               "session_id": metadata.get("session_id")})
@@ -237,7 +250,8 @@ def _register_boundaries(egress_tools=()):
             return control("/egress", {"name": _name, "arguments": arguments})["result"]
 
         context.register_tool(name=name, toolset="assist_egress", schema=schema["function"],
-                              handler=invoke)
+                              handler=invoke,
+                              check_fn=location_available if name in location_tools else None)
 
 
 def main(request_path: str) -> None:
@@ -336,10 +350,11 @@ def main(request_path: str) -> None:
     from tools.delegate_tool_config import gateway_delegation_inline_scope
     from agent import title_generator
 
-    _register_boundaries(request.get("egress_tools", ()))
+    agent = None
+    _register_boundaries(request.get("egress_tools", ()),
+                         lambda: getattr(agent, "session_id", None))
     threading.Thread(target=bridge.serve_forever, name="hermes-provider", daemon=True).start()
     database = SessionDB(Path(os.environ["HERMES_HOME"]) / "session.db")
-    agent = None
     try:
         # Native compression can rotate the persisted session. Resolve its tip
         # even after close() has ended it, before loading or appending a turn.
@@ -355,6 +370,15 @@ def main(request_path: str) -> None:
                 fallback_model={},
                 session_id=session_id, session_db=database,
                 enabled_toolsets=request["toolsets"], quiet_mode=True, cwd="/workspace")
+        if "qwen4" in request["model"].lower():
+            from hermes_constants import resolve_reasoning_config
+            from hermes_cli.config import load_config_readonly
+
+            # Direct construction skips the CLI's profile reasoning resolver.
+            # Qwen4 rejects the custom provider's unset default of medium.
+            agent.reasoning_config = resolve_reasoning_config(load_config_readonly(), request["model"])
+            if agent.reasoning_config is None:
+                agent.reasoning_config = {"enabled": True, "effort": "high"}
         steering = _Steering(agent, request.get("work_id"))
         try:
             result = agent.run_conversation(request["prompt"], conversation_history=history,

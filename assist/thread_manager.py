@@ -40,6 +40,8 @@ from assist.thread_engine import (
     write_new_thread_engine)
 from assist.async_subagents import async_task_tools
 from assist.agent import create_context_agent, create_research_agent
+from assist.catalog import ThreadCatalog
+from assist.dispatch import create_dispatch_agent, dispatch_tools
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +138,19 @@ def set_web_interrupt_on(interrupt_on: dict | None) -> None:
 def set_web_triage_interrupt_on(interrupt_on: dict | None) -> None:
     global _web_triage_interrupt_on
     _web_triage_interrupt_on = interrupt_on
+
+
+# The dispatch agent needs the configured project labels (which git
+# repositories a new thread can belong to) at construction time.  Injected by
+# the web composition root (manage/web/state) — same scoping reason as the
+# web tools: emacsos and the eval harness build their own dispatch agents and
+# supply their own domains.
+_web_domains: tuple = ()
+
+
+def set_web_domains(domains) -> None:
+    global _web_domains
+    _web_domains = tuple(domains)
 
 
 class InvalidThreadId(ValueError):
@@ -345,7 +360,9 @@ class ThreadManager:
             configurable: dict | None = None,
             triage: bool = False,
             assistant_id: str = "general-agent",
-            browser_tools: tuple = ()) -> Thread:
+            browser_tools: tuple = (),
+            secret_thread_id: str | None = None) -> Thread:
+        """Build a thread; executor-supplied secret_thread_id shares its parent entry."""
         tdir = self.thread_dir(thread_id)
         if not os.path.isdir(tdir):
             raise FileNotFoundError(f"thread directory not found: {thread_id}, {tdir}")
@@ -357,21 +374,37 @@ class ThreadManager:
         tools = (_web_triage_tools if triage else
                  _web_tools + (browser_tools if assistant_id == "general-agent" else ()))
         interrupt_on = _web_triage_interrupt_on if triage else _web_interrupt_on
+        from assist.ephemeral_secrets import path_for_thread
+        secret_dir = (str(path_for_thread(self.thread_dir(secret_thread_id or thread_id)))
+                      if sandbox_backend is None else None)
         specialized = None
         if assistant_id == "context-agent":
             specialized = create_context_agent(
                 self.model, working_dir, self.checkpointer,
-                sandbox_backend=sandbox_backend)
+                sandbox_backend=sandbox_backend, secret_dir=secret_dir)
         elif assistant_id == "critique-agent":
             specialized = create_context_agent(
                 self.model, working_dir, self.checkpointer,
                 sandbox_backend=sandbox_backend,
-                prompt_template="deepagents/dev_critique.md.j2")
+                prompt_template="deepagents/dev_critique.md.j2", secret_dir=secret_dir)
         elif assistant_id == "research-agent":
             specialized = create_research_agent(
                 self.model, working_dir, self.checkpointer,
                 sandbox_backend=sandbox_backend,
-                thread_data_available=True)
+                thread_data_available=True, secret_dir=secret_dir)
+        elif assistant_id == "dispatch-agent":
+            # The dispatch agent is a deepagent with a thin handoff-biased
+            # prompt: it does minimal work itself and dispatches the rest to
+            # one or more threads.  The per-run host wiring (dispatch/new/read
+            # callbacks + the dispatcher tid for the loop guard) arrives via
+            # the DispatchContext contextvar set by manage/web/threads.py.
+            specialized = create_dispatch_agent(
+                dispatch_tools(ThreadCatalog(self), _web_domains),
+                _web_domains,
+                model=self.model,
+                checkpointer=self.checkpointer,
+                working_dir=working_dir,
+                sandbox_backend=sandbox_backend, secret_dir=secret_dir)
         elif assistant_id not in {"general-agent", "delegate-agent"}:
             raise ValueError(f"unknown assistant: {assistant_id}")
         async_tools = (async_task_tools if assistant_id == "general-agent"
@@ -383,7 +416,7 @@ class ThreadManager:
                       sandbox_backend=sandbox_backend,
                       on_queue_state=on_queue_state,
                       thread_datastore_path=self.thread_datastore_path(thread_id),
-                      configurable=configurable)
+                      configurable=configurable, secret_dir=secret_dir)
         if specialized is not None:
             return Thread(working_dir, agent=specialized, **thread_kwargs)
         if assistant_id == "delegate-agent":

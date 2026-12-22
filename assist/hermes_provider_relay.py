@@ -6,6 +6,9 @@ access; a hook failure cannot grant a request while the generation is parked.
 from __future__ import annotations
 
 import http.client
+import base64
+from contextlib import contextmanager
+import ipaddress
 import inspect
 from http.server import BaseHTTPRequestHandler
 import json
@@ -13,15 +16,42 @@ import os
 from pathlib import Path
 import socket
 import socketserver
+import ssl
 import stat
+import subprocess
+import sys
 import threading
+import time
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 from assist.control_api import ControlApiDenied, resolve_targets
 
 
 _MAX_BODY = 2 * 1024 * 1024
+_ROUTING_SECONDS = 4.0
+_ROUTING_CONNECT_SECONDS = 0.5
+
+
+def _routing_addresses(host, port, timeout):
+    """Resolve configured hostnames in a bounded, reaped child, never a stuck thread."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        script = ("import json,socket,sys; print(json.dumps([[int(v[0]),v[4]] for v in "
+                  "socket.getaddrinfo(sys.argv[1],int(sys.argv[2]),type=socket.SOCK_STREAM)][:8]))")
+        try:
+            result = subprocess.run([sys.executable, "-I", "-c", script, host, str(port)],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    timeout=timeout, check=True)
+        except subprocess.TimeoutExpired as error:
+            raise HermesRelayError("Routing service name resolution timed out") from error
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise HermesRelayError("Routing service name resolution failed") from error
+        return [(family, tuple(endpoint)) for family, endpoint in json.loads(result.stdout)]
+    if address.version == 4:
+        return [(socket.AF_INET, (host, port))]
+    return [(socket.AF_INET6, (host, port, 0, 0))]
 
 
 class HermesRelayError(RuntimeError):
@@ -53,7 +83,7 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 class HermesProviderRelay:
-    """Fence native provider traffic and host-bound egress tool requests."""
+    """Fence native provider traffic and explicitly bound host-tool requests."""
 
     def __init__(self, directory: Path, upstream_url: str, api_key: str,
                  model: str, context_length: int, admitted, *, egress_tools=(), steering=None,
@@ -66,6 +96,7 @@ class HermesProviderRelay:
             raise HermesRelayError("Hermes requires the configured local model endpoint")
         self.endpoint, self.api_key, self.model = endpoint, api_key, model
         self.context_length, self.admitted = context_length, admitted
+        self.slice_expired = lambda: False
         self.egress_tools = {tool.__name__: tool for tool in egress_tools}
         self.steering = steering
         self.extraction_allowed = extraction_allowed
@@ -131,7 +162,7 @@ class HermesProviderRelay:
             raise HermesRelayError("Native steering does not own admission")
         # Journal I/O must not hold the relay lock needed by cancellation and
         # parking. The callback rechecks the durable logical owner itself.
-        tickets = self.steering(consumed) if self.steering is not None else []
+        tickets = self.steering(consumed, peek=bool(value.get("peek", True))) if self.steering is not None else []
         return {"messages": tickets if value.get("peek", True) else []}
 
     def request_pause(self) -> bool:
@@ -236,8 +267,120 @@ class HermesProviderRelay:
                 self.changed.set()
                 self.condition.notify_all()
 
+    @contextmanager
+    def routing(self):
+        """Own one native routing call's sockets and whole-call deadline."""
+        deadline = time.monotonic() + _ROUTING_SECONDS
+        active = {}
+        active_lock = threading.Lock()
+        expired = threading.Event()
+
+        def interrupt():
+            expired.set()
+            with active_lock:
+                transports = tuple(active.values())
+            for transport in transports:
+                if transport is not None:
+                    try:
+                        transport.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+        def remaining():
+            # Recheck each request against the current in-memory queue slice.
+            # Transport shutdown also revokes I/O, without a journal read.
+            if self.stopped or self.slice_expired():
+                raise HermesRelayError("Native routing was stopped")
+            left = deadline - time.monotonic()
+            if expired.is_set() or left <= 0:
+                raise HermesRelayError("Native routing exceeded its deadline")
+            return left
+
+        def get(url, params):
+            remaining()
+            parsed = urlsplit(url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                raise HermesRelayError("Configured routing service URL is invalid")
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            endpoints = _routing_addresses(parsed.hostname, port,
+                                           min(_ROUTING_CONNECT_SECONDS, remaining()))
+            target = parsed.path or "/"
+            query = "&".join(part for part in (parsed.query, urlencode(params)) if part)
+            if query:
+                target += "?" + query
+            headers = {"Connection": "close", "User-Agent": "Assist/native-routing"}
+            if parsed.username is not None:
+                credential = unquote(parsed.username) + ":" + unquote(parsed.password or "")
+                headers["Authorization"] = "Basic " + base64.b64encode(credential.encode()).decode()
+            for family, endpoint in endpoints:
+                remaining()
+                connection = http.client.HTTPConnection(parsed.hostname, port)
+                transport = socket.socket(family, socket.SOCK_STREAM)
+                connection.sock = transport
+                connected = False
+                response = None
+                with self.condition:
+                    self.connections[connection] = transport
+                with active_lock:
+                    active[connection] = transport
+                try:
+                    transport.settimeout(min(_ROUTING_CONNECT_SECONDS, remaining()))
+                    transport.connect(endpoint)
+                    connected = True
+                    transport.settimeout(remaining())
+                    if parsed.scheme == "https":
+                        context = ssl.create_default_context()
+                        transport = context.wrap_socket(transport, server_hostname=parsed.hostname,
+                                                        do_handshake_on_connect=False)
+                        connection.sock = transport
+                        with self.condition:
+                            self.connections[connection] = transport
+                        with active_lock:
+                            active[connection] = transport
+                        remaining()
+                        transport.do_handshake()
+                    remaining()
+                    connection.request("GET", target, headers=headers)
+                    response = connection.getresponse()
+                    if not 200 <= response.status < 300:
+                        raise HermesRelayError(f"Routing service returned HTTP {response.status}")
+                    body = response.read(_MAX_BODY + 1)
+                    remaining()
+                    if len(body) > _MAX_BODY:
+                        raise HermesRelayError("Routing service response exceeds the host-tool limit")
+                    # read(amt) permits early EOF without raising IncompleteRead.
+                    if response.length not in (None, 0):
+                        raise HermesRelayError("Routing service response ended before its declared length")
+                    try:
+                        return json.loads(body)
+                    except (ValueError, UnicodeError) as error:
+                        raise HermesRelayError("Routing service returned invalid JSON") from error
+                except (OSError, http.client.HTTPException) as error:
+                    remaining()
+                    if connected:
+                        raise HermesRelayError("Routing service request failed") from error
+                finally:
+                    if response is not None:
+                        response.close()
+                    connection.close()
+                    with active_lock:
+                        active.pop(connection, None)
+                    with self.condition:
+                        self.connections.pop(connection, None)
+                        self.condition.notify_all()
+            raise HermesRelayError("Routing service connection failed")
+
+        timer = threading.Timer(max(0, deadline - time.monotonic()), interrupt)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield get
+        finally:
+            timer.cancel()
+            timer.join()
+
     def egress(self, value):
-        """Invoke only host-bound egress tools under the current admission fence."""
+        """Invoke only registered host tools under the current admission fence."""
         name, arguments = value.get("name"), value.get("arguments")
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise HermesRelayError("Invalid egress request")

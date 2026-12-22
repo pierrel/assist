@@ -9,6 +9,7 @@ sit alongside the screen they render (``threads.py``, ``review.py``,
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -56,7 +57,7 @@ from assist.geo.tools import geo_tools
 from manage.web.drain import RUN_GATE
 from assist.thread_manager import (
     ThreadManager, set_web_tools, set_web_triage_tools, set_web_interrupt_on,
-    set_web_triage_interrupt_on)
+    set_web_triage_interrupt_on, set_web_domains)
 from assist.thread_engine import read_thread_engine
 from assist.pi_preview import NativePreviewPolicy, PiPreviewPolicy
 from assist.location import LocationStore, get_location
@@ -225,6 +226,7 @@ set_web_interrupt_on({**EMAIL_INTERRUPT_ON, **GMAIL_INTERRUPT_ON})
 set_web_triage_interrupt_on(REPLY_INTERRUPT_ON)
 _raw = os.getenv("ASSIST_DOMAINS", "")
 DOMAINS: list[str] = [d.strip() for d in _raw.split(",") if d.strip()]
+set_web_domains(DOMAINS)
 DESCRIPTION_CACHE: Dict[str, str] = {}
 DESCRIPTION_LOCK = threading.Lock()
 DOMAIN_MANAGERS: Dict[str, DomainManager] = {}  # tid -> DomainManager
@@ -489,6 +491,17 @@ LIST_STAGE_LABELS = {
 
 def _status_path(tid: str) -> str:
     return os.path.join(MANAGER.thread_dir(tid), "status.json")
+
+
+def _has_persisted_status(tid: str) -> bool:
+    """True iff ``status.json`` exists on disk.
+
+    ``_get_status`` defaults a missing file to ``{"stage": "ready"}``, which
+    cannot distinguish "never persisted" from a ready thread.  Admission
+    replay needs that distinction: a reserved directory with no status file
+    is an empty reservation, not accepted work.
+    """
+    return os.path.isfile(_status_path(tid))
 
 
 def _get_status(tid: str) -> dict:
@@ -823,6 +836,154 @@ def _write_description(tid: str, description: str) -> None:
     _atomic_write(os.path.join(MANAGER.thread_dir(tid), "description.txt"), description,
                   create_parent=False)
     DESCRIPTION_CACHE[tid] = description
+
+
+THREAD_ASSISTANTS = ("general-agent", "dispatch-agent")
+
+
+def set_thread_assistant(tid: str, assistant: str) -> None:
+    """Stamp a thread's assistant identity once, at creation.
+
+    Immutable by construction: a thread never changes assistant later, and
+    the single-dispatch-thread invariant is enforced at the UI layer.
+    """
+    _atomic_write(os.path.join(MANAGER.thread_dir(tid), "assistant.txt"),
+                  assistant, create_parent=False)
+
+
+def thread_assistant(tid: str) -> str:
+    """The thread's assistant; ``general-agent`` when unstamped or unknown.
+
+    A missing or unreadable sidecar is the ordinary no-assistant thread.
+    """
+    try:
+        with open(os.path.join(MANAGER.thread_dir(tid), "assistant.txt")) as f:
+            value = f.read().strip()
+    except OSError:
+        return "general-agent"
+    return value if value in THREAD_ASSISTANTS else "general-agent"
+
+
+def _dispatch_record_path(dispatcher_tid: str, dispatch_key: str) -> str:
+    return os.path.join(MANAGER.thread_dir(dispatcher_tid), "dispatches",
+                        hashlib.sha256(dispatch_key.encode()).hexdigest()[:32]
+                        + ".json")
+
+
+def dispatch_record(dispatcher_tid: str, dispatch_key: str) -> dict | None:
+    """The dispatcher's record for one dispatch key; ``None`` when absent.
+
+    A turn run whose key has no record never wakes anyone through that key.
+    A same-work continuation (which carries no key, or only its own
+    unregistered one) is resolved through ``dispatch_records_for_thread``
+    instead, and startup reconciliation replays every record whose logical
+    work reached a terminal run.
+    """
+    try:
+        with open(_dispatch_record_path(dispatcher_tid, dispatch_key)) as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def dispatchers_of(dispatch_key: str) -> list[str]:
+    """Every thread whose dispatch registry records ``dispatch_key``.
+
+    The wake hook knows the finishing target run, not its dispatcher, so it
+    scans registries; the key is globally unique (it embeds the dispatcher's
+    work id), so at most one registry matches.
+    """
+    found = []
+    for candidate in MANAGER.list():
+        if os.path.isfile(_dispatch_record_path(candidate, dispatch_key)):
+            found.append(candidate)
+    return found
+
+
+def record_dispatch(dispatcher_tid: str, dispatch_key: str, target_tid: str,
+                    target_run_id: str) -> None:
+    """Record a dispatch in the dispatcher's registry.
+
+    One file per key, so concurrent fan-out dispatches from one dispatcher
+    never read-modify-write a shared registry.  The record is written as
+    soon as the target's run exists, before the target is scheduled to
+    execute; the crash gap between persisting the run and writing the
+    record is recovered by the replay path, which restores the association
+    and reconciles any settled logical work.  A wake lost between the
+    target's terminal write and the hook is replayed by startup
+    reconciliation, and a same-work continuation resolves its association
+    through this record rather than by copying the key.
+
+    The registry is owned by the dispatcher's lifetime: the registry
+    directory is created here non-recursively under the already-existing
+    dispatcher, and the leaf is published with ``create_parent=False``.
+    A dispatcher deleted between the check and the creation surfaces as
+    ``FileNotFoundError`` from the mkdir instead of being resurrected by
+    a recursive parent create.
+    """
+    if not os.path.isdir(MANAGER.thread_dir(dispatcher_tid)):
+        raise FileNotFoundError(
+            f"dispatcher {dispatcher_tid} has no thread directory; its "
+            "dispatch registry died with it")
+    registry_dir = os.path.dirname(
+        _dispatch_record_path(dispatcher_tid, dispatch_key))
+    try:
+        os.mkdir(registry_dir)
+    except FileExistsError:
+        pass
+    _atomic_write(_dispatch_record_path(dispatcher_tid, dispatch_key),
+                  json.dumps({"dispatch_key": dispatch_key,
+                              "target_tid": target_tid,
+                              "target_run_id": target_run_id,
+                              "created_at": datetime.now().isoformat(timespec="seconds")}),
+                  create_parent=False)
+
+
+def _each_dispatch_record():
+    """Yield ``(dispatcher_tid, record)`` for every registry record on disk.
+
+    The record file name hashes the dispatch key, so the key itself is
+    recovered from the record body; a malformed or unreadable record is
+    skipped.  The file name is the only index, so resolving a target back to
+    its dispatcher is a scan — the registry is read on the completion path,
+    never the hot turn path.
+    """
+    for dispatcher in MANAGER.list():
+        directory = os.path.join(MANAGER.thread_dir(dispatcher), "dispatches")
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        for name in sorted(names):
+            path = os.path.join(directory, name)
+            if not name.endswith(".json") or not os.path.isfile(path):
+                continue
+            try:
+                with open(path) as f:
+                    record = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if (isinstance(record, dict) and record.get("dispatch_key")
+                    and record.get("target_tid") and record.get("target_run_id")):
+                yield dispatcher, record
+
+
+def dispatch_records_for_thread(target_tid: str) -> list[tuple[str, dict]]:
+    """Every ``(dispatcher, record)`` whose registry points at this target.
+
+    A same-work continuation (fairness handoff, restart recovery, approval
+    slice) carries no dispatch key or only its own unregistered one, so the
+    completion hook resolves the association through the registry instead.
+    """
+    return [(dispatcher, record) for dispatcher, record in _each_dispatch_record()
+            if record.get("target_tid") == target_tid]
+
+
+def iter_dispatch_records() -> list[tuple[str, dict]]:
+    """Every ``(dispatcher, record)`` in the registries, for startup
+    reconciliation of wakes lost between a terminal write and the hook."""
+    return list(_each_dispatch_record())
 
 
 def _recover_interrupted_threads() -> None:

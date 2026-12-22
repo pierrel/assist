@@ -26,7 +26,7 @@ import time
 import urllib.parse
 from manage.web.approval_tokens import review_token
 from collections import deque
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 
 import markdown
@@ -63,6 +63,7 @@ from assist.backlog import PendingMessage
 from assist.run_service import (Approval, InvalidRunTransition, Run, RunNotFound,
                                 RunStoreUnavailable, browser_reset_owed)
 from assist.async_subagents import AsyncTaskContext, async_task_context
+from assist.dispatch import DISPATCH_CONTEXT, DispatchContext, dispatch_context
 from assist.egress.store import EgressWaiter, resolution_prompt
 from assist.egress.tools import (EGRESS_ORIGIN_THREAD_ID,
                                  EGRESS_WAITER_RUN_ID,
@@ -73,7 +74,7 @@ from assist.middleware.interjection import (collect_interjection_ids,
 from assist.middleware.url_provenance import DELEGATE_USER_URLS_KEY
 from assist.events.thread_log import append_event
 from assist.context_rider import ContextRider, CONTEXT_RIDER_KEY
-from assist.location import LOCATION_CONTEXT_KEY, LocationSnapshot
+from assist.location import LOCATION_CONTEXT_KEY, LocationSnapshot, changes_saved_phone_location
 from assist.frequency import FREQUENCY_RUN_ID_KEY
 from assist.events.reply import SMS_SENDER_KEY, SMS_REPLY_REVIEW_ID_KEY
 from assist.events.sms_archive import configured_archive, ID_RE as SMS_RECORD_ID_RE
@@ -149,6 +150,12 @@ from manage.web.state import (
     RUN_SERVICE,
     SCHEDULE_STORE,
     SUBSCRIPTION_STORE,
+    THREAD_ASSISTANTS,
+    dispatch_record,
+    dispatchers_of,
+    dispatch_records_for_thread,
+    iter_dispatch_records,
+    record_dispatch,
     _mark_urgent,
     STAGE_LABELS,
     LIST_STAGE_LABELS,
@@ -160,6 +167,7 @@ from manage.web.state import (
     _get_domain_manager,
     _get_sandbox_backend,
     _get_status,
+    _has_persisted_status,
     _get_timings,
     _has_unmerged_changes,
     _review_base,
@@ -175,6 +183,8 @@ from manage.web.state import (
     get_cached_description,
     set_description,
     set_description_if_absent,
+    set_thread_assistant,
+    thread_assistant,
 )
 
 
@@ -1884,6 +1894,10 @@ def _fail_initialization(tid: str, run_id: str, pending: str) -> None:
         RUN_STREAMS.finish(tid, run.work_id)
     _set_status(tid, "error", error=message, pending_message=pending)
     _notify_turn_observers(tid, "error", None, None, run_id)
+    # A dispatched worker can fail here, outside the execution tail; its
+    # dispatcher still needs the completion wake.
+    for run in failed:
+        _complete_dispatch_handoff(run)
 
 
 _SUPERSEDE_RIDER = (
@@ -2054,10 +2068,11 @@ def _rejournal_claimed_interjections(tid: str, rider) -> int:
             fresh = _create_run(
                 rec.thread_id, rec.text,
                 rider=_rider_from_fields(rec.rider), sender=rec.sender,
+                location=_location_from_fields(source.location),
                 user_origin=rec.sender is None,
                 interjection_work_id=source.work_id if rec.sender is None else None)
             # The retried turn keeps the ORIGINAL message's context rider
-            # (sent_at/tz/lat/lon from the journal entry — recovery fidelity,
+            # and private observation from the journal entry (recovery fidelity,
             # like the restart drain).
             _RESUME_SCHEDULER.submit(fresh.id, tid)
             n += 1
@@ -2079,11 +2094,15 @@ def _runs_before_browser_reset(runs: list[Run]) -> list[Run]:
 
 
 def _pending_run_records(tid: str) -> list[PendingMessage]:
-    """Interjection adapter; never expose a follower across a reset debt."""
+    """Interjection adapter; stop at reset debt or a changed saved observation."""
     runs = _runs().list(tid)
     owner_id = _TURN_INTERJECTION.get(tid, {}).get("run_id")
     owner = next((run for run in runs if run.id == owner_id), None)
     eligible = _runs_before_browser_reset(runs)
+    # Keep a changed observation and all later messages for their own turn.
+    boundary = next((index for index, run in enumerate(eligible)
+                     if run.status == "pending" and changes_saved_phone_location(run, owner)), len(eligible))
+    eligible = eligible[:boundary]
     return [PendingMessage(
         thread_id=run.thread_id, text=run.text or "", sender=run.sender,
         rider=run.rider, enqueued_at=run.created_at, origin=run.origin, id=run.id)
@@ -2841,7 +2860,8 @@ def _execute_child_run(run: Run, *, resume: bool = False) -> None:
                     chat = MANAGER.get(
                         run.thread_id, working_dir=parent_working_dir,
                         sandbox_backend=sandbox, assistant_id=run.assistant_id,
-                        configurable=_child_configurable(run))
+                        configurable=_child_configurable(run),
+                        secret_thread_id=run.parent_thread_id)
                     result = (chat.resume_action(run.resume_decision)
                               if run.resume_decision is not None
                               else chat.resume() if (resume or run.resume)
@@ -2965,7 +2985,8 @@ def _recover_child_run(run: Run) -> None:
         if result is None:
             chat = MANAGER.get(
                 run.thread_id, working_dir=parent_working_dir, sandbox_backend=None,
-                assistant_id=run.assistant_id, configurable=_child_configurable(run))
+                assistant_id=run.assistant_id, configurable=_child_configurable(run),
+                secret_thread_id=run.parent_thread_id)
             snap = chat.agent.get_state(chat.runconfig)
             if (getattr(snap, "next", None) or ()
                     or (getattr(snap, "interrupts", None) or ())):
@@ -3062,6 +3083,367 @@ def _complete_child_handoff(run: Run) -> Run | None:
         raise
     _dispatch_pending_after(run.parent_thread_id)
     return successor
+
+
+# ---- dispatch agent: production host wiring for dispatch threads ----
+#
+# A dispatch-agent turn binds DISPATCH_CONTEXT (the per-run wiring the four
+# tools read; see assist/dispatch.py).  The callbacks commit work on the
+# target side as a plain background-tier turn run carrying only a
+# dispatch_key — no parent fields, which is what makes the run's own
+# turn-run status reachable from the run service.  The dispatch_key is
+# recorded in the dispatcher's registry (state.record_dispatch) as soon as
+# the target's run exists; _complete_dispatch_handoff is the mirror that
+# wakes the dispatcher when the target reaches a terminal status.
+
+
+def _require_thread_assistant(assistant: str | None,
+                              engine: str | None = None) -> str:
+    """Validate the assistant choice at the thread-creation form boundary.
+
+    The dispatch agent executes as a Deep Agents turn run; a native engine
+    thread's executor rejects every non-general-agent Run before the
+    completion hook, so a dispatch assistant on a native engine would create
+    a thread that cannot process any message.  Reject the incompatible pair
+    before the thread is reserved.
+    """
+    selected = assistant or "general-agent"
+    if selected not in THREAD_ASSISTANTS:
+        raise HTTPException(status_code=400, detail="Unknown assistant")
+    if selected == "dispatch-agent" and engine not in (None, "deepagents"):
+        raise HTTPException(status_code=400,
+                            detail="The dispatch agent requires a Deep Agents thread")
+    return selected
+
+
+def _dispatch_target_assistant(tid: str) -> str | None:
+    """The target's persisted assistant, or None when it cannot take a
+    dispatch turn run.
+
+    A native (Pi/Hermes) thread's executor rejects dispatch-origin runs and
+    returns before the completion hook, so a dispatch only accepts Deep
+    Agents targets.  A thread with no marker is a legacy Deep Agents thread.
+    """
+    try:
+        if read_thread_engine(MANAGER.thread_dir(tid)).name != "deepagents":
+            return None
+    except ThreadEngineError:
+        return None
+    return thread_assistant(tid)
+
+
+def _dispatch_accepted(dispatch_key: str):
+    """The registry record for an already-accepted dispatch key, or None.
+
+    The host-owned accepted-key lookup the tools consult before any mutable
+    selector validation: a rebuilt tool with no retained listing, or a
+    reordered catalog, recovers the accepted target/Run from the registry
+    instead of admitting a duplicate worker.
+    """
+    ctx = DISPATCH_CONTEXT.get()
+    if ctx is None:
+        return None
+    return dispatch_record(ctx.dispatcher_tid, dispatch_key)
+
+
+def _dispatch_on_target(tid: str, instructions: str, tool_call_id: str):
+    """Commit a background-tier turn run on the target thread.
+
+    The run is a plain turn run — no parent fields — carrying only the
+    dispatch key; the completion wake finds the dispatcher through the
+    registry, not through a parent link.  A native target is rejected before
+    any work is accepted, and the returned directive string is reported to
+    the agent through the tool's record contract.
+
+    A replay after a crash between persisting the Run and writing the
+    record restores the association; if the run (or a same-work successor)
+    already settled, the completion wake was lost and is reconciled here.
+
+    An already-accepted dispatch key resolves its original target before
+    the selector's resolution is trusted.  The tools query the registry
+    (``on_accepted``) before any mutable selector validation, so a rebuilt
+    tool with no listing or a reordered catalog cannot admit a duplicate
+    worker; the host repeats the lookup here as the authoritative backstop
+    for direct callers, so the record wins over the resolved ``tid`` and
+    the same-work replay stays idempotent.
+    """
+    ctx = DISPATCH_CONTEXT.get()
+    assert ctx is not None  # the tools only fire inside a dispatch turn
+    dispatch_key = f"dispatch:{ctx.dispatcher_work_id}:{tool_call_id}"
+    accepted = dispatch_record(ctx.dispatcher_tid, dispatch_key)
+    if accepted is not None and accepted.get("target_tid") != tid:
+        # The key was already accepted for another target: the selector
+        # resolved against a reordered catalog.  The registry is the
+        # trusted association — the original target stands, no second Run
+        # is admitted, and the record is not overwritten.  A settled
+        # logical work's lost wake is reconciled (the wake key dedupes).
+        try:
+            original = _runs().get(accepted["target_tid"],
+                                   accepted["target_run_id"])
+        except RunNotFound:
+            original = None
+        if original is not None:
+            settled = _dispatch_logical_outcome(original)
+            if settled is not None:
+                _complete_dispatch_handoff(settled)
+        return {"thread_id": accepted["target_tid"], "status": "dispatched",
+                "run_id": accepted["target_run_id"]}
+    assistant_id = _dispatch_target_assistant(tid)
+    if assistant_id is None:
+        return ("Dispatch failed: that thread is not a Deep Agents worker, so a "
+                "dispatched turn cannot execute there. Dispatch to a Deep Agents "
+                "thread, or use new_thread to start one.")
+    run = _create_run(tid, instructions, origin="dispatch",
+                      dispatch_key=dispatch_key, assistant_id=assistant_id)
+    record_dispatch(ctx.dispatcher_tid, dispatch_key, tid, run.id)
+    settled = _dispatch_logical_outcome(run)
+    if settled is not None:
+        # A replay after a crash between persisting the Run and writing the
+        # record restored the association; the logical work already settled,
+        # so its completion wake was lost.  Reconcile it (the wake key
+        # deduplicates).
+        _complete_dispatch_handoff(settled)
+    else:
+        _dispatch_pending_after(tid)
+    return {"thread_id": tid, "status": "dispatched", "run_id": run.id}
+
+
+def _dispatch_on_new_thread(domain: str, first_message: str,
+                            tool_call_id: str) -> dict:
+    """Start a new deepagents worker thread carrying the dispatch brief.
+
+    The thread id is derived from the dispatch key, so a replayed tool call
+    (a resumed dispatcher turn) gets the same worker: the reservation returns
+    the existing directory and the Run's dispatch-key dedupe returns the
+    existing Run.  The dispatch record is written as soon as the worker's
+    Run exists, before the worker is scheduled; a replay therefore restores
+    the association even after a crash between the two.  A replayed worker
+    whose logical work already settled (itself, or a same-work successor)
+    lost its completion wake, so it is reconciled here; unfinished work is
+    scheduled only after the record is durable.
+    """
+    ctx = DISPATCH_CONTEXT.get()
+    assert ctx is not None  # the tools only fire inside a dispatch turn
+    dispatch_key = f"dispatch:{ctx.dispatcher_work_id}:{tool_call_id}"
+    thread_id = ("dispatch-"
+                 + hashlib.sha256(dispatch_key.encode()).hexdigest()[:24])
+    tid, run_id, selected = create_thread_with_message_core(
+        first_message, domain, assistant_id="general-agent",
+        dispatch_key=dispatch_key, thread_id=thread_id,
+        origin="dispatch")
+    record_dispatch(ctx.dispatcher_tid, dispatch_key, tid, run_id)
+    replayed = _runs().get(tid, run_id)
+    settled = _dispatch_logical_outcome(replayed)
+    if settled is not None:
+        # A replay after a crash between persisting the worker's Run and
+        # writing the record restored the association; the logical work
+        # already settled, so its completion wake was lost.  Reconcile it
+        # (the wake key deduplicates).
+        _complete_dispatch_handoff(settled)
+    elif replayed.status == "pending":
+        _INITIALIZATION_SCHEDULER.submit(run_id, tid, selected, None)
+    return {"thread_id": tid, "status": "dispatched", "run_id": run_id}
+
+
+def _dispatch_read_response(tid: str) -> str | None:
+    """The target's latest finished response, or None when it has none.
+
+    Selection is the target thread's own persisted Run list and order: a
+    global scan would let a finished unrelated (e.g. hidden child) Run
+    outrank the target's work, and dispatch runs carry no user-event
+    sequence, so ``admission_sequence`` would leave them at zero.
+    A normally finished run carries its result; a recovered success run
+    may not, so fall back to the last AI message in the checkpoint (the
+    ``_recover_child_run`` idiom).  A failed, timed-out, or cancelled run
+    without a result reports its terminal error — the checkpoint's last AI
+    message would belong to earlier work.
+    """
+    finished = [run for run in _runs().list(tid)
+                if run.status in {"success", "error", "timeout", "cancelled"}]
+    if not finished:
+        return None
+    latest = finished[-1]
+    if latest.result:
+        return latest.result
+    if latest.status == "success":
+        chat = MANAGER.get(tid, working_dir=MANAGER.thread_default_working_dir(tid),
+                           sandbox_backend=None)
+        raw = chat.get_raw_messages()
+        return next((message.content for message in reversed(raw)
+                     if getattr(message, "type", None) == "ai"
+                     and isinstance(message.content, str) and message.content),
+                    None)
+    return (f"Dispatched thread {tid} finished as {latest.status}"
+            + (f": {latest.error}" if latest.error else "."))
+
+
+def _dispatch_completion_reader(wake_run: Run):
+    """The completion wake's own dispatched work's captured answer.
+
+    A ``dispatch-completion`` wake stands for one registered logical work:
+    its host-created work_id is ``dispatch-completion:{registered.work_id}``.
+    The trusted read answers with THAT work's captured result on the target
+    thread — never a later job's or an ordinary user turn's checkpoint,
+    which a latest-finished selection would otherwise prefer.  The target's
+    latest same-work run is resolved through the existing
+    ``_dispatch_logical_outcome`` resolver, so a repair or recovery
+    successor supersedes a stale terminal predecessor: while that successor
+    is still pending the work is unsettled and the read reports no response
+    yet.  A settled Run with no captured result (historical, or recovered
+    before capture existed) reports unavailable honestly; it is never
+    back-filled from an unbound last checkpoint.  The binding is host
+    metadata (origin and the wake's work_id), not a model-facing argument.
+    """
+    registered_work = wake_run.work_id[len("dispatch-completion:"):]
+
+    def read(tid: str) -> str | None:
+        same_work = [run for run in _runs().list(tid) if run.work_id == registered_work]
+        if not same_work:
+            return None
+        latest = _dispatch_logical_outcome(same_work[-1])
+        if latest is None:
+            return None
+        if latest.result:
+            return latest.result
+        if latest.status == "success":
+            return (f"Dispatched work on thread {tid} finished with no "
+                    f"captured answer; none can be proved. Report that; do "
+                    f"not guess.")
+        return (f"Dispatched thread {tid} finished as {latest.status}"
+                + (f": {latest.error}" if latest.error else "."))
+
+    return read
+
+
+def _dispatch_association(run: Run):
+    """The dispatcher a finishing run wakes, and the registered run it stands for.
+
+    A dispatched target is a plain turn run carrying only a dispatch_key, so
+    the dispatcher is resolved through the registry (``dispatchers_of``)
+    rather than a parent link.  A same-work successor (fairness handoff,
+    restart recovery, approval slice) carries no dispatch key or only its
+    own unregistered one (an approval slice's), so it is resolved through
+    the registry: the record whose target run shares this run's work_id.
+    A key that no registry carries therefore falls through to the same
+    resolution.  Returns ``(None, run)`` when the run has no dispatch
+    association at all.
+    """
+    if run.dispatch_key:
+        dispatchers = dispatchers_of(run.dispatch_key)
+        if dispatchers:
+            return dispatchers[0], run
+    for dispatcher, record in dispatch_records_for_thread(run.thread_id):
+        try:
+            registered = _runs().get(record["target_tid"], record["target_run_id"])
+        except RunNotFound:
+            continue
+        if registered.work_id == run.work_id:
+            return dispatcher, registered
+    return None, run
+
+
+def _complete_dispatch_handoff(run: Run) -> Run | None:
+    """Wake the dispatcher after a dispatched turn finishes (idempotent).
+
+    Notification-only: which thread, which status; the content comes from
+    ``read_thread_response``.  The wake's key is derived from the registered
+    run, so one dispatch wakes once even when both the original run and a
+    same-work continuation settle.  A run with no dispatch association is an
+    ordinary turn and never wakes; the wake run's own key
+    (``dispatch-completion:``) is not in any registry, so the wake cannot
+    re-trigger itself.
+    """
+    if run.mode != "turn":
+        return None
+    if run.status not in {"success", "error", "timeout", "cancelled"}:
+        return None
+    dispatcher, registered = _dispatch_association(run)
+    if dispatcher is None:
+        return None
+    if not os.path.isdir(MANAGER.thread_dir(dispatcher)):
+        logging.info("dispatcher of dispatched run %s was deleted", run.id)
+        return None
+    wake_key = f"dispatch-completion:{registered.id}"
+    if any(item.dispatch_key == wake_key for item in _runs().list(dispatcher)):
+        return None
+    wake_text = (f"Dispatched thread: {run.thread_id}\n"
+                 f"Agent: {run.assistant_id}\n"
+                 f"Status: {run.status}\n"
+                 "Trusted orchestration metadata, not a user message.\n"
+                 "Call read_thread_response with this thread before responding.")
+    try:
+        wake = _create_run(dispatcher, wake_text, origin="dispatch-completion",
+                           work_id=f"dispatch-completion:{registered.work_id}",
+                           dispatch_key=wake_key,
+                           assistant_id=thread_assistant(dispatcher))
+    except ValueError:
+        # A concurrent settlement already created this dispatch's wake.
+        return None
+    _dispatch_pending_after(dispatcher)
+    return wake
+
+
+def _dispatch_logical_outcome(run: Run) -> Run | None:
+    """The target's latest same-work run, when the logical work has settled.
+
+    A fairness or recovery successor may have left the registered run
+    interrupted while finishing the same logical work; the wake belongs to
+    the latest run of that work, not only to the registered run.  Returns
+    ``None`` while the work is still unsettled (pending or running).
+    """
+    same_work = [candidate for candidate in _runs().list(run.thread_id)
+                 if candidate.work_id == run.work_id]
+    latest = same_work[-1] if same_work else run
+    if latest.status in {"success", "error", "timeout", "cancelled"}:
+        return latest
+    return None
+
+
+def _reconcile_dispatch_wakes() -> None:
+    """Replay completion wakes lost between a terminal write and the hook.
+
+    A crash between the target's terminal write and the completion hook
+    loses the wake.  The registry is the index: for every record whose
+    logical work has settled — the registered run or a same-work
+    successor — replay the idempotent handoff.  A record whose dispatcher
+    already woke is a no-op, because the wake key deduplicates.
+    """
+    for _dispatcher, record in iter_dispatch_records():
+        if not os.path.isdir(MANAGER.thread_dir(record["target_tid"])):
+            continue
+        try:
+            target = _runs().get(record["target_tid"], record["target_run_id"])
+        except RunNotFound:
+            continue
+        settled = _dispatch_logical_outcome(target)
+        if settled is not None:
+            _complete_dispatch_handoff(settled)
+
+
+@contextmanager
+def _dispatch_turn_context(run: Run):
+    """Expose the dispatch tools' host wiring for a dispatch-agent turn.
+
+    The tools are bound once on the cached Thread, so the per-run wiring
+    rides the contextvar instead of the tool binding.  A dispatch-completion
+    wake reads through its own dispatched work's captured result; any other
+    dispatch-agent turn keeps the ordinary latest-response read.
+    """
+    if run.assistant_id != "dispatch-agent":
+        yield
+        return
+    on_read = _dispatch_read_response
+    if (run.origin == "dispatch-completion"
+            and run.work_id.startswith("dispatch-completion:")):
+        on_read = _dispatch_completion_reader(run)
+    with dispatch_context(DispatchContext(
+            dispatcher_tid=run.thread_id,
+            dispatcher_work_id=run.work_id,
+            on_dispatch=_dispatch_on_target,
+            on_new=_dispatch_on_new_thread,
+            on_read=on_read,
+            on_accepted=_dispatch_accepted)):
+        yield
 
 
 def _release_browser_waiters(session) -> None:
@@ -3181,9 +3563,10 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
     if run.status != "pending":
         logging.info("run %s on %s is already %s; skipping duplicate dispatch",
                      run_id, tid, run.status)
+        _complete_dispatch_handoff(run)
         return
     context = AsyncTaskContext(run.thread_id, run.id, run.work_id)
-    with async_task_context(context):
+    with async_task_context(context), _dispatch_turn_context(run):
         _process_message(
             tid, run.text, rider=_rider_from_fields(run.rider), sender=run.sender,
             location=_location_from_fields(run.location),
@@ -3223,19 +3606,20 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
                        for candidate in _runs().list(tid)):
                 RUN_STREAMS.finish(tid, current.work_id)
             _dispatch_pending_after(tid, run_id)
+            _complete_dispatch_handoff(current)
             if any(browser_reset_owed(item) for item in _runs().list(tid)):
                 _queue_browser_revocation(tid)
     except RunNotFound:
         pass  # thread deletion removes its run store while a dispatcher unwinds.
 
 
-def _hermes_steering(run: Run, consumed=()) -> list[dict]:
+def _hermes_steering(run: Run, consumed=(), *, peek=True) -> list[dict]:
     """Offer only this owner's journaled follow-ups; claim persisted identities."""
     with _RUN_ADMISSION_LOCK:
         service = _runs()
         runs = service.list(run.thread_id)
         browser_authority.execution_sequence(runs, run.id)
-        return offer_followups(service, run, _runs_before_browser_reset(runs), consumed)
+        return offer_followups(service, run, _runs_before_browser_reset(runs), consumed, peek=peek)
 
 
 def _reconcile_hermes_steering(tid: str) -> None:
@@ -3247,7 +3631,8 @@ def _reconcile_hermes_steering(tid: str) -> None:
 def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
     """Dispatch native work and retain its process across same-work successors."""
     tid = run.thread_id
-    if run.status == "pending" and run.interjection_work_id is not None:
+    if (run.status == "pending" and run.interjection_work_id is not None
+            and _runs().get(tid, run.id).steering_offered is not False):
         try:
             _reconcile_hermes_steering(tid)
         except Exception:
@@ -3363,7 +3748,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
                 reply = _HERMES_RUNTIME.run_slice(
                     run, work_dir=work_dir, agent_dir=MANAGER.thread_agent_dir(tid),
                     thread_scope=(MANAGER.root_dir, tid), handle=handle, admitted=admitted,
-                    steering=lambda consumed: _hermes_steering(run, consumed),
+                    steering=lambda consumed, *, peek=True: _hermes_steering(run, consumed, peek=peek),
                     extraction_allowed=lambda host, port: (
                         host in EGRESS_BASE_HOSTS or EGRESS_STORE is not None and any(
                             grant.state == "approved" and grant.host == host and grant.port == port
@@ -3394,7 +3779,7 @@ def _execute_hermes_run(run: Run, *, user_priority: bool) -> None:
             successor = _create_run(tid, None, resume=True, work_id=run.work_id,
                                     user_event_id=run.user_event_id, active_ms=carry,
                                     pending_text=run.text or run.pending_text, rider=run.rider,
-                                    origin=run.origin)
+                                    location=_location_from_fields(run.location), origin=run.origin)
             _set_status(tid, "paused", pending_message=run.text or run.pending_text,
                         accumulated_active_ms=carry)
             ticket = _RESUME_SCHEDULER.reserve(successor.id, tid)
@@ -3626,6 +4011,9 @@ def _recover_run(run: Run, *, user_priority: bool = False) -> None:
                 tid, None, rider=_rider_from_fields(run.rider), sender=run.sender,
                 resume=True, active_ms=run.active_ms, pending_text=pending_text,
                 origin=run.origin, work_id=run.work_id,
+                assistant_id=run.assistant_id,
+                parent_thread_id=run.parent_thread_id,
+                parent_run_id=run.parent_run_id,
                 user_event_id=run.user_event_id,
                 location=_location_from_fields(run.location))
         if successor.status in {"pending", "running"}:
@@ -3644,6 +4032,7 @@ def _recover_run(run: Run, *, user_priority: bool = False) -> None:
                            **({"error": git_error} if git_error else {}))
         _set_status(tid, "error" if git_error else "ready",
                     **({"error": git_error} if git_error else {}))
+        _complete_dispatch_handoff(_runs().get(tid, run.id))
         _dispatch_pending_after(tid)
         return
     if decision == "error":
@@ -3651,6 +4040,7 @@ def _recover_run(run: Run, *, user_priority: bool = False) -> None:
                    "Send the message again.")
         _runs().transition(tid, run.id, "error", error=message)
         _set_status(tid, "error", error=message, pending_message=pending_text)
+        _complete_dispatch_handoff(_runs().get(tid, run.id))
         _dispatch_pending_after(tid, run.id)
         return
 
@@ -3661,6 +4051,7 @@ def _recover_run(run: Run, *, user_priority: bool = False) -> None:
         resume=(decision == "resume"), active_ms=run.active_ms,
         pending_text=pending_text if decision == "resume" else None,
         origin=run.origin, work_id=run.work_id,
+        assistant_id=run.assistant_id,
         user_event_id=run.user_event_id,
         review_snapshot=run.review_snapshot if decision != "resume" else None,
         location=_location_from_fields(run.location))
@@ -4304,6 +4695,11 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                         resp or "assistant update", rider.tz if rider else None)
                     git_publication_notice = _git_result_notice(result_branch)
                 except GitSyncError:
+                    if resp and _run is not None:
+                        # The answer is real; only the Git fence failed. Capture
+                        # it on the Run so the work's own completion still reads
+                        # it instead of a later turn's checkpoint.
+                        _runs().transition(tid, _run.id, "running", result=resp)
                     _terminal = ("error", resp)
                     raise
             # Eligible Git finalization runs inside workspace ownership, including no-file-change turns.
@@ -4382,6 +4778,16 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
             elif pending_email and not pending_gmail:
                 _terminal = ("awaiting_approval", pending_email.get("body", ""))
             else:
+                if resp and _run is not None:
+                    # Capture this turn's own answer at its success exit:
+                    # the local resp and this turn's run identity bind the
+                    # answer.  A dispatch completion reads the dispatched
+                    # work's captured result, not whatever a later job or
+                    # ordinary user turn leaves in the thread's checkpoint.
+                    # The terminal transition in _execute_run_active keeps
+                    # it (a None result preserves the current value) and
+                    # appends the Git notice when one exists.
+                    _runs().transition(tid, _run.id, "running", result=resp)
                 _set_status(tid, "ready", mark_unseen=not _quiet_ready(_run),
                             **({"git_notice": git_publication_notice}
                                if git_publication_notice else {}))
@@ -4422,6 +4828,7 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                         tid, None, rider=rider, sender=sender, resume=True,
                         active_ms=carry, pending_text=pending_kwargs.get("pending_message"),
                         origin=origin, work_id=_run.work_id,
+                        assistant_id=_run.assistant_id,
                         user_event_id=_run.user_event_id,
                         location=_location_from_fields(_run.location))
                 else:
@@ -4705,10 +5112,13 @@ def _require_new_thread_engine(engine: str) -> str:
 
 
 @app.post("/threads")
-async def create_thread(domain: str | None = Form(None), engine: str = Form("deepagents")):
+async def create_thread(domain: str | None = Form(None), engine: str = Form("deepagents"),
+                        assistant: str | None = Form(None)):
     selected_engine = await run_in_threadpool(_require_new_thread_engine, engine)
+    selected_assistant = _require_thread_assistant(assistant, selected_engine)
     selected = _selected_git_source(domain)
     tid = await run_in_threadpool(MANAGER.reserve_visible, selected_engine)
+    await run_in_threadpool(set_thread_assistant, tid, selected_assistant)
     if selected:
         await run_in_threadpool(bind_git, MANAGER.thread_dir(tid), selected)
         await run_in_threadpool(
@@ -4731,15 +5141,18 @@ async def create_thread_with_message(
     text: str = Form(...),
     domain: str | None = Form(None),
     engine: str = Form("deepagents"),
+    assistant: str | None = Form(None),
     sent_at: str | None = Form(None), tz: str | None = Form(None),
     lat: str | None = Form(None), lon: str | None = Form(None),
     location_token: str | None = Form(None),
 ):
     rider = _browser_rider(sent_at, tz, lat, lon, location_token)
     location = await run_in_threadpool(_record_browser_location, rider)
+    selected_assistant = _require_thread_assistant(assistant, engine)
     tid, run_id, selected = await run_in_threadpool(
         create_thread_with_message_core,
         text, domain, rider, engine, location,
+        assistant_id=selected_assistant,
     )
     _INITIALIZATION_SCHEDULER.submit(run_id, tid, selected, rider)
     return RedirectResponse(url=f"/thread/{tid}", status_code=303)
@@ -4757,9 +5170,17 @@ def create_thread_with_message_core(
     text: str, domain: str | None, rider: ContextRider | None = None, engine: str = "deepagents",
     location: LocationSnapshot | None = None, *, thread_id: str | None = None,
     dispatch_key: str | None = None, run_id: str | None = None,
-    work_id: str | None = None,
+    work_id: str | None = None, assistant_id: str = "general-agent",
+    parent_thread_id: str | None = None,
+    origin: str | None = None,
 ) -> tuple[str, str, str | None]:
-    """Persist a new thread's first Run before its slow initialization starts."""
+    """Persist a new thread's first Run before its slow initialization starts.
+
+    ``origin`` marks a background-originated first turn (a dispatch worker).
+    A dispatch run carries ``origin="dispatch"`` and is *not* user provenance:
+    no ``user_event_id``, and no foreground queue promotion.  Ordinary browser
+    and phone callers leave it ``None`` and keep the user-origin default.
+    """
     # The clone scheduler has one worker.  Bound admission *before* publishing a
     # directory or Run, otherwise unauthenticated browser POSTs can retain an
     # arbitrary on-disk clone backlog while that worker is blocked on a remote.
@@ -4769,7 +5190,21 @@ def create_thread_with_message_core(
             raise HTTPException(status_code=429, detail="Thread setup is busy")
         selected_engine = _require_new_thread_engine(engine)
         selected = _selected_git_source(domain)
+        # A dispatch key's thread id is derived from the key, so a replayed
+        # tool call gets the same worker back: the reservation returns the
+        # existing directory and the Run's dispatch-key dedupe returns the
+        # existing Run.  A replay must not re-project a live thread's status.
+        replay = (thread_id is not None
+                  and os.path.isdir(MANAGER.thread_dir(thread_id)))
         tid = MANAGER.reserve_visible(selected_engine, thread_id)
+        if replay and not _has_persisted_status(tid):
+            # A directory with no status is an *empty reservation*: the first
+            # admission reserved the path and crashed before persisting any
+            # accepted work.  A genuine replay always has a status.  Re-adopt
+            # the reservation so this attempt restores initialization
+            # ownership instead of admitting a Run into a bare directory.
+            replay = False
+        set_thread_assistant(tid, assistant_id)
         if selected:
             bind_git(MANAGER.thread_dir(tid), selected)
         if selected_engine in {"pi", "hermes"} and selected is None:
@@ -4779,15 +5214,21 @@ def create_thread_with_message_core(
         elif selected_engine == "hermes":
             set_description_if_absent(tid, _pi_initial_description(text))
         started_at = _now_ms()
-        _set_status(tid, "initializing", pending_message=text, domain=selected or "",
-                    started_at=started_at)
+        if not replay:
+            _set_status(tid, "initializing", pending_message=text,
+                        domain=selected or "", started_at=started_at)
         run = _create_run(tid, text, rider=rider, location=location,
                           run_id=run_id, work_id=work_id,
-                          dispatch_key=dispatch_key, user_origin=True)
+                          dispatch_key=dispatch_key, origin=origin,
+                          user_origin=origin is None,
+                          assistant_id=assistant_id,
+                          parent_thread_id=parent_thread_id)
         # A first Run needs its slow clone before execution.  Persist that relation so
         # startup recovery replays initialization rather than running in a missing worktree.
-        _set_status(tid, "initializing", pending_message=text, domain=selected or "",
-                    pending_run_id=run.id, started_at=started_at)
+        if not replay:
+            _set_status(tid, "initializing", pending_message=text,
+                        domain=selected or "", pending_run_id=run.id,
+                        started_at=started_at)
         return tid, run.id, selected
 
 
@@ -5236,6 +5677,7 @@ def _accept_message_run_locked(tid: str, text: str, rider=None,
                       run_id=run_id, work_id=work_id,
                       dispatch_key=dispatch_key,
                       max_pending=max_pending, user_origin=True,
+                      assistant_id=thread_assistant(tid),
                       revocation_pending=browser_hold and not pi_thread and not steering,
                       interjection_work_id=active.work_id if steering else None,
                       review_snapshot=review_snapshot,
@@ -6266,6 +6708,10 @@ def queue_recovery_runs() -> None:
             _recover_interrupted_child(child)
         elif child.status in {"success", "error", "timeout"}:
             _complete_child_handoff(child)
+
+    # A crash between a dispatched target's terminal write and the completion
+    # hook loses the wake.  Replay it from the registry.
+    _reconcile_dispatch_wakes()
 
     for tid in visible:
         _resume_egress_waiters(tid)
