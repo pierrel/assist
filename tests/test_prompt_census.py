@@ -105,6 +105,9 @@ def test_bundled_schema_disclosure_and_load_evidence_are_observed(census):
     assert "send_email" not in initial["visible_tools"]
     assert "send_email" in disclosed["visible_tools"]
     assert "travel" not in initial["visible_tools"]
+    assert "propose_region_removal" not in initial["visible_tools"]
+    registered = census["capabilities"]["web-main-full:0"]["registered_tools"]
+    assert next(t for t in registered if t["name"] == "propose_region_removal")["possible_owners"] == ["travel"]
     assert "notify" in initial["visible_tools"]
     assert "Tools available for this response: " \
         + ", ".join(initial["visible_tools"]) + "." in _system_prompt(initial)
@@ -1286,8 +1289,9 @@ def test_p0_through_p2b3_and_workload_history_match_the_current_capture(census):
     )
     assert len(historical_p0_prompt) == 31_279
     # Current web guidance includes research-before-dispatch, thread description
-    # and the thread-data tools. Historical P0-P2b3 rows stay unchanged.
-    assert len(current_prompt) == 27_773
+    # and thread-data tools. The travel description covers map removal.
+    # Historical P0-P2b3 rows stay unchanged.
+    assert len(current_prompt) == 27_774
     assert len(schemas) == 20_255
     # Retiring the manager/nested scenarios removes10 calls and22 tool nodes.
     assert len(census["calls"]) == 19

@@ -51,6 +51,10 @@ in both views. An ID shown in only one view keeps that meaning.
   thread state. [[file:../manage/web/run_stream.py][run_stream.py]] journals
   stream events. [[file:../manage/web/state.py][state.py]] owns web process
   singletons and lifespan recovery.
+  For map removal, the [[file:../assist/geo/tools.py][normal chat tools]] read the local registry and
+  link to one loaded region. [[file:../manage/web/geo.py][Geo regions]] checks the current selection
+  on GET. The user's confirmation POST hands the job to the existing
+  [[file:../assist/geo/provisioner.py][Provisioner]]. Following a link creates no job or approval record.
 - *C3 Durable Runs.* [[file:../assist/run_service.py][RunService]] persists Run
   identities and transitions. [[file:../manage/web/threads.py][=_create_run=,
   =_accept_message_run= and =queue_recovery_runs=]] admit work before dispatch

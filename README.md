@@ -936,6 +936,11 @@ mail-only response and size errors. Decisions still POST to `/approval`.
 | `egress` | Exact host/port and unverified agent reasons; one hour, until revoked or thread deletion, or decline; active grants can be revoked | Existing EgressStore and main/child continuations |
 | `geo_download` | Recorded region, size or unknown size, and geocoder rebuild warning; approve or decline | Existing ProposalStore, RegionRegistry and Provisioner |
 
+To remove a downloaded map, ask in ordinary chat. With `TRAVEL_INFRA_DIR`
+configured, Assist can link to the selected map in **Geo regions**. Review the
+map in the browser and confirm deletion there. Only that confirmation starts a
+job. Refresh Geo regions to check progress. The link creates no approval record.
+
 A thread snapshot exposes `approval_count` and `approval_results` without storing
 complete previews in the client cache. Ready threads can therefore offer review
 for independent network/download requests and retained results. Multiple cards

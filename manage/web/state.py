@@ -158,11 +158,12 @@ RUN_SERVICE = RunService(ROOT)
 # lookup to tool-call time.  (Do not "simplify" it away.)
 # Both normal and SMS-triage turns may request this bounded phone alert.
 # This exposes no schedule, subscription, recipient or outgoing-SMS capability.
-# geo (region download-on-demand) — wired only when the travel-infra dir is configured
+# geo (map coverage, downloads and removal review) — wired only when the travel-infra dir is configured
 # for the web service (holds regions.json / catalog.json / proposals.json + input/). When
 # unset (the default until the deploy passes it), the geo stores + tools are simply absent,
 # so prod behaviour is unchanged. The Provisioner is built in threads.py (it needs the
 # dispatch/urgent/health callbacks that live there — the Scheduler precedent).
+GEO_BASE_SLUG = os.getenv("ASSIST_GEO_BASE_SLUG") or os.getenv("BASE_REGION_SLUG") or "norcal"
 GEO_DIR = os.getenv("TRAVEL_INFRA_DIR")
 if GEO_DIR and not os.path.isdir(GEO_DIR):
     # Fail fast on a mis-set path rather than register tools that crash on first write
@@ -176,7 +177,7 @@ GEO_PROPOSALS = ProposalStore(GEO_DIR) if GEO_DIR else None
 # /geo page AND the in-thread proposal banner) + required on the POST — a cross-origin
 # forge can't read a page to obtain it, so it can't fire a destructive rebuild (T1).
 GEO_CSRF = secrets.token_urlsafe(16)
-_geo_tools = (geo_tools(GEO_REGISTRY, GEO_CATALOG, GEO_PROPOSALS)
+_geo_tools = (geo_tools(GEO_REGISTRY, GEO_CATALOG, GEO_PROPOSALS, base_slug=GEO_BASE_SLUG)
               if GEO_DIR else [])
 
 # Egress approval HITL (docs/2026-07-21-egress-approval-hitl.org) — wired only

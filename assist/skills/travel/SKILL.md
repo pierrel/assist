@@ -1,7 +1,7 @@
 ---
 name: travel
-description: Real-world travel between places — time and distance by car/bike/walk/transit, AND step-by-step directions (turns, which bus or train), across a metro area and nearby cities, PLUS which geographic areas are covered and adding new ones on request. EXAMPLES — "how long from home to the Ferry Building"; "is it faster to bike or take the train"; "drive time to the airport"; "how far is the office"; "directions to City Hall"; "which bus do I take"; "what areas do you cover"; "can you do directions in Seattle"; "download the Los Angeles area". MUST load before answering any question about travel time, distance, the fastest mode, how to get from one place to another, OR which regions are covered / adding a region.
-allowed-tools: get_location travel directions list_regions find_regions propose_region_download
+description: Real-world travel between places — time and distance by car/bike/walk/transit, AND step-by-step directions (turns, which bus or train), across a metro area and nearby cities, PLUS map coverage and downloading or deleting offline maps. EXAMPLES — "how long from home to the Ferry Building"; "is it faster to bike or take the train"; "drive time to the airport"; "how far is the office"; "directions to City Hall"; "which bus do I take"; "what areas do you cover"; "can you do directions in Seattle"; "download the Los Angeles area". MUST load before answering any question about travel time, distance, the fastest mode, how to get from one place to another, OR map coverage, adding regions or removing downloaded maps.
+allowed-tools: get_location travel directions list_regions find_regions propose_region_download propose_region_removal
 ---
 
 # Travel & directions — real map data, two tools
@@ -90,8 +90,8 @@ would likely fix it, ASK for that:
 
 ## Regions & coverage
 
-Travel/directions/geocoding only work inside the **loaded regions**. Three tools let
-you answer coverage questions and add regions on request:
+Travel, directions and geocoding use **loaded regions**. When map management
+is configured, these tools let you check coverage and review changes:
 
 - **`list_regions()`** — the regions currently loaded and whether each has transit.
 - **`find_regions(query)`** — resolve a place NAME to the exact downloadable region
@@ -99,6 +99,14 @@ you answer coverage questions and add regions on request:
   returns.
 - **`propose_region_download(region_id, user_request)`** — record a download proposal
   for the user to approve (step 4 below). It does NOT download; it awaits approval.
+- **`propose_region_removal(region_id)`** prepares a browser review link.
+
+**To delete a downloaded map**, call `list_regions()` and match the user's request
+to one loaded region. Ask which map they mean if unclear. Use its exact id with
+`propose_region_removal` and give the user the returned Markdown link to confirm
+in the browser. The link alone starts no work. A map missing
+from the ready list alone does not prove deletion. Check Geo regions for status.
+Manage installed maps here, never by deleting files.
 
 **When the user asks what you cover** ("what areas do you cover", "can you do
 Seattle") → call `list_regions()` and answer from it.

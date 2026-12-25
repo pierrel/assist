@@ -5,6 +5,7 @@ Real-LLM eval (small model) — run with the deploy venv against the live MOTIS
 the travel skill and call `travel(origin, destination)` for "how long from A to B"
 / "faster to bike or drive" questions (rather than answering from memory)?
 """
+import re
 import tempfile
 from unittest import TestCase, mock
 
@@ -19,7 +20,7 @@ from .utils import (agent_tool_calls, create_filesystem,
 def _motis_fixture(path: str, params: dict):
     """Minimal local routing resource for the prompt-comparison outcome."""
     if path == "/api/v1/geocode":
-        place = str(params["text"]).removeprefix("the ").strip()
+        place = re.sub(r"^[Tt]he ", "", str(params["text"])).strip()
         hits = {
             "Ferry Building": {"name": "Ferry Building", "lat": 37.7955, "lon": -122.3937},
             "Oakland City Hall": {"name": "Oakland City Hall", "lat": 37.8054, "lon": -122.2727},

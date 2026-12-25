@@ -1,4 +1,4 @@
-"""Unit tests for the geo tools (list_regions / find_regions / propose_region_download).
+"""Unit tests for the geo tools (coverage and downloads).
 
 Real registry + catalog + proposal store over a tmp dir (no LLM; the size HEAD is
 mocked): asserts the model-facing strings — coverage listing (ready only, transit
@@ -36,7 +36,7 @@ def _all_tools(tmp_path, regions=(), catalog_entries=()):
 
 
 def _tools(tmp_path, regions=(), catalog_entries=()):
-    (list_regions, find_regions, _), _, _ = _all_tools(tmp_path, regions, catalog_entries)
+    (list_regions, find_regions, _, _), _, _ = _all_tools(tmp_path, regions, catalog_entries)
     return list_regions, find_regions
 
 
@@ -122,7 +122,7 @@ class _Head:
 def _propose(tmp_path, regions=(), tid="t1"):
     entries = [_catalog_entry("us/washington", "Washington", _WA)]
     (tools, reg, props) = _all_tools(tmp_path, regions=regions, catalog_entries=entries)
-    _, _, propose = tools
+    _, _, propose, _ = tools
     return propose, props
 
 

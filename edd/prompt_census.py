@@ -1030,6 +1030,7 @@ class SyntheticSandbox(FilesystemBackend, SandboxBackendProtocol):
 
     work_dir = "/workspace"
     native_agent_dir = True
+    native_secrets = False
 
     def __init__(self, root_dir: str):
         super().__init__(root_dir=root_dir, virtual_mode=True)
@@ -1681,6 +1682,7 @@ _TOOL_ORIGINS = {
     "open_thread": "assist.receptionist",
     "pause_schedule": "assist.schedule.tools",
     "propose_region_download": "assist.geo.tools",
+    "propose_region_removal": "assist.geo.tools",
     "quiet": "assist.events.quiet",
     "read_file": "deepagents.middleware.filesystem",
     "read_url": "assist.tools",
@@ -1948,7 +1950,7 @@ _DECLARED_TOOL_SCHEMA_HASHES = {
     "list_allowed_hosts": {"75f484c4031eb56e305320f9d599e1b81f7cf4402b55cf971d296bc3575dfd36"},
     "list_async_tasks": {"4e23d3e6bc9be65808d2d08749b75e36204dd46d3c4853c71e8f9dc3e071de6a"},
     "list_thread_data": {"13253ce41b29a0b349474ba47f72ada0439a91cbc3b86e770098c0308f2dd971"},
-    "list_regions": {"10fb83255f542acbe460605fd06fa01fcb6061e138df0c5194c38177e1a6a079"},
+    "list_regions": {"a130a3095019c4c9f96d4a7ef0a2bd98d6e534a796cc0a44948af99fa7741b1b"},
     "list_schedules": {"e0cd57bcb7cd8a6c27e84a665534daf714ef7867e8c95795252c3981caf7217e"},
     "list_subscriptions": {"dcb6ac3c9c61a0dab7c30d0ea6311d20fe5e3502cbc748145ba8032ee1cd931f"},
     "list_threads": {"6ac6da21f65a92eea33c6f825b98322478f3640c944969bf1a47024ed6d7c78b"},
@@ -1965,6 +1967,7 @@ _DECLARED_TOOL_SCHEMA_HASHES = {
     "open_thread": {"d9d2c013e8759960c87b9114d1cbac06e9f606b18cc956d7b9b25acfd49c9722"},
     "pause_schedule": {"f4650ba6d1e6b58948b8a09821a1cf1dbfcfb8820a3ae5e63b64dc5841eb2265"},
     "propose_region_download": {"638cb587cde24979bcd6ee36a7169d8b61bec09afd2ab7adf2afecb3f1695d58"},
+    "propose_region_removal": {"2e9845dd6fdc5ffc111c7b1b32c3242d64d4db73a7e6a24a224565c69f8d9345"},
     "quiet": {"37edd06eeaad498ac37a8509d6dfe30bb094bed2aa71e858f45b4990445bb715"},
     "read_file": {"2e139ac315b65f5b6614591642b26defae959ab6878fff990f26f0b997feb5af"},
     "read_url": {"3e240a25237877389a37d1ee2f23f8f2d164337f85fae8d28b5e736b5be31905"},
@@ -2102,9 +2105,9 @@ _TOOL_RESULT_METADATA = {
 }
 
 _DECLARED_TOOL_NODE_HISTORY_SHA256 = \
-    "35a40809f505410f1ed7dd1ca7b6e489f8ed27006f8b1997ef6fc003403ad2c5"
+    "b5a7046dbb51e070aaa978010b4724f8fedca109ffe84a9d10263d5c3581d528"
 _DECLARED_PROMPT_BLOCK_CHAIN_SHA256 = \
-    "1fee03aef4dc5ddd54c2fb267923a971a04c80489acec7b3084dfbed14b407ca"
+    "c0d772e34590fde83dfd4e833b98a5dda898e7785753f6029749bb87785a0e08"
 
 
 def _provider_tool_pair(tool_call_id: str) -> list[dict[str, Any]]:
