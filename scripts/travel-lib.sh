@@ -151,7 +151,9 @@ reimport_nominatim() {
     docker image inspect "$NOMINATIM_IMAGE" >/dev/null 2>&1 || docker pull "$NOMINATIM_IMAGE" >/dev/null \
         || { log "Nominatim image unavailable — keeping the current geocoder"; return 1; }
     docker rm -f "$NOMINATIM_CONTAINER" >/dev/null 2>&1 || true
-    docker volume rm "$NOMINATIM_VOLUME" >/dev/null 2>&1 || true
+    # Reusing an old database can give a healthy /status with stale coverage.
+    docker volume rm -f "$NOMINATIM_VOLUME" >/dev/null \
+        || { log "cannot clear the old Nominatim database"; return 1; }
     docker run -d --name "$NOMINATIM_CONTAINER" \
         -e PBF_PATH=/data/"$MERGED_OSM" -e NOMINATIM_PASSWORD=nominatim -e IMPORT_WIKIPEDIA=false \
         -v "$osmfile:/data/$MERGED_OSM:ro" \

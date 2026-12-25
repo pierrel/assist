@@ -3,7 +3,7 @@
 The provisioning scripts own the DATA (input/<slug>.osm.pbf per loaded region); the
 registry owns the operational STATE. They can drift — a region added by running the
 script directly (bootstrap/ops), or a registry file lost — so on web startup we
-reconcile: every region-source extract present on disk becomes a ``ready`` registry
+reconcile: except during or after a failed removal, each on-disk extract becomes a ``ready`` registry
 entry (name/bbox from the catalog), and the base region keeps its transit flag. This is
 idempotent and only ADDS/normalizes ready entries for on-disk regions; it never removes
 (a failed/importing entry with no file yet is the Provisioner's to manage).
@@ -47,12 +47,12 @@ def _loaded_slugs(catalog: Catalog, input_dir: str) -> dict[str, str]:
 
 def seed_registry(registry: RegionRegistry, catalog: Catalog, input_dir: str,
                   base_slug: str, base_transit_source: str | None) -> None:
-    """Ensure every on-disk region is a ready registry entry (idempotent)."""
+    """Seed on-disk regions without certifying an interrupted or failed removal."""
     now = datetime.now(timezone.utc).isoformat()
     for slug in _loaded_slugs(catalog, input_dir).values():
         existing = registry.get(slug)
-        if existing is not None and existing.state == STATE_READY:
-            continue   # already recorded ready — leave it (keeps last_used_at etc.)
+        if existing is not None and (existing.state == STATE_READY or existing.removal):
+            continue
         entry = catalog.get(slug)
         if entry is None:
             continue
