@@ -20,7 +20,8 @@ All web coupling is INJECTED callables (the ``Scheduler(store, dispatch, health_
 - ``run_job(op, slug) -> bool`` — the heavy work; the web wires a blocking
   ``subprocess.run`` of the provisioning script (add / remove / transit). Bounded,
   validate-before-swap, blocks to completion (T5). A removal raises
-  RemovalIncomplete if a failed rebuild makes coverage uncertain.
+  RemovalIncomplete if a failed rebuild makes coverage uncertain. Internal
+  retry-remove revalidates coverage after an interrupted removal.
 - ``on_complete(tid, message)`` — admit a durable completion for the originating
   thread without running a graph or waiting for queue ownership. Called under
   publication/admission exclusion; it must return promptly. The message CARRIES the
@@ -185,13 +186,14 @@ class Provisioner:
                     approval = held.identity
             self._registry.update(slug, lambda r: replace(
                 r, state=STATE_IMPORTING, removal=True, approval_id=approval))
-            self._executor.submit(self._run, op, slug, current.state)
+            retry = current.removal and current.state == STATE_FAILED
+            self._executor.submit(self._run, op, slug, current.state, retry)
             return "queued"
 
     # --- execute (the single executor thread) ------------------------------------
-    def _run(self, op: str, slug: str, prior: str | None) -> None:
+    def _run(self, op: str, slug: str, prior: str | None, retry_remove: bool = False) -> None:
         try:
-            ok = bool(self._run_job(op, slug))
+            ok = bool(self._run_job("retry-remove" if retry_remove else op, slug))
         except RemovalIncomplete:
             prior = STATE_FAILED
             ok = False
@@ -291,8 +293,8 @@ class Provisioner:
                     self._deliver(p.slug, failed=True)
 
     def reconcile(self) -> list[str]:
-        """Startup: flip ``importing`` entries to ``failed``, then let
-        deliver_pending() notify."""
+        """Mark interrupted jobs failed. Retire held notices for removals
+        and leave download failures for deliver_pending()."""
         with self._submit_lock, self._proposals.locked():
             interrupted = self._registry.reconcile()
             for slug in interrupted:

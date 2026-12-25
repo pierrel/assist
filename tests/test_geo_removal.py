@@ -195,3 +195,15 @@ def test_restart_during_removal_does_not_reoffer_held_download(regions):
     assert "Approve download" not in regions.get("/geo").text
     geo.GEO_PROPOSALS.put(replace(proposal, created_at="new"))
     assert "Approve download" in regions.get("/geo").text
+
+
+def test_retry_after_imports_finish_before_registry_update(regions, tmp_path):
+    # Simulate losing the web process after script success but before it
+    # could publish the result. Disk contains the completed removal.
+    old = geo.GEO_REGISTRY.get("us/oregon")
+    assert "us/oregon" not in _remove(regions)
+    geo.GEO_REGISTRY.put(replace(old, state="importing", removal=True))
+    geo._PROVISIONER.reconcile()
+    (tmp_path / "motis.map").unlink()
+    assert "us/oregon" not in _remove(regions)
+    assert (tmp_path / "motis.map").read_bytes() == (tmp_path / "input/norcal.osm.pbf").read_bytes()

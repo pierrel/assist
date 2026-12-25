@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# remove-region.sh <slug> drops one region's OSM and optional transit layer.
+# remove-region.sh <slug> [--retry] drops one region's OSM and optional transit layer.
 # Exit 0 after both imports, 2 if engine coverage is uncertain after a failure.
 # The Provisioner owns regions.json.
 set -euo pipefail
@@ -17,7 +17,13 @@ REGION_FILE="$(region_file "$SLUG")"
 [ "$REGION_FILE" != "$INPUT_DIR/$MERGED_OSM" ] || die "refusing to remove the merged map"
 
 take_lock
-[ -f "$REGION_FILE" ] || die "region '$SLUG' is not loaded"
+# Only a reviewed retry can lack a source: the previous worker may have
+# finished both imports and unlinked it before publishing the registry change.
+# Rebuild from current retained inputs rather than assuming prior success.
+if [ ! -f "$REGION_FILE" ]; then
+    [ "${2:-}" = --retry ] && [ ! -e "$REGION_FILE" ] && [ ! -L "$REGION_FILE" ] \
+        || die "region '$SLUG' is not loaded"
+fi
 # Check the actual sources under the writer lock, even for direct invocations.
 remaining=()
 for f in "$INPUT_DIR"/*.osm.pbf; do
@@ -116,10 +122,9 @@ rebuilding=1
 reimport_motis || die "MOTIS reimport failed"
 reimport_nominatim || die "Nominatim reimport failed"
 wait_nominatim_ready || die "Nominatim import did not complete after removal"
-# Keep the original sources in place throughout both imports. A killed
-# worker can retry from them even if the shared map has already changed.
+# Keep original sources in place until both imports have succeeded.
 if [ "$tmpdir/transit" -ef "$gtfs" ]; then rm "$gtfs"; fi
-if ! rm "$REGION_FILE"; then
+if ! rm -f "$REGION_FILE"; then
     [ ! -f "$tmpdir/transit" ] || ln "$tmpdir/transit" "$gtfs"
     die "could not remove the region source"
 fi

@@ -5866,6 +5866,9 @@ _GEO_TZ = os.getenv("ASSIST_TZ") or _local_tz()
 def _run_region_job(op: str, slug: str) -> bool:
     """run_job: block on the provisioning script (add/remove/transit) as a subprocess.
     Runs on the Provisioner's executor thread (never the loop). Returns success."""
+    retry_remove = op == "retry-remove"
+    if retry_remove:
+        op = "remove"
     script = _GEO_SCRIPTS.get(op)
     if script is None or GEO_DIR is None:
         return False
@@ -5876,7 +5879,7 @@ def _run_region_job(op: str, slug: str) -> bool:
     try:
         with open(logpath, "w") as logf:
             proc = subprocess.run(
-                [os.path.join(_SCRIPTS_DIR, script), slug],
+                [os.path.join(_SCRIPTS_DIR, script), slug] + (["--retry"] if retry_remove else []),
                 env={**os.environ, "TRAVEL_INFRA_DIR": GEO_DIR},
                 stdout=logf, stderr=subprocess.STDOUT)
     except OSError:
