@@ -261,3 +261,21 @@ def test_remove_refused_during_transit(tmp_path):
         release.set()
         h.drain()
     assert h.registry.get("socal").has_transit
+
+
+def test_remove_legacy_held_completion_keeps_newer_proposal(tmp_path):
+    from dataclasses import replace
+
+    h = _Harness(tmp_path)
+    old = _proposal()
+    h.proposals.put(old)
+    h.registry.put(Region(old.slug, "West", _BBOX, state=STATE_READY, completion_delivered=False))
+    h.submit_and_wait("remove", old.slug)
+    assert h.proposals.get(old.slug) is None
+
+    h.registry.put(Region(old.slug, "West", _BBOX, state=STATE_READY, completion_delivered=False))
+    h.proposals.put(old)
+    new = replace(old, created_at="new")
+    h.prov._run_job = lambda *_: h.proposals.put(new)
+    h.submit_and_wait("remove", old.slug)
+    assert h.proposals.get(old.slug) == new

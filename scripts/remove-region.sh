@@ -26,33 +26,48 @@ for f in "$INPUT_DIR"/*.osm.pbf; do
 done
 [ "${#remaining[@]}" -gt 0 ] || die "refusing to remove the only loaded region"
 
-tmpdir="$(mktemp -d "$TRAVEL_INFRA_DIR/.rm-tmp.XXXXXX")"
+# Reuse only this slug's private staging area under the writer lock. A hard
+# stop may leave prior outputs. Never restore old backups over newer data.
+tmpdir="$TRAVEL_INFRA_DIR/.rm-tmp.${SLUG//\//_}"
+[ ! -L "$tmpdir" ] || die "invalid removal directory"
+mkdir -p -m 700 "$tmpdir"
+clear_outputs() {
+    rm -f "$tmpdir/config.new" "$tmpdir/config.bak" "$tmpdir/map.bak" "$tmpdir/$MERGED_OSM"
+}
+clear_outputs
+interrupted=0
+[ ! -f "$tmpdir/transit" ] || interrupted=1
 gtfs="${REGION_FILE%.osm.pbf}-gtfs.zip"
 rebuilding=0
 committed=0
 restore() {
     if [ "$committed" = 0 ]; then
-        [ ! -f "$tmpdir/source" ] || mv -f "$tmpdir/source" "$REGION_FILE"
-        [ ! -f "$tmpdir/transit" ] || mv -f "$tmpdir/transit" "$gtfs"
-        [ ! -f "$tmpdir/config.bak" ] || mv -f "$tmpdir/config.bak" "$CONFIG"
+        if [ -f "$tmpdir/config.bak" ] && [ ! "$tmpdir/config.bak" -ef "$CONFIG" ]; then
+            mv -f "$tmpdir/config.bak" "$CONFIG"
+        fi
         if [ -f "$tmpdir/map.bak" ]; then
-            mv -f "$tmpdir/map.bak" "$INPUT_DIR/$MERGED_OSM"
+            [ "$tmpdir/map.bak" -ef "$INPUT_DIR/$MERGED_OSM" ] || mv -f "$tmpdir/map.bak" "$INPUT_DIR/$MERGED_OSM"
         elif [ "$rebuilding" = 1 ]; then
             rm -f "$INPUT_DIR/$MERGED_OSM"
         fi
     fi
-    rm -rf "$tmpdir"
+    # Keep the transit ownership link across retries if the previous process
+    # died after swapping config.yml and before committing the removal.
+    if [ "$committed" = 1 ] || [ "$interrupted" = 0 ]; then
+        rm -f "$tmpdir/transit"
+    fi
+    clear_outputs
+    if [ ! -e "$tmpdir/transit" ]; then rmdir "$tmpdir"; fi
     # Restoring the inputs cannot undo an in-place import or a database wipe.
     if [ "$committed" = 0 ] && [ "$rebuilding" = 1 ]; then exit 2; fi
 }
 trap restore EXIT
 
-mv "$REGION_FILE" "$tmpdir/source"
 if [ "${#remaining[@]}" = 1 ]; then
     cp "${remaining[0]}" "$tmpdir/$MERGED_OSM"
     validate_pbf "$tmpdir/$MERGED_OSM" || die "invalid remaining map"
 else
-    merge_regions "$tmpdir/$MERGED_OSM" || die "merge after removal failed"
+    merge_regions "$tmpdir/$MERGED_OSM" "$REGION_FILE" || die "merge after removal failed"
 fi
 
 # Match add-transit.sh's generated key AND path. Never remove another dataset
@@ -74,12 +89,15 @@ if owned:
     if datasets[key].get("path") != path:
         sys.exit("Transit dataset does not match the region file")
     del datasets[key]
-    root = Path(config).parent
-    if any((root / d["path"]).resolve() == (root / path).resolve() for d in datasets.values()):
+root = Path(config).parent
+source = root / path
+link = Path(output).with_name("transit")
+if owned or link.exists():
+    if any((root / d["path"]).resolve() == source.resolve() for d in datasets.values()):
         sys.exit("Another transit dataset uses the region file")
-    source = root / path
-    if source.is_file():
-        source.rename(Path(output).with_name("transit"))
+    if owned and source.is_file():
+        link.unlink(missing_ok=True)
+        link.hardlink_to(source)
 if "osm" not in cfg:
     sys.exit("Missing osm in config.yml")
 if owned or cfg["osm"] != f"input/{merged}":
@@ -89,14 +107,21 @@ if owned or cfg["osm"] != f"input/{merged}":
 PY
 
 if [ -f "$tmpdir/config.new" ]; then
-    mv "$CONFIG" "$tmpdir/config.bak"
+    ln "$CONFIG" "$tmpdir/config.bak"
     mv "$tmpdir/config.new" "$CONFIG"
 fi
-[ ! -f "$INPUT_DIR/$MERGED_OSM" ] || mv "$INPUT_DIR/$MERGED_OSM" "$tmpdir/map.bak"
+[ ! -f "$INPUT_DIR/$MERGED_OSM" ] || ln "$INPUT_DIR/$MERGED_OSM" "$tmpdir/map.bak"
 mv "$tmpdir/$MERGED_OSM" "$INPUT_DIR/$MERGED_OSM"
 rebuilding=1
 reimport_motis || die "MOTIS reimport failed"
 reimport_nominatim || die "Nominatim reimport failed"
 wait_nominatim_ready || die "Nominatim import did not complete after removal"
+# Keep the original sources in place throughout both imports. A killed
+# worker can retry from them even if the shared map has already changed.
+if [ "$tmpdir/transit" -ef "$gtfs" ]; then rm "$gtfs"; fi
+if ! rm "$REGION_FILE"; then
+    [ ! -f "$tmpdir/transit" ] || ln "$tmpdir/transit" "$gtfs"
+    die "could not remove the region source"
+fi
 committed=1
 log "region '$SLUG' removed and the geocoder is live again."

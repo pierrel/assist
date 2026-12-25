@@ -90,7 +90,8 @@ validate_pbf() {
 }
 
 # Merge every region-source extract (input/*.osm.pbf except the merged file) into a new
-# combined PBF at $1, via a rootless osmium container. Validates the result before the
+# combined PBF at $1, omitting the optional absolute path $2 during removal.
+# Runs in a rootless osmium container and validates the result before the
 # caller swaps it in. A single source is still "merged" (osmium copies it) so the path is
 # uniform. Fails (non-zero) rather than producing a partial file.
 merge_regions() {
@@ -98,6 +99,7 @@ merge_regions() {
     local sources=()
     local f base
     for f in "$INPUT_DIR"/*.osm.pbf; do
+        [ "$f" = "${2:-}" ] && continue
         base="$(basename "$f")"
         [ "$base" = "$MERGED_OSM" ] && continue
         [ -f "$f" ] && sources+=("input/$base")

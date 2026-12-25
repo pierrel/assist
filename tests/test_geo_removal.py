@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from assist.geo.catalog import Catalog
 from assist.geo.model import Region, STATE_READY
 from assist.geo.seed import seed_registry
-from assist.geo.proposals import ProposalStore
+from assist.geo.proposals import Proposal, ProposalStore
 from assist.geo.provisioner import Provisioner
 from assist.geo.registry import RegionRegistry
 from manage.web import geo, threads
@@ -47,7 +47,8 @@ case "$*" in
         output=$2; shift 2; cat "$@" > "$output" ;;
     "volume ls -q") if [ ! -f fresh ]; then echo nominatim-geocoder-data; fi ;;
     "volume rm "*) [ ! -f volume-busy ] && [ ! -f fresh ] ;;
-    *" import") cp config.yml motis.yml; cp input/combined.osm.pbf motis.map ;;
+    *" import") cp config.yml motis.yml; cp input/combined.osm.pbf motis.map
+        if [ -f interrupt ]; then kill -KILL "$PPID"; fi ;;
     "run -d "*) cp input/combined.osm.pbf nominatim.map ;;
     "ps "*) [ ! -f import-failed ] && echo nominatim-geocoder ;;
 esac
@@ -167,3 +168,30 @@ def test_shared_transit_source_is_preserved(regions, tmp_path):
     assert (tmp_path / "input/us-oregon-gtfs.zip").is_file()
     assert yaml.safe_load(config.read_text()) == cfg
     assert not (tmp_path / "motis.map").exists()
+
+
+def test_retry_interrupted_removal(regions, tmp_path):
+    (tmp_path / "interrupt").touch()
+    assert "Coverage unverified" in _remove(regions)
+    (tmp_path / "interrupt").unlink()
+    assert (tmp_path / "input/us-oregon.osm.pbf").exists()
+    # Another writer can change shared config after the dead job loses its lock.
+    config = tmp_path / "config.yml"
+    with config.open("a") as f:
+        f.write("new_setting: true\n")
+    assert "us/oregon" not in _remove(regions)
+    assert yaml.safe_load(config.read_text())["new_setting"] is True
+    assert not (tmp_path / "input/us-oregon-gtfs.zip").exists()
+    assert (tmp_path / "input/norcal-gtfs.zip").read_text() == "norcal"
+    assert not list(tmp_path.glob(".rm-*"))
+
+
+def test_restart_during_removal_does_not_reoffer_held_download(regions):
+    proposal = Proposal("us/oregon", "Oregon", (0, 0, 1, 1), None, "t1", "Travel", "old")
+    geo.GEO_PROPOSALS.put(proposal)
+    geo.GEO_REGISTRY.update(proposal.slug, lambda r: replace(
+        r, removal=True, state="importing", completion_delivered=False, approval_id=proposal.identity))
+    geo._PROVISIONER.reconcile()
+    assert "Approve download" not in regions.get("/geo").text
+    geo.GEO_PROPOSALS.put(replace(proposal, created_at="new"))
+    assert "Approve download" in regions.get("/geo").text

@@ -176,7 +176,15 @@ class Provisioner:
             if any(r.slug != slug and r.slug.replace("/", "-") == slug.replace("/", "-")
                    for r in self._registry.all()):
                 return "multiple regions share the same file"
-            self._registry.update(slug, lambda r: replace(r, state=STATE_IMPORTING, removal=True))
+            # Legacy ready records predate approval IDs. Bind the held completion
+            # now, under publication exclusion, so a replacement survives cleanup.
+            approval = current.approval_id
+            if approval is None and not current.completion_delivered and current.state == STATE_READY:
+                held = self._proposals.get(slug)
+                if held is not None:
+                    approval = held.identity
+            self._registry.update(slug, lambda r: replace(
+                r, state=STATE_IMPORTING, removal=True, approval_id=approval))
             self._executor.submit(self._run, op, slug, current.state)
             return "queued"
 
@@ -204,10 +212,8 @@ class Provisioner:
                 # when the registry entry disappears, or announce failed removal
                 # as a failed download.
                 region = self._registry.get(slug)
-                if (ok or prior == STATE_FAILED) and region and not region.completion_delivered:
-                    proposal = self._proposals.get(slug)
-                    if proposal and region.approval_id == proposal.identity:
-                        self._proposals.remove(slug)
+                if (ok or prior == STATE_FAILED) and region:
+                    self._retire_completion(region)
                 if ok:
                     self._registry.remove(slug)
                 else:
@@ -222,6 +228,12 @@ class Provisioner:
         self._deliver(slug, failed=not ok)
 
     # --- completion delivery (D4 hold-and-retry; C1 durable) ----------------------
+    def _retire_completion(self, region: Region) -> None:
+        if not region.completion_delivered:
+            proposal = self._proposals.get(region.slug)
+            if proposal and region.approval_id == proposal.identity:
+                self._proposals.remove(region.slug, expected=proposal)
+
     def _deliver(self, slug: str, *, failed: bool) -> None:
         # Read → dispatch → remove under one lock so a concurrent deliver_pending()
         # can't dispatch the same completion twice (it re-reads inside → finds the
@@ -281,4 +293,10 @@ class Provisioner:
     def reconcile(self) -> list[str]:
         """Startup: flip ``importing`` entries to ``failed``, then let
         deliver_pending() notify."""
-        return self._registry.reconcile()
+        with self._submit_lock, self._proposals.locked():
+            interrupted = self._registry.reconcile()
+            for slug in interrupted:
+                region = self._registry.get(slug)
+                if region and region.removal:
+                    self._retire_completion(region)
+            return interrupted
