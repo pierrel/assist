@@ -49,7 +49,8 @@ case "$*" in
     "volume rm "*) [ ! -f volume-busy ] && [ ! -f fresh ] ;;
     *" import") cp config.yml motis.yml; cp input/combined.osm.pbf motis.map
         if [ -f interrupt ]; then kill -KILL "$PPID"; fi ;;
-    "run -d "*) cp input/combined.osm.pbf nominatim.map ;;
+    "run -d "*) printf '%s\n' "$@" > nominatim.args
+        cp input/combined.osm.pbf nominatim.map ;;
     "ps "*) [ ! -f import-failed ] && echo nominatim-geocoder ;;
 esac
 """)
@@ -108,6 +109,12 @@ def test_remove_region(regions, tmp_path, fresh):
     assert not (inputs / "us-oregon.osm.pbf").exists()
     for name in ("input/combined.osm.pbf", "motis.map", "nominatim.map"):
         assert (tmp_path / name).read_bytes() == (inputs / "norcal.osm.pbf").read_bytes()
+    args = (tmp_path / "nominatim.args").read_text().splitlines()
+    assert {"--memory=7g", "--memory-swap=7g"} <= set(args)
+    env = {value for flag, value in zip(args, args[1:]) if flag == "-e"}
+    assert {"THREADS=2", "POSTGRES_SHARED_BUFFERS=512MB", "POSTGRES_WORK_MEM=16MB",
+            "POSTGRES_MAINTENANCE_WORK_MEM=512MB", "POSTGRES_AUTOVACUUM_WORK_MEM=128MB",
+            "POSTGRES_EFFECTIVE_CACHE_SIZE=4GB"} <= env
     assert (inputs / "norcal-gtfs.zip").read_text() == "norcal"
     for name in ("config.yml", "motis.yml"):
         datasets = yaml.safe_load((tmp_path / name).read_text())["timetable"]["datasets"]

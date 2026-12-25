@@ -165,7 +165,13 @@ reimport_nominatim() {
         docker volume rm "$NOMINATIM_VOLUME" >/dev/null \
             || { log "cannot clear the old Nominatim database"; return 1; }
     fi
+    # Keep each rebuild within the shared host's budget. Equal memory and
+    # memory-swap limits leave no extra swap allowance for the geocoder.
     docker run -d --name "$NOMINATIM_CONTAINER" \
+        --memory=7g --memory-swap=7g -e THREADS=2 \
+        -e POSTGRES_SHARED_BUFFERS=512MB -e POSTGRES_WORK_MEM=16MB \
+        -e POSTGRES_MAINTENANCE_WORK_MEM=512MB -e POSTGRES_AUTOVACUUM_WORK_MEM=128MB \
+        -e POSTGRES_EFFECTIVE_CACHE_SIZE=4GB \
         -e PBF_PATH=/data/"$MERGED_OSM" -e NOMINATIM_PASSWORD=nominatim -e IMPORT_WIKIPEDIA=false \
         -v "$osmfile:/data/$MERGED_OSM:ro" \
         -v "$NOMINATIM_VOLUME:/var/lib/postgresql/16/main" \
