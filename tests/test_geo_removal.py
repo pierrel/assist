@@ -207,3 +207,25 @@ def test_retry_after_imports_finish_before_registry_update(regions, tmp_path):
     (tmp_path / "motis.map").unlink()
     assert "us/oregon" not in _remove(regions)
     assert (tmp_path / "motis.map").read_bytes() == (tmp_path / "input/norcal.osm.pbf").read_bytes()
+
+
+@pytest.mark.parametrize("failure", ["log", "cleanup"])
+def test_late_failure_does_not_restore_ready(regions, tmp_path, monkeypatch, failure):
+    # Fail the final log or scratch cleanup after both imports and source unlink.
+    env = tmp_path / "full-log"
+    env.write_text("""echo() {
+        if [[ "$*" == *"removed and the geocoder"* ]]; then
+            builtin echo "$@" >/dev/full
+        else
+            builtin echo "$@"
+        fi
+    }
+""")
+    if failure == "cleanup":
+        env.write_text("rmdir() { return 1; }\n")
+    monkeypatch.setenv("BASH_ENV", str(env))
+    page = _remove(regions)
+    assert not (tmp_path / "input/us-oregon.osm.pbf").exists()
+    assert "Coverage unverified" in page
+    monkeypatch.delenv("BASH_ENV")
+    assert "us/oregon" not in _remove(regions)

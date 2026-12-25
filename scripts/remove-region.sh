@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # remove-region.sh <slug> [--retry] drops one region's OSM and optional transit layer.
-# Exit 0 after both imports, 2 if engine coverage is uncertain after a failure.
+# Exit 0 after both imports and cleanup. Exit 2 on incomplete rollback or
+# any failure once rebuilding starts, including after the source is deleted.
 # The Provisioner owns regions.json.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,6 +48,10 @@ gtfs="${REGION_FILE%.osm.pbf}-gtfs.zip"
 rebuilding=0
 committed=0
 restore() {
+    local status=$?
+    # A cleanup error cannot certify the old inputs either. Include helpers.
+    set -E
+    trap 'exit 2' ERR
     if [ "$committed" = 0 ]; then
         if [ -f "$tmpdir/config.bak" ] && [ ! "$tmpdir/config.bak" -ef "$CONFIG" ]; then
             mv -f "$tmpdir/config.bak" "$CONFIG"
@@ -64,8 +69,8 @@ restore() {
     fi
     clear_outputs
     if [ ! -e "$tmpdir/transit" ]; then rmdir "$tmpdir"; fi
-    # Restoring the inputs cannot undo an in-place import or a database wipe.
-    if [ "$committed" = 0 ] && [ "$rebuilding" = 1 ]; then exit 2; fi
+    # A late failure (even the final log write) must never restore READY.
+    if [ "$status" != 0 ] && [ "$rebuilding" = 1 ]; then exit 2; fi
 }
 trap restore EXIT
 
