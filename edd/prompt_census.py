@@ -1030,6 +1030,7 @@ class SyntheticSandbox(FilesystemBackend, SandboxBackendProtocol):
 
     work_dir = "/workspace"
     native_agent_dir = True
+    native_secrets = False
 
     def __init__(self, root_dir: str):
         super().__init__(root_dir=root_dir, virtual_mode=True)
