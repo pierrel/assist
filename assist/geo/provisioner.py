@@ -19,7 +19,9 @@ All web coupling is INJECTED callables (the ``Scheduler(store, dispatch, health_
 
 - ``run_job(op, slug) -> bool`` — the heavy work; the web wires a blocking
   ``subprocess.run`` of the provisioning script (add / remove / transit). Bounded,
-  validate-before-swap, blocks to completion (T5).
+  validate-before-swap, blocks to completion (T5). A removal raises
+  RemovalIncomplete if a failed rebuild makes coverage uncertain. Internal
+  retry-remove revalidates coverage after an interrupted removal.
 - ``on_complete(tid, message)`` — admit a durable completion for the originating
   thread without running a graph or waiting for queue ownership. Called under
   publication/admission exclusion; it must return promptly. The message CARRIES the
@@ -53,6 +55,10 @@ from assist.geo.registry import RegionRegistry
 logger = logging.getLogger(__name__)
 
 OPS = ("add", "remove", "transit")
+
+
+class RemovalIncomplete(Exception):
+    """Inputs alone cannot establish coverage after a rebuild failure."""
 
 
 def _completion_message(display_name: str, user_request: str) -> str:
@@ -129,7 +135,7 @@ class Provisioner:
         if op not in OPS:
             return f"unknown operation: {op}"
         with self._submit_lock, self._proposals.locked():
-            if expected is not None and self._proposals.get(slug) != expected:
+            if op == "add" and expected is not None and self._proposals.get(slug) != expected:
                 return "proposal changed; refresh and review"
             current = self._registry.get(slug)
             if current is not None and current.state == STATE_IMPORTING:
@@ -164,15 +170,33 @@ class Provisioner:
             # remove
             if current is None:
                 return f"{slug} is not loaded"
-            prior = current.state
-            self._registry.set_state(slug, STATE_IMPORTING)
-            self._executor.submit(self._run, op, slug, prior)
+            if expected is not None and current != expected:
+                return "region changed; refresh and review"
+            if slug in self._transit_active:
+                return f"{slug} already has a transit job running"
+            if any(r.slug != slug and r.slug.replace("/", "-") == slug.replace("/", "-")
+                   for r in self._registry.all()):
+                return "multiple regions share the same file"
+            # Legacy ready records predate approval IDs. Bind the held completion
+            # now, under publication exclusion, so a replacement survives cleanup.
+            approval = current.approval_id
+            if approval is None and not current.completion_delivered and current.state == STATE_READY:
+                held = self._proposals.get(slug)
+                if held is not None:
+                    approval = held.identity
+            self._registry.update(slug, lambda r: replace(
+                r, state=STATE_IMPORTING, removal=True, approval_id=approval))
+            retry = current.removal and current.state == STATE_FAILED
+            self._executor.submit(self._run, op, slug, current.state, retry)
             return "queued"
 
     # --- execute (the single executor thread) ------------------------------------
-    def _run(self, op: str, slug: str, prior: str | None) -> None:
+    def _run(self, op: str, slug: str, prior: str | None, retry_remove: bool = False) -> None:
         try:
-            ok = bool(self._run_job(op, slug))
+            ok = bool(self._run_job("retry-remove" if retry_remove else op, slug))
+        except RemovalIncomplete:
+            prior = STATE_FAILED
+            ok = False
         except Exception:
             logger.exception("geo: %s job for %s raised", op, slug)
             ok = False
@@ -185,14 +209,17 @@ class Provisioner:
                     self._transit_active.discard(slug)
             return
         if op == "remove":
-            if ok:
-                self._registry.remove(slug)
-            else:
-                # the script validates-before-swap, so a returned failure means the
-                # data is unchanged → restore the PRIOR state (READY or FAILED), never
-                # promote a never-validated region to READY. (A killed job is caught by
-                # reconcile → FAILED instead.)
-                self._registry.set_state(slug, prior or STATE_READY)
+            with self._submit_lock, self._proposals.locked():
+                # A held download completion must not become a fresh approval
+                # when the registry entry disappears, or announce failed removal
+                # as a failed download.
+                region = self._registry.get(slug)
+                if (ok or prior == STATE_FAILED) and region:
+                    self._retire_completion(region)
+                if ok:
+                    self._registry.remove(slug)
+                else:
+                    self._registry.set_state(slug, prior or STATE_FAILED)
             return
         # add — flip the state, then deliver (or record) the completion
         if ok:
@@ -203,6 +230,12 @@ class Provisioner:
         self._deliver(slug, failed=not ok)
 
     # --- completion delivery (D4 hold-and-retry; C1 durable) ----------------------
+    def _retire_completion(self, region: Region) -> None:
+        if not region.completion_delivered:
+            proposal = self._proposals.get(region.slug)
+            if proposal and region.approval_id == proposal.identity:
+                self._proposals.remove(region.slug, expected=proposal)
+
     def _deliver(self, slug: str, *, failed: bool) -> None:
         # Read → dispatch → remove under one lock so a concurrent deliver_pending()
         # can't dispatch the same completion twice (it re-reads inside → finds the
@@ -256,10 +289,17 @@ class Provisioner:
                 self._deliver(p.slug, failed=False)
             else:
                 r = self._registry.get(p.slug)
-                if r is not None and r.state == STATE_FAILED:
+                if r is not None and r.state == STATE_FAILED and not r.removal:
                     self._deliver(p.slug, failed=True)
 
     def reconcile(self) -> list[str]:
-        """Startup: flip ``importing`` entries to ``failed``, then let
-        deliver_pending() notify."""
-        return self._registry.reconcile()
+        """Mark interrupted jobs failed. Retire held notices for removals
+        and leave download failures for deliver_pending()."""
+        with self._submit_lock, self._proposals.locked():
+            interrupted = self._registry.reconcile()
+            # Startup itself may have stopped between marking a removal failed
+            # and retiring its proposal. Repeat the identity check on every restart.
+            for region in self._registry.all():
+                if region.removal and region.state == STATE_FAILED:
+                    self._retire_completion(region)
+            return interrupted

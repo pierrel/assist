@@ -71,6 +71,10 @@ class Region:
     added_at: str | None = None            # ISO-8601 UTC
     approval_id: str | None = None         # exact proposal admitted for the last add
 
+    # Distinguish an active or unsuccessful removal from a download. A failed
+    # rebuild leaves the original files on disk but cannot prove engine coverage.
+    removal: bool = False
+
     def with_state(self, state: str) -> "Region":
         return replace(self, state=state)
 
@@ -80,6 +84,8 @@ class Region:
                 "state": self.state, "last_used_at": self.last_used_at,
                 "completion_delivered": self.completion_delivered,
                 "added_at": self.added_at}
+        if self.removal:
+            value["removal"] = True
         if self.approval_id is not None:
             value["approval_id"] = self.approval_id
         return value
@@ -104,6 +110,7 @@ class Region:
             last_used_at=d.get("last_used_at"),
             completion_delivered=bool(d.get("completion_delivered", True)),
             added_at=d.get("added_at"),
+            removal=bool(d.get("removal", False)),
             approval_id=d.get("approval_id") if isinstance(d.get("approval_id"), str) else None)
 
 

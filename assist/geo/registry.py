@@ -119,9 +119,8 @@ class RegionRegistry:
                 self._write(regions)
 
     def reconcile(self) -> list[str]:
-        """Startup sweep: flip ``importing`` records to ``failed`` — nothing
-        half-built is served because the scripts validate-before-swap. Returns the
-        slugs reconciled."""
+        """Mark interrupted jobs failed and return their slugs. The registry
+        cannot establish which inputs the engines are serving after a restart."""
         with self._lock:
             regions = self._read()
             stuck = [s for s, r in regions.items() if r.state == STATE_IMPORTING]

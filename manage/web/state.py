@@ -163,6 +163,7 @@ RUN_SERVICE = RunService(ROOT)
 # unset (the default until the deploy passes it), the geo stores + tools are simply absent,
 # so prod behaviour is unchanged. The Provisioner is built in threads.py (it needs the
 # dispatch/urgent/health callbacks that live there — the Scheduler precedent).
+GEO_BASE_SLUG = os.getenv("ASSIST_GEO_BASE_SLUG") or os.getenv("BASE_REGION_SLUG") or "norcal"
 GEO_DIR = os.getenv("TRAVEL_INFRA_DIR")
 if GEO_DIR and not os.path.isdir(GEO_DIR):
     # Fail fast on a mis-set path rather than register tools that crash on first write

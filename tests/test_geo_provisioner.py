@@ -233,3 +233,49 @@ def test_dispatch_exception_held_for_retry(tmp_path):
 def test_unknown_op_refused(tmp_path):
     h = _Harness(tmp_path)
     assert "unknown operation" in h.prov.submit("explode", "socal")
+
+
+def test_remove_does_not_reopen_a_held_download(tmp_path):
+    h = _Harness(tmp_path, healthy=False)
+    h.proposals.put(_proposal())
+    h.submit_and_wait("add", "us/washington")
+    assert h.proposals.get("us/washington") is not None
+    h.submit_and_wait("remove", "us/washington")
+    assert h.proposals.get("us/washington") is None
+    h.healthy = True
+    h.prov.deliver_pending()
+    assert not h.completions
+
+
+def test_remove_refused_during_transit(tmp_path):
+    from threading import Event
+
+    h = _Harness(tmp_path)
+    h.registry.put(Region("socal", "South", _BBOX, state=STATE_READY))
+    release = Event()
+    h.prov._run_job = lambda op, slug: release.wait(5)
+    try:
+        assert h.prov.submit("transit", "socal") == "queued"
+        assert "transit job running" in h.prov.submit("remove", "socal")
+    finally:
+        release.set()
+        h.drain()
+    assert h.registry.get("socal").has_transit
+
+
+def test_remove_legacy_held_completion_keeps_newer_proposal(tmp_path):
+    from dataclasses import replace
+
+    h = _Harness(tmp_path)
+    old = _proposal()
+    h.proposals.put(old)
+    h.registry.put(Region(old.slug, "West", _BBOX, state=STATE_READY, completion_delivered=False))
+    h.submit_and_wait("remove", old.slug)
+    assert h.proposals.get(old.slug) is None
+
+    h.registry.put(Region(old.slug, "West", _BBOX, state=STATE_READY, completion_delivered=False))
+    h.proposals.put(old)
+    new = replace(old, created_at="new")
+    h.prov._run_job = lambda *_: h.proposals.put(new)
+    h.submit_and_wait("remove", old.slug)
+    assert h.proposals.get(old.slug) == new
