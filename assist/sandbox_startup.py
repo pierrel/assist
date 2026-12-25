@@ -27,9 +27,10 @@ from assist.sandbox import DockerSandboxBackend
 
 
 class SandboxStartupError(RuntimeError):
-    """An admitted turn could not obtain its sandbox."""
+    """Startup failed. Keep the exact container if its stop is unconfirmed."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, generation: object | None = None) -> None:
+        self.generation = generation
         super().__init__("The sandbox is unavailable for this turn.")
 
 

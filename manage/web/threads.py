@@ -3716,8 +3716,10 @@ def _start_turn_sandbox(
     def start() -> DockerSandboxBackend | None:
         try:
             return create_and_register()
+        except (GitSyncError, SandboxStartupError):
+            raise
         except Exception as exc:
-            if not admitted.is_set() or isinstance(exc, SandboxStartupError):
+            if not admitted.is_set() and isinstance(exc, BrowserUnavailable):
                 raise
             raise SandboxStartupError() from exc
 
@@ -4118,9 +4120,12 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                     if not isinstance(sandbox, StartingSandbox):
                         sandbox_generation = sandbox.container if sandbox else None
                     git_lifecycle.require_sandbox(sandbox)
-                except Exception:
-                    sandbox_generation = SandboxManager.current_container(
-                        MANAGER.thread_default_working_dir(tid))
+                except Exception as error:
+                    if isinstance(error, SandboxStartupError) and error.generation is not None:
+                        sandbox_generation = error.generation
+                    else:
+                        sandbox_generation = SandboxManager.current_container(
+                            MANAGER.thread_default_working_dir(tid))
                     raise
                 try:
                     extra_browser_tools = ()
@@ -4298,7 +4303,8 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                         # cancellation or a turn that never needed the container.
                         try:
                             sandbox_generation = sandbox.ready.result().container
-                        except Exception:
+                        except SandboxStartupError as error:
+                            sandbox_generation = error.generation
                             if browser_session.sandbox_backend is not None:
                                 sandbox_generation = browser_session.sandbox_backend.container
                             raise

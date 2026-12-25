@@ -19,12 +19,15 @@ from manage.web.run_stream import RunStreamJournal
 
 @pytest.mark.parametrize("case", [
     "execute", "no-tool", "unused-failure", "failure", "cancel", "browser",
-    "skill-failure", "attribution", "journal", "fallback-journal",
+    "skill-failure", "attribution", "journal", "fallback-journal", "lease", "stop-retry",
+    "fallback-stop-retry",
     pytest.param("isolated", marks=pytest.mark.skipif(
         not os.getenv("ASSIST_STARTUP_TEST_IMAGE"), reason="requires an isolated Docker image")),
 ])
 def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
     no_tool = case in {"no-tool", "unused-failure"}
+    fallback = case.startswith("fallback-")
+    retry_stop = case.endswith("stop-retry")
     tid = "overlap"
     domain = tmp_path / tid / "domain"
     monkeypatch.setattr(threads.MANAGER, "root_dir", str(tmp_path))
@@ -66,13 +69,16 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
         if case == "attribution":
             raise RuntimeError("attribution failed")
 
-    if case == "fallback-journal":
+    if fallback:
         (agent / "alias").hardlink_to(agent / "memory.md")
-    if case in {"journal", "fallback-journal"}:
+    if case in {"journal", "lease"} or fallback or retry_stop:
         def fail_journal(*_):
+            if case == "lease":
+                delay()
             raise OSError("private diagnostics")
 
-        monkeypatch.setattr(authority.Authority, "add_generation", fail_journal)
+        method = "begin" if case == "lease" else "add_generation"
+        monkeypatch.setattr(authority.Authority, method, fail_journal)
     monkeypatch.setattr(SandboxManager, "_ensure_egress_proxy_running", setup_proxy)
     monkeypatch.setattr(SandboxManager, "_record_egress_client", attribute)
 
@@ -104,7 +110,12 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
         return container
 
     if case != "isolated":
-        monkeypatch.setattr("assist.sandbox_manager.confirm_generation_stopped", stopped.append)
+        def stop(generation):
+            stopped.append(generation)
+            if retry_stop and len(stopped) == 1:
+                raise RuntimeError("first stop unconfirmed")
+
+        monkeypatch.setattr("assist.sandbox_manager.confirm_generation_stopped", stop)
     client = SimpleNamespace(containers=SimpleNamespace(run=start))
     monkeypatch.setattr(SandboxManager, "_get_docker_client", lambda: client)
 
@@ -162,7 +173,7 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
             turn = worker.submit(threads._execute_run, run.id, tid)
         try:
             assert starting.wait(5)
-            if case != "fallback-journal":
+            if case != "lease" and not fallback:
                 assert asked.wait(3), "first model call blocked by Docker"
                 prompt = str(prompts[0][0].content)
                 if not no_tool:
@@ -179,10 +190,10 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
             release.set()
             turn.result(timeout=15)
     result = threads._runs().get(tid, run.id)
-    if case in {"failure", "unused-failure", "skill-failure"}:
+    if case in {"lease", "failure", "unused-failure", "skill-failure"}:
         assert result.status == "error" and "sandbox is unavailable" in result.error
         assert "private diagnostics" not in result.error and not starts
-        assert len(prompts) == 1
+        assert len(prompts) == (0 if case == "lease" else 1)
         return
     assert len(starts) == 1
     assert manager.BrowserManager.current_session(tid) is None
@@ -192,13 +203,13 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
         with pytest.raises(docker.errors.NotFound):
             starts[0].reload()
     else:
-        assert stopped == [starts[0].id]
+        assert stopped == [starts[0].id] * (2 if retry_stop else 1)
     if case == "cancel":
         assert result.status == "cancelled" and not calls
-    elif case in {"attribution", "journal", "fallback-journal"}:
+    elif case in {"attribution", "journal"} or fallback or retry_stop:
         assert result.status == "error" and not calls
         assert "sandbox is unavailable" in result.error and "private diagnostics" not in result.error
-        if case == "fallback-journal":
+        if fallback:
             assert not prompts
     else:
         assert result.status == "success", result.error

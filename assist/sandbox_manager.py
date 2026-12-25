@@ -869,12 +869,20 @@ class SandboxManager:
                     client, container, work_dir,
                     kind=("hermes" if hermes_control_dir is not None else
                           "sandbox" if include_egress_approvals else "pi"))
+                from assist.sandbox import DockerSandboxBackend
+                return DockerSandboxBackend(
+                    container, native_agent_dir=agent_dir is not None)
             except Exception:
-                cls.cleanup(work_dir, container)
+                try:
+                    cls.cleanup(work_dir, container)
+                except Exception as error:
+                    if not timed_execution or hermes_control_dir is not None:
+                        raise
+                    # A pending Deep backend has no container yet. Hand its
+                    # finalizer the original object, never a later registration.
+                    from assist.sandbox_startup import SandboxStartupError
+                    raise SandboxStartupError(generation=container) from error
                 raise
-            from assist.sandbox import DockerSandboxBackend
-            return DockerSandboxBackend(
-                container, native_agent_dir=agent_dir is not None)
         except DockerException as e:
             logger.warning("Docker sandbox unavailable: %s", e)
             return None
