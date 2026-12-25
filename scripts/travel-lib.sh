@@ -4,7 +4,7 @@
 # remove-region.sh, add-transit.sh). Sourced, not executed.
 #
 # The model: MOTIS (routing/geocoding) and Nominatim (geocoding) each load ONE OSM file,
-# so multi-region coverage is an osmium MERGE of every loaded region's extract into
+# so multi-region coverage combines the current versions from loaded extracts in
 # input/combined.osm.pbf, which both engines point at. The per-region source extracts
 # live at input/<slug>.osm.pbf (slug '/' flattened to '-'); the merge is derived. Transit
 # is separate: per-region GTFS datasets under timetable.datasets in config.yml (MOTIS
@@ -91,9 +91,9 @@ validate_pbf() {
 
 # Merge every region-source extract (input/*.osm.pbf except the merged file) into a new
 # combined PBF at $1, omitting the optional absolute path $2 during removal.
-# Runs in a rootless osmium container and validates the result before the
-# caller swaps it in. A single source is still "merged" (osmium copies it) so the path is
-# uniform. Fails (non-zero) rather than producing a partial file.
+# Overlapping extracts from different dates can contain different versions of one
+# object. Merge sorts them but keeps all versions. Stream that history through
+# time-filter so each engine gets one current snapshot. Validate before swapping.
 merge_regions() {
     local out="$1"   # absolute path under $TRAVEL_INFRA_DIR (usually a temp file)
     local sources=()
@@ -112,8 +112,12 @@ merge_regions() {
     local out_rel="${out#"$TRAVEL_INFRA_DIR"/}"
     log "merging ${#sources[@]} region source(s): ${sources[*]}"
     docker run --rm --user "$(id -u):$(id -g)" -v "$TRAVEL_INFRA_DIR:/data" -w /data \
-        "$OSMIUM_IMAGE" osmium merge --overwrite -o "$out_rel" "${sources[@]}" \
-        || { log "osmium merge failed"; return 1; }
+        --entrypoint /bin/bash "$OSMIUM_IMAGE" -o pipefail -c '
+            out=$1
+            shift
+            osmium merge -f osh.pbf "$@" | osmium time-filter -F osh.pbf -f pbf -O -o "$out" -
+        ' merge "$out_rel" "${sources[@]}" \
+        || { log "OSM merge or snapshot filter failed"; return 1; }
     validate_pbf "$out" || { log "merged PBF failed validation"; return 1; }
     log "merged OSM built ($(du -h "$out" | cut -f1))"
 }

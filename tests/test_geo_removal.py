@@ -43,8 +43,8 @@ def regions(tmp_path, monkeypatch):
 set -eu
 cd "$TRAVEL_INFRA_DIR"
 case "$*" in
-    *"osmium merge"*) while [[ "$1" != -o ]]; do shift; done
-        output=$2; shift 2; cat "$@" > "$output" ;;
+    *"osmium merge"*) while [[ "$1" != --entrypoint ]]; do shift; done
+        shell=$2; shift 3; exec "$shell" "$@" ;;
     "volume ls -q") if [ ! -f fresh ]; then echo nominatim-geocoder-data; fi ;;
     "volume rm "*) [ ! -f volume-busy ] && [ ! -f fresh ] ;;
     *" import") cp config.yml motis.yml; cp input/combined.osm.pbf motis.map
@@ -54,6 +54,18 @@ case "$*" in
 esac
 """)
     docker.chmod(0o755)
+    # Run the actual container pipeline with a stand-in for each osmium command.
+    osmium = tmp_path / "osmium"
+    osmium.write_text(r"""#!/bin/bash
+set -eu
+case "$1" in
+    merge) shift 3; cat "$@"; [ ! -f merge-failed ] ;;
+    time-filter) while [[ "$1" != -o ]]; do shift; done
+        LC_ALL=C sed '/^r41 v1$/d' > "$2" ;;
+    *) exit 1 ;;
+esac
+""")
+    osmium.chmod(0o755)
     curl = tmp_path / "curl"
     curl.write_text("#!/bin/bash\necho 200\n")
     curl.chmod(0o755)
@@ -147,7 +159,10 @@ def test_partial_rebuild_restores_inputs_without_claiming_coverage(regions, tmp_
 def test_no_transit_and_multiple_retained_sources(regions, tmp_path):
     inputs = tmp_path / "input"
     (inputs / "us-oregon-gtfs.zip").unlink()
-    (inputs / "second.osm.pbf").write_bytes(b"second source")
+    # Simulated osmium encodes two versions of the same relation on separate lines.
+    with (inputs / "norcal.osm.pbf").open("ab") as f:
+        f.write(b"\nr41 v2\n")
+    (inputs / "second.osm.pbf").write_bytes(b"r41 v1\nsecond source")
     config = tmp_path / "config.yml"
     original = ("osm: input/combined.osm.pbf\n# only the base has transit\n"
                 "timetable:\n  datasets:\n    base:\n      path: input/norcal-gtfs.zip\n")
@@ -157,6 +172,16 @@ def test_no_transit_and_multiple_retained_sources(regions, tmp_path):
     assert config.read_text() == original
     assert (tmp_path / "motis.map").read_bytes() == (
         (inputs / "norcal.osm.pbf").read_bytes() + b"second source")
+
+
+def test_failed_merge_with_valid_partial_output_aborts_before_swap(regions, tmp_path):
+    inputs = tmp_path / "input"
+    (inputs / "second.osm.pbf").write_bytes(b"second source")
+    (tmp_path / "merge-failed").touch()
+    assert "Removal failed" in _remove(regions)
+    assert (inputs / "combined.osm.pbf").read_bytes() == b"prior map"
+    assert (inputs / "us-oregon.osm.pbf").exists()
+    assert not (tmp_path / "motis.map").exists()
 
 
 def test_shared_transit_source_is_preserved(regions, tmp_path):
