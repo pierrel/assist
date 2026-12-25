@@ -46,6 +46,7 @@ interrupted=0
 [ ! -f "$tmpdir/transit" ] || interrupted=1
 gtfs="${REGION_FILE%.osm.pbf}-gtfs.zip"
 rebuilding=0
+removing_transit=0
 committed=0
 restore() {
     local status=$?
@@ -53,6 +54,11 @@ restore() {
     set -E
     trap 'exit 2' ERR
     if [ "$committed" = 0 ]; then
+        # Restore the feed before its dataset. A failed link stops cleanup
+        # here, preserving the recovery copy and the config without that feed.
+        if [ "$removing_transit" = 1 ] && [ ! -e "$gtfs" ]; then
+            ln "$tmpdir/transit" "$gtfs"
+        fi
         if [ -f "$tmpdir/config.bak" ] && [ ! "$tmpdir/config.bak" -ef "$CONFIG" ]; then
             mv -f "$tmpdir/config.bak" "$CONFIG"
         fi
@@ -128,10 +134,10 @@ reimport_motis || die "MOTIS reimport failed"
 reimport_nominatim || die "Nominatim reimport failed"
 wait_nominatim_ready || die "Nominatim import did not complete after removal"
 # Keep original sources in place until both imports have succeeded.
-if [ "$tmpdir/transit" -ef "$gtfs" ]; then rm "$gtfs"; fi
-if ! rm -f "$REGION_FILE"; then
-    [ ! -f "$tmpdir/transit" ] || ln "$tmpdir/transit" "$gtfs"
-    die "could not remove the region source"
+if [ "$tmpdir/transit" -ef "$gtfs" ]; then
+    removing_transit=1
+    rm "$gtfs"
 fi
+rm -f "$REGION_FILE"
 committed=1
 log "region '$SLUG' removed and the geocoder is live again."

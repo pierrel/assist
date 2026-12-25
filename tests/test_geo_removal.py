@@ -229,3 +229,30 @@ def test_late_failure_does_not_restore_ready(regions, tmp_path, monkeypatch, fai
     assert "Coverage unverified" in page
     monkeypatch.delenv("BASH_ENV")
     assert "us/oregon" not in _remove(regions)
+
+
+@pytest.mark.parametrize("restore_fails", [False, True])
+def test_termination_after_transit_unlink(regions, tmp_path, monkeypatch, restore_fails):
+    env = tmp_path / "stop-after-unlink"
+    env.write_text("""rm() {
+        command rm "$@"
+        if [[ "$1" == */us-oregon-gtfs.zip ]]; then kill -TERM "$$"; fi
+    }
+""")
+    if restore_fails:
+        with env.open("a") as script:
+            script.write("""ln() {
+                if [[ "$1" == */transit ]]; then return 1; fi
+                command ln "$@"
+            }
+""")
+    monkeypatch.setenv("BASH_ENV", str(env))
+    assert "Coverage unverified" in _remove(regions)
+    datasets = yaml.safe_load((tmp_path / "config.yml").read_text())["timetable"]["datasets"]
+    if restore_fails:
+        assert "us-oregon" not in datasets
+        assert next(tmp_path.glob(".rm-tmp.*/transit")).read_text() == "us-oregon"
+    else:
+        assert (tmp_path / datasets["us-oregon"]["path"]).read_text() == "us-oregon"
+    monkeypatch.delenv("BASH_ENV")
+    assert "us/oregon" not in _remove(regions)
