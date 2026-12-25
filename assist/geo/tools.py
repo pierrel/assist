@@ -1,27 +1,14 @@
-"""The geo agent tools — ``list_regions`` (what's covered), ``find_regions`` (resolve a
-place the user named → the exact downloadable-region id), and
-``propose_region_download`` (record a HITL download proposal; never downloads).
+"""Normal web chat tools for loaded maps and downloadable regions.
 
-Intended for the web ``AgentSpec`` NORMAL tool set (like ``notify``) — NOT the untrusted
-SMS-triage set (an inbound text must not drive region logic) and not a core built-in
-(the registry/catalog live in the web deployment's travel-infra dir; emacsos/CLI have
-neither). That wiring lands with the web increment. Built by ``geo_tools(registry,
-catalog, proposals)`` closing over the injected stores so this module imports no web
-state.
-
-``find_regions`` is the B1 fix: the small model can't reliably reproduce Geofabrik's id
-scheme (``us/washington`` vs the bare ``socal``), so it never types an id — it passes a
-place/region NAME as the user said it (or the state it inferred a city is in, e.g.
-"Seattle" → "Washington"), and code returns the exact canonical id(s).
-``propose_region_download`` is the matching by-construction sink: the id must resolve to
-a catalog entry (``catalog.get`` — the allowlist by construction), and its body only
-RECORDS a proposal — the import fires only from the user's approval on the recorded slug,
-so a hallucinated id or an injected "download X" can never start a download. None of
-these raise into the loop.
+The web service injects the stores when travel data is configured. Inbound
+SMS triage receives none of these tools. A download proposal records a catalog
+entry for approval. A removal proposal links to a fresh review of a loaded
+region on the Geo page. Only human confirmation can start either job.
 """
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlparse
 
@@ -29,7 +16,7 @@ import requests
 from langgraph.config import get_config
 
 from assist.geo.catalog import Catalog
-from assist.geo.model import STATE_IMPORTING, STATE_READY
+from assist.geo.model import Region, STATE_IMPORTING, STATE_READY
 from assist.geo.proposals import Proposal, ProposalStore
 from assist.geo.registry import RegionRegistry
 
@@ -97,26 +84,49 @@ def _head_size(url: str) -> int | None:
         return None
 
 
+def removal_problem(regions: list[Region], slug: str, base_slug: str) -> str | None:
+    """Check the current review target. Only the existing Geo form can submit a job."""
+    if len(slug) > 64 or not re.fullmatch(r"[a-z0-9-]+(?:/[a-z0-9-]+)*", slug):
+        return "Use an exact loaded region id from list_regions."
+    region = next((r for r in regions if r.slug == slug), None)
+    if region is None:
+        return "That id isn't listed in the region registry. Check list_regions to clarify the map."
+    if region.state == STATE_IMPORTING:
+        return "A job for this region is queued or running. Check Geo regions for progress."
+    if region.state != STATE_READY:
+        return "The region is marked failed. Check Geo regions for recovery options."
+    key = slug.replace("/", "-")
+    if key == base_slug.replace("/", "-"):
+        return "The base map is protected."
+    if any(r.slug != slug and r.slug.replace("/", "-") == key for r in regions):
+        return "Multiple regions share this map file. Removal is unavailable."
+    if not any(r.slug != slug and r.state == STATE_READY for r in regions):
+        return "This is the only ready map. At least one must remain."
+    return None
+
+
 def geo_tools(registry: RegionRegistry, catalog: Catalog,
-              proposals: ProposalStore) -> list:
-    """Return [list_regions, find_regions, propose_region_download], closing over the
-    loaded-region registry, the downloadable-region catalog, and the proposal store."""
+              proposals: ProposalStore, *, base_slug: str = "norcal") -> list:
+    """Build the web tools over the configured travel stores and protected map."""
 
     def list_regions() -> str:
-        """List the geographic regions currently loaded — the areas you can do travel /
-        directions / address lookups in — and whether each includes public-transit data.
+        """List loaded maps with exact region ids and public transit coverage.
+        Check this list before proposing removal of a downloaded map.
 
         Call this when the user asks what areas or places you cover, and when a place
         can't be found (to tell them what IS covered before offering to download more),
         and before telling the user transit is unavailable somewhere (so you can name
         the region). Takes no arguments.
         """
-        ready = [r for r in registry.all() if r.state == STATE_READY]
+        try:
+            ready = [r for r in registry.all() if r.state == STATE_READY]
+        except OSError:
+            return "Couldn't read the map registry. Loaded regions are unknown."
         if not ready:
-            return "No regions are loaded yet."
-        lines = [f"- {r.display_name} ({'with transit' if r.has_transit else 'no transit'})"
+            return "No regions are loaded according to the ready list. Check Geo regions for pending or failed jobs."
+        lines = [f"- {r.display_name} ({'with transit' if r.has_transit else 'no transit'}) [id: {r.slug}]"
                  for r in sorted(ready, key=lambda r: r.display_name)]
-        return "Loaded regions (travel/directions/geocoding work here):\n" + "\n".join(lines)
+        return "Loaded regions:\n" + "\n".join(lines)
 
     def find_regions(query: str) -> str:
         """Find DOWNLOADABLE geographic regions matching a place, so you can offer to add
@@ -192,4 +202,20 @@ def geo_tools(registry: RegionRegistry, catalog: Catalog,
                 f"{DEGRADATION_WARNING} Nothing downloads until the user approves the "
                 "proposal; tell them it's awaiting their approval.")
 
-    return [list_regions, find_regions, propose_region_download]
+    def propose_region_removal(region_id: str) -> str:
+        """Prepare a confirmation link for deleting a downloaded map.
+        Use the exact id from list_regions. If the user's choice is unclear, ask first.
+        Share the returned link unchanged. Only the user can confirm deletion.
+        """
+        try:
+            regions = registry.all()
+        except OSError:
+            return "Couldn't read the map registry. No deletion was requested."
+        problem = removal_problem(regions, region_id, base_slug)
+        if problem:
+            return problem
+        return (f"[Review map deletion](/geo?remove={region_id}) in the browser. "
+                "This link starts no job. Confirm there to remove the map and its transit data. "
+                "Address lookups will be unavailable during the rebuild.")
+
+    return [list_regions, find_regions, propose_region_download, propose_region_removal]

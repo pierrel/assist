@@ -541,7 +541,7 @@ def test_geo_late_size_probe_cannot_replace_an_admitted_proposal(download, tmp_p
     (tmp_path / CATALOG_FILE).write_text(json.dumps([{
         "slug": original.slug, "display_name": original.display_name,
         "bbox": original.bbox, "url": "https://download.geofabrik.de/synthetic.osm.pbf"}]))
-    _, _, propose = tools.geo_tools(registry, Catalog(str(tmp_path)), props)
+    _, _, propose, _ = tools.geo_tools(registry, Catalog(str(tmp_path)), props)
     probing, finish_probe = threading.Event(), threading.Event()
 
     def size(_url):

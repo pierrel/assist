@@ -17,5 +17,5 @@ Split by volatility (see docs/2026-07-10-geo-download-on-demand.org):
 - ``provisioner`` — the thin off-loop executor that runs approved jobs (via an
   injected ``run_job``) and delivers the completion message back to the thread.
 - ``tools`` — the agent tools: ``list_regions`` / ``find_regions`` /
-  ``propose_region_download``.
+  ``propose_region_download`` / ``propose_region_removal`` (Geo review link).
 """

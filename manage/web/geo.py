@@ -20,8 +20,9 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from assist.geo.model import STATE_READY
+from assist.geo.tools import removal_problem
 from manage.web.app import app
-from manage.web.state import GEO_CSRF, GEO_PROPOSALS, GEO_REGISTRY
+from manage.web.state import GEO_BASE_SLUG, GEO_CSRF, GEO_PROPOSALS, GEO_REGISTRY
 from manage.web.threads import _FAVICON_LINKS, _PROVISIONER, _PULL_TO_REFRESH_SCRIPT
 
 
@@ -92,7 +93,7 @@ def _btn(action: str, label: str, cls: str = "btn-secondary", *, review: str = "
             f'<button class="btn {cls}" type="submit">{label}</button></form>')
 
 
-def _render(regions, proposals) -> str:
+def _render(regions, proposals, *, reviewing=False) -> str:
     prop_rows = ""
     for p in sorted(proposals, key=lambda p: p.created_at):
         s = html.escape(p.slug)
@@ -112,13 +113,19 @@ def _render(regions, proposals) -> str:
         s = html.escape(r.slug)
         transit = "transit" if r.has_transit else "no transit"
         state = "" if r.state == STATE_READY else f' <span class="paused">({html.escape(r.state)})</span>'
-        add_transit = "" if r.has_transit or r.state != STATE_READY else _btn(f"/geo/{s}/transit", "Add transit")
+        add_transit = ""
+        if not reviewing and not r.has_transit and r.state == STATE_READY:
+            add_transit = _btn(f"/geo/{s}/transit", "Add transit")
         delete = _btn(f"/geo/{s}/delete", "Delete") if r.state == STATE_READY else ""
         reg_rows += (f"<tr><td>{html.escape(r.display_name)} <code>{s}</code>{state}</td>"
                      f"<td>{transit}</td><td>{add_transit} {delete}</td></tr>")
     reg_tbl = (f"<table><thead><tr><th>Region</th><th>Transit</th><th></th></tr></thead>"
                f"<tbody>{reg_rows}</tbody></table>" if reg_rows else "<p>No regions loaded.</p>")
 
+    heading = ("Review map deletion" if reviewing else "Loaded regions")
+    warning = ("<p>Deleting this map also removes its local transit data. "
+               "Address lookups are unavailable during the rebuild. "
+               "<a href='/geo'>Show all regions</a></p>" if reviewing else "")
     return (
         "<!doctype html><html><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
@@ -130,14 +137,20 @@ def _render(regions, proposals) -> str:
         ".btn{padding:.3rem .6rem;border:1px solid #ccc;border-radius:6px;cursor:pointer;background:#f6f6f6}"
         ".merge-btn{background:#e7f0ff}.muted,.paused{color:#888}code{color:#666;font-size:.85em}</style>"
         "</head><body><h1>Geo regions</h1>"
-        f"{prop_tbl}<h2>Loaded regions</h2>{reg_tbl}"
+        f"{prop_tbl}<h2>{heading}</h2>{warning}{reg_tbl}"
         f"{_PULL_TO_REFRESH_SCRIPT}</body></html>")
 
 
 @app.get("/geo", response_class=HTMLResponse)
-async def geo_view():
+async def geo_view(request: Request):
     _require_geo()
     regions = await run_in_threadpool(GEO_REGISTRY.all)
+    targets = request.query_params.getlist("remove")
+    if targets:
+        if len(targets) != 1 or removal_problem(regions, targets[0], GEO_BASE_SLUG):
+            raise HTTPException(status_code=409, detail="Map unavailable for removal. Review Geo regions again.")
+        selected = [r for r in regions if r.slug == targets[0]]
+        return HTMLResponse(await run_in_threadpool(_render, selected, [], reviewing=True))
     proposals = await run_in_threadpool(GEO_PROPOSALS.all)
     return HTMLResponse(await run_in_threadpool(_render, regions, proposals))
 
