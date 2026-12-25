@@ -45,7 +45,8 @@ cd "$TRAVEL_INFRA_DIR"
 case "$*" in
     *"osmium merge"*) while [[ "$1" != -o ]]; do shift; done
         output=$2; shift 2; cat "$@" > "$output" ;;
-    "volume rm "*) [ ! -f volume-busy ] ;;
+    "volume ls -q") if [ ! -f fresh ]; then echo nominatim-geocoder-data; fi ;;
+    "volume rm "*) [ ! -f volume-busy ] && [ ! -f fresh ] ;;
     *" import") cp config.yml motis.yml; cp input/combined.osm.pbf motis.map ;;
     "run -d "*) cp input/combined.osm.pbf nominatim.map ;;
     "ps "*) [ ! -f import-failed ] && echo nominatim-geocoder ;;
@@ -84,7 +85,10 @@ def _remove(regions):
     return regions.get("/geo").text
 
 
-def test_remove_region(regions, tmp_path):
+@pytest.mark.parametrize("fresh", [False, True])
+def test_remove_region(regions, tmp_path, fresh):
+    if fresh:
+        (tmp_path / "fresh").touch()
     page = _remove(regions)
     assert "us/oregon" not in page and "norcal" in page
     inputs = tmp_path / "input"
