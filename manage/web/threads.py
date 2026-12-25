@@ -3710,7 +3710,7 @@ def _start_turn_sandbox(
             prompt_files = PromptFiles(
                 session.work_dir, MANAGER.thread_agent_dir(session.thread_id))
         except (OSError, ValueError):
-            return  # Read unusual prompt inputs through Docker as before.
+            prompt_files = None  # Read unusual inputs through Docker after startup.
         admitted.set()
 
     def start() -> DockerSandboxBackend | None:

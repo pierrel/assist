@@ -30,7 +30,7 @@ class SandboxStartupError(RuntimeError):
     """An admitted turn could not obtain its sandbox."""
 
     def __init__(self) -> None:
-        super().__init__("The turn sandbox could not start. Docker tools are unavailable.")
+        super().__init__("The sandbox is unavailable for this turn.")
 
 
 class StartingSandbox(SandboxBackendProtocol):

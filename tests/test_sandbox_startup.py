@@ -19,7 +19,7 @@ from manage.web.run_stream import RunStreamJournal
 
 @pytest.mark.parametrize("case", [
     "execute", "no-tool", "unused-failure", "failure", "cancel", "browser",
-    "skill-failure", "attribution", "journal",
+    "skill-failure", "attribution", "journal", "fallback-journal",
     pytest.param("isolated", marks=pytest.mark.skipif(
         not os.getenv("ASSIST_STARTUP_TEST_IMAGE"), reason="requires an isolated Docker image")),
 ])
@@ -66,7 +66,9 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
         if case == "attribution":
             raise RuntimeError("attribution failed")
 
-    if case == "journal":
+    if case == "fallback-journal":
+        (agent / "alias").hardlink_to(agent / "memory.md")
+    if case in {"journal", "fallback-journal"}:
         def fail_journal(*_):
             raise OSError("private diagnostics")
 
@@ -160,16 +162,17 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
             turn = worker.submit(threads._execute_run, run.id, tid)
         try:
             assert starting.wait(5)
-            assert asked.wait(3), "first model call blocked by Docker"
-            prompt = str(prompts[0][0].content)
-            if not no_tool:
-                assert all(text in prompt for text in (
-                    "Workspace note", "Private thread note", "Format a sample note."))
-            assert waiting.wait(3)
-            if no_tool:
-                assert journal.read(tid, run.work_id)["deltas"][0]["text"] == "Done"
-            if case == "cancel":
-                threads._runs().cancel(tid, run.id)
+            if case != "fallback-journal":
+                assert asked.wait(3), "first model call blocked by Docker"
+                prompt = str(prompts[0][0].content)
+                if not no_tool:
+                    assert all(text in prompt for text in (
+                        "Workspace note", "Private thread note", "Format a sample note."))
+                assert waiting.wait(3)
+                if no_tool:
+                    assert journal.read(tid, run.work_id)["deltas"][0]["text"] == "Done"
+                if case == "cancel":
+                    threads._runs().cancel(tid, run.id)
             assert not calls and not turn.done()
             assert manager.BrowserManager.current_session(tid) is None
         finally:
@@ -177,7 +180,7 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
             turn.result(timeout=15)
     result = threads._runs().get(tid, run.id)
     if case in {"failure", "unused-failure", "skill-failure"}:
-        assert result.status == "error" and "could not start" in result.error
+        assert result.status == "error" and "sandbox is unavailable" in result.error
         assert "private diagnostics" not in result.error and not starts
         assert len(prompts) == 1
         return
@@ -192,9 +195,11 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
         assert stopped == [starts[0].id]
     if case == "cancel":
         assert result.status == "cancelled" and not calls
-    elif case in {"attribution", "journal"}:
+    elif case in {"attribution", "journal", "fallback-journal"}:
         assert result.status == "error" and not calls
-        assert "private diagnostics" not in result.error
+        assert "sandbox is unavailable" in result.error and "private diagnostics" not in result.error
+        if case == "fallback-journal":
+            assert not prompts
     else:
         assert result.status == "success", result.error
         if case == "browser":
