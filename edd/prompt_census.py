@@ -2107,7 +2107,7 @@ _TOOL_RESULT_METADATA = {
 _DECLARED_TOOL_NODE_HISTORY_SHA256 = \
     "35a40809f505410f1ed7dd1ca7b6e489f8ed27006f8b1997ef6fc003403ad2c5"
 _DECLARED_PROMPT_BLOCK_CHAIN_SHA256 = \
-    "1fee03aef4dc5ddd54c2fb267923a971a04c80489acec7b3084dfbed14b407ca"
+    "c0d772e34590fde83dfd4e833b98a5dda898e7785753f6029749bb87785a0e08"
 
 
 def _provider_tool_pair(tool_call_id: str) -> list[dict[str, Any]]:

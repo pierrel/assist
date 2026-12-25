@@ -1,4 +1,4 @@
-"""Chat links reach the existing Geo review and worker using temporary maps only."""
+"""Exercise the chat link and Geo worker using temporary records and a stub map job."""
 import re
 import threading
 from dataclasses import replace

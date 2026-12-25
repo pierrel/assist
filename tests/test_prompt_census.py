@@ -1286,8 +1286,9 @@ def test_p0_through_p2b3_and_workload_history_match_the_current_capture(census):
     )
     assert len(historical_p0_prompt) == 31_279
     # Current web guidance includes research-before-dispatch, thread description
-    # and the thread-data tools. Historical P0-P2b3 rows stay unchanged.
-    assert len(current_prompt) == 27_773
+    # and thread-data tools. The travel description covers map removal.
+    # Historical P0-P2b3 rows stay unchanged.
+    assert len(current_prompt) == 27_774
     assert len(schemas) == 20_255
     # Retiring the manager/nested scenarios removes10 calls and22 tool nodes.
     assert len(census["calls"]) == 19
