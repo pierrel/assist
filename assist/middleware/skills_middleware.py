@@ -33,6 +33,7 @@ from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command, Overwrite
 
 from assist.middleware.output_sanitization import _sanitize
+from assist.sandbox_startup import SandboxStartupError
 
 
 _LOAD_ARTIFACT_SCHEMA = "assist.skill-load.v1"
@@ -229,6 +230,8 @@ def _make_legacy_load_skill_tool(backend, sources):
             path = f"{source.rstrip('/')}/{name}/SKILL.md"
             try:
                 responses = backend.download_files([path])
+            except SandboxStartupError:
+                raise
             except Exception:
                 continue
             if not responses:
@@ -268,6 +271,8 @@ def _make_load_skill_tool(middleware: "SmallModelSkillsMiddleware"):
             runtime.state, runtime, runtime.config)
         try:
             responses = backend.download_files([skill["path"]])
+        except SandboxStartupError:
+            raise
         except Exception as exc:
             return _load_failure(name, type(exc).__name__)
         if len(responses) != 1:

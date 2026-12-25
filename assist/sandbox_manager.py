@@ -229,12 +229,7 @@ class SandboxManager:
 
     _docker_client = None
     _containers: dict[str, "docker.models.containers.Container"] = {}  # type: ignore[name-defined]
-    # Serialize bring-up of the shared egress proxy.  Without this,
-    # two threads simultaneously starting sandboxes after an allowlist
-    # change race in the get/remove/recreate flow and the loser fails
-    # with "container name already in use" — which the broad
-    # `except Exception` in get_sandbox_backend then swallows as
-    # "Docker unavailable", silently degrading one of the two threads.
+    # Concurrent creates must not race to replace the shared proxy.
     _egress_lock = threading.Lock()
 
     @classmethod
@@ -643,7 +638,7 @@ class SandboxManager:
         environment. Ordinary web execution mounts persistent agent state and
         retains egress approvals; Pi has no agent mount or grants. Scoped
         authority records ownership before Docker create;
-        an optional legacy ``before_start`` callback runs there too. A prior
+        ``before_start`` then runs before proxy and container setup. A prior
         managed generation is reconciled before replacement.
         Read-only Git verification omits persistent scratch/private mounts, so
         configured filters cannot mutate the checked worktree through an alias.
@@ -898,7 +893,8 @@ class SandboxManager:
             browser_capable=browser_capable,
             thread_scope=thread_scope, owner_run_id=owner_run_id)
         if backend is None and thread_scope is not None:
-            raise RuntimeError("The turn sandbox could not start. Docker tools are unavailable.")
+            from assist.sandbox_startup import SandboxStartupError
+            raise SandboxStartupError()
         return backend
 
     @classmethod

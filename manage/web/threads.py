@@ -82,9 +82,9 @@ from assist.gmail import GMAIL_INTERRUPT_ON, GmailError, gmail_action_preview
 from assist.events.email import EMAIL_REVIEW_IDENTITY_KEY, email_identity, valid_email_content
 from assist.schedule.scheduler import Scheduler
 from manage.web.drain import DrainClosed, RUN_GATE
-from assist.sandbox import SandboxContainerLostError
+from assist.sandbox import DockerSandboxBackend, SandboxContainerLostError
 from assist.sandbox_manager import SandboxManager
-from assist.sandbox_startup import PromptFiles, StartingSandbox
+from assist.sandbox_startup import PromptFiles, SandboxStartupError, StartingSandbox
 from assist.browser.manager import BrowserManager, BrowserSession, BrowserUserRequest, BrowserUnavailable, browser_tools
 from assist.browser import authority as browser_authority
 from assist.egress.client_map import browser_records, configured_directory
@@ -104,7 +104,7 @@ from assist.thread_manager import InvalidThreadId
 from assist.thread_engine import ThreadEngineError, read_thread_engine
 from assist.pi_conversation import PiConversationError, PiConversationStore
 from assist.pi_trace import PiTraceError, PiTraceStore
-from assist.thread_queue import (THREAD_QUEUE, QueueWaitTimeout,
+from assist.thread_queue import (THREAD_QUEUE, QueueWaitTimeout, _Handle,
                                  ThreadHoldExpired, ThreadPauseRequested,
                                  active_handle)
 from assist.hermes_runtime import HermesRuntimeError, HermesRuntimeManager
@@ -3694,12 +3694,15 @@ def _browser_user_request(run: Run | None, run_history: list[Run]) -> BrowserUse
         source.id, source.work_id, source.text, source.admission_sequence)
 
 
-def _start_turn_sandbox(session, timezone, browser_capable, lifecycle, handle):
+def _start_turn_sandbox(
+    session: BrowserSession, timezone: str | None, browser_capable: bool,
+    lifecycle: GitLifecycle, handle: _Handle,
+) -> StartingSandbox | DockerSandboxBackend | None:
     """Overlap Docker with graph work only after prior-writer and Run admission."""
     admitted = threading.Event()
     prompt_files = None
 
-    def before_start():
+    def before_start() -> None:
         nonlocal prompt_files
         if lifecycle.model_starting is not None:
             lifecycle.model_starting()
@@ -3710,7 +3713,15 @@ def _start_turn_sandbox(session, timezone, browser_capable, lifecycle, handle):
             return  # Read unusual prompt inputs through Docker as before.
         admitted.set()
 
-    def start():
+    def start() -> DockerSandboxBackend | None:
+        try:
+            return create_and_register()
+        except Exception as exc:
+            if not admitted.is_set() or isinstance(exc, SandboxStartupError):
+                raise
+            raise SandboxStartupError() from exc
+
+    def create_and_register() -> DockerSandboxBackend | None:
         backend = _get_sandbox_backend(
             session.thread_id, tz=timezone, browser_capable=browser_capable,
             owner_run_id=session.run_id, before_start=before_start)
@@ -4771,8 +4782,8 @@ async def create_thread(domain: str | None = Form(None), engine: str = Form("dee
                                MANAGER.thread_default_working_dir(tid))
         await run_in_threadpool(publish_initial_branch, MANAGER.thread_dir(tid),
                                MANAGER.thread_default_working_dir(tid))
-    elif selected_engine in {"pi", "hermes"}:
-        await run_in_threadpool(_create_empty_pi_workspace, tid)
+    else:
+        await run_in_threadpool(_create_empty_workspace, tid)
     return RedirectResponse(url=f"/thread/{tid}", status_code=303)
 
 
@@ -4822,8 +4833,8 @@ def create_thread_with_message_core(
         tid = MANAGER.reserve_visible(selected_engine, thread_id)
         if selected:
             bind_git(MANAGER.thread_dir(tid), selected)
-        if selected_engine in {"pi", "hermes"} and selected is None:
-            _create_empty_pi_workspace(tid)
+        else:
+            _create_empty_workspace(tid)
         if selected_engine == "pi":
             _ensure_pi_description(tid, text)
         elif selected_engine == "hermes":
@@ -4841,8 +4852,8 @@ def create_thread_with_message_core(
         return tid, run.id, selected
 
 
-def _create_empty_pi_workspace(tid: str) -> None:
-    """Create Pi's ordinary empty host workspace without recreating a deleted thread."""
+def _create_empty_workspace(tid: str) -> None:
+    """Create the non-Git workspace without recreating a deleted thread."""
     workspace = os.path.join(
         MANAGER.thread_dir(tid), MANAGER.DEFAULT_THREAD_WORKING_DIRECTORY)
     try:

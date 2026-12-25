@@ -1,14 +1,14 @@
 """Queued web turns with a compiled Deep graph and delayed Docker startup."""
-from concurrent.futures import ThreadPoolExecutor
 import os
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import SimpleNamespace
 
+import pytest
 from docker.errors import DockerException
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
-import pytest
 
 from assist.browser import authority, manager
 from assist.sandbox_manager import SandboxManager
@@ -18,23 +18,30 @@ from manage.web.run_stream import RunStreamJournal
 
 
 @pytest.mark.parametrize("case", [
-    "execute", "no-tool", "failure", "cancel", "browser", "attribution",
+    "execute", "no-tool", "unused-failure", "failure", "cancel", "browser",
+    "skill-failure", "attribution", "journal",
     pytest.param("isolated", marks=pytest.mark.skipif(
         not os.getenv("ASSIST_STARTUP_TEST_IMAGE"), reason="requires an isolated Docker image")),
 ])
 def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
+    no_tool = case in {"no-tool", "unused-failure"}
     tid = "overlap"
     domain = tmp_path / tid / "domain"
-    skill = domain / ".claude" / "skills" / "format-note"
-    skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text(
-        "---\nname: format-note\ndescription: Format a sample note.\n---\nBody")
-    (domain / "AGENTS.md").write_text("Workspace note")
-    agent = tmp_path / tid / "agent"
-    agent.mkdir()
-    (agent / "memory.md").write_text("Private thread note")
-    authority.mark_new_thread(str(tmp_path), tid)
     monkeypatch.setattr(threads.MANAGER, "root_dir", str(tmp_path))
+    if no_tool:
+        monkeypatch.setattr(threads, "DOMAINS", [])
+        _, run_id, _ = threads.create_thread_with_message_core(
+            "Where am I?", None, thread_id=tid)
+    else:
+        skill = domain / ".claude" / "skills" / "format-note"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nname: format-note\ndescription: Format a sample note.\n---\nBody")
+        (domain / "AGENTS.md").write_text("Workspace note")
+        agent = tmp_path / tid / "agent"
+        agent.mkdir()
+        (agent / "memory.md").write_text("Private thread note")
+        authority.mark_new_thread(str(tmp_path), tid)
     monkeypatch.setattr(threads.MANAGER, "checkpointer", InMemorySaver())
     monkeypatch.setattr(threads, "get_cached_description", lambda *_: "test")
     monkeypatch.setattr(manager.BrowserManager, "_reconciled_roots", {str(tmp_path)})
@@ -59,6 +66,11 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
         if case == "attribution":
             raise RuntimeError("attribution failed")
 
+    if case == "journal":
+        def fail_journal(*_):
+            raise OSError("private diagnostics")
+
+        monkeypatch.setattr(authority.Authority, "add_generation", fail_journal)
     monkeypatch.setattr(SandboxManager, "_ensure_egress_proxy_running", setup_proxy)
     monkeypatch.setattr(SandboxManager, "_record_egress_client", attribute)
 
@@ -69,7 +81,7 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
     def start(image, **kwargs):
         if case != "execute":
             delay()
-        if case == "failure":
+        if case in {"failure", "unused-failure", "skill-failure"}:
             raise DockerException("private diagnostics")
         if case == "isolated":
             import docker
@@ -115,16 +127,19 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
     responses = [AIMessage(content="Done")]
     if case == "browser":
         responses[:0] = [
-            AIMessage(content="", tool_calls=[dict(
-                name="load_skill", args={"name": "browse-website"}, id="load")]),
-            AIMessage(content="", tool_calls=[dict(
-                name="browser_observe", args={"page_id": "test"}, id="observe")])]
-    elif case != "no-tool":
-        responses.insert(0, AIMessage(content="", tool_calls=[dict(
-            name="execute", args={"command": "pwd"}, id="where")]))
+            AIMessage(content="", tool_calls=[{
+                "name": "load_skill", "args": {"name": "browse-website"}, "id": "load"}]),
+            AIMessage(content="", tool_calls=[{
+                "name": "browser_observe", "args": {"page_id": "test"}, "id": "observe"}])]
+    elif case == "skill-failure":
+        responses.insert(0, AIMessage(content="", tool_calls=[{
+            "name": "load_skill", "args": {"name": "format-note"}, "id": "load"}]))
+    elif not no_tool:
+        responses.insert(0, AIMessage(content="", tool_calls=[{
+            "name": "execute", "args": {"command": "pwd"}, "id": "where"}]))
     monkeypatch.setattr(threads.MANAGER, "_model", Model(responses=responses))
-    run = threads._create_run(tid, "Where am I?", user_origin=True)
-    if case == "no-tool":
+    if no_tool:
+        run = threads._runs().get(tid, run_id)
         journal = RunStreamJournal()
         assert journal.reserve(tid, run.work_id) and journal.activate(tid, run.work_id)
         monkeypatch.setattr(threads, "RUN_STREAMS", journal)
@@ -136,16 +151,22 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
             return delta
 
         monkeypatch.setattr(journal, "publish_delta", record)
+    else:
+        run = threads._create_run(tid, "Where am I?", user_origin=True)
     with ThreadPoolExecutor(1) as worker:
-        turn = worker.submit(threads._execute_run, run.id, tid)
+        if no_tool:
+            turn = worker.submit(threads._initialize_thread, tid, run.id, None)
+        else:
+            turn = worker.submit(threads._execute_run, run.id, tid)
         try:
             assert starting.wait(5)
             assert asked.wait(3), "first model call blocked by Docker"
             prompt = str(prompts[0][0].content)
-            assert all(text in prompt for text in (
-                "Workspace note", "Private thread note", "Format a sample note."))
+            if not no_tool:
+                assert all(text in prompt for text in (
+                    "Workspace note", "Private thread note", "Format a sample note."))
             assert waiting.wait(3)
-            if case == "no-tool":
+            if no_tool:
                 assert journal.read(tid, run.work_id)["deltas"][0]["text"] == "Done"
             if case == "cancel":
                 threads._runs().cancel(tid, run.id)
@@ -155,9 +176,10 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
             release.set()
             turn.result(timeout=15)
     result = threads._runs().get(tid, run.id)
-    if case == "failure":
+    if case in {"failure", "unused-failure", "skill-failure"}:
         assert result.status == "error" and "could not start" in result.error
         assert "private diagnostics" not in result.error and not starts
+        assert len(prompts) == 1
         return
     assert len(starts) == 1
     assert manager.BrowserManager.current_session(tid) is None
@@ -170,13 +192,14 @@ def test_model_overlaps_sandbox_startup(tmp_path, monkeypatch, request, case):
         assert stopped == [starts[0].id]
     if case == "cancel":
         assert result.status == "cancelled" and not calls
-    elif case == "attribution":
+    elif case in {"attribution", "journal"}:
         assert result.status == "error" and not calls
+        assert "private diagnostics" not in result.error
     else:
         assert result.status == "success", result.error
         if case == "browser":
             assert "open a page first" in prompts[2][-1].content
-        elif case != "no-tool":
+        elif not no_tool:
             assert "/workspace" in prompts[1][-1].content
 
 

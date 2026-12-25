@@ -1,15 +1,36 @@
 """The queued Deep turn's pending Docker backend and pre-model inputs."""
-from concurrent.futures import Future
-from contextlib import contextmanager
+from __future__ import annotations
+
 import os
 import stat
+from collections.abc import Iterator
+from concurrent.futures import Future
+from contextlib import contextmanager
 
 from deepagents.backends.protocol import (
-    BackendProtocol, FileDownloadResponse, LsResult, SandboxBackendProtocol,
+    BackendProtocol,
+    EditResult,
+    ExecuteResponse,
+    FileDownloadResponse,
+    FileInfo,
+    FileUploadResponse,
+    GlobResult,
+    GrepResult,
+    LsResult,
+    ReadResult,
+    SandboxBackendProtocol,
+    WriteResult,
 )
 
 from assist.backends import DOMAIN_SKILLS_PATH
 from assist.sandbox import DockerSandboxBackend
+
+
+class SandboxStartupError(RuntimeError):
+    """An admitted turn could not obtain its sandbox."""
+
+    def __init__(self) -> None:
+        super().__init__("The turn sandbox could not start. Docker tools are unavailable.")
 
 
 class StartingSandbox(SandboxBackendProtocol):
@@ -23,11 +44,11 @@ class StartingSandbox(SandboxBackendProtocol):
     work_dir = "/workspace"
     native_agent_dir = True
 
-    def __init__(self, ready: Future[DockerSandboxBackend], prompt_files):
+    def __init__(self, ready: Future[DockerSandboxBackend], prompt_files: PromptFiles) -> None:
         self.ready = ready
         self.prompt_files = prompt_files
 
-    def wait(self):
+    def wait(self) -> DockerSandboxBackend:
         backend = self.ready.result()
         # A superseded approval can run two graph invocations in one turn.
         # Once tools can mutate files, further prompt reads must see them.
@@ -35,42 +56,44 @@ class StartingSandbox(SandboxBackendProtocol):
         return backend
 
     @property
-    def id(self):
+    def id(self) -> str:
         return self.wait().id
 
-    def execute(self, command):
+    def execute(self, command: str) -> ExecuteResponse:
         return self.wait().execute(command)
 
-    def execute_host_command(self, argv):
+    def execute_host_command(self, argv: list[str]) -> ExecuteResponse:
         return self.wait().execute_host_command(argv)
 
-    def ls(self, path):
+    def ls(self, path: str) -> LsResult:
         return self.wait().ls(path)
 
-    def read(self, file_path, offset=0, limit=2000):
+    def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
         return self.wait().read(file_path, offset, limit)
 
-    def write(self, file_path, content):
+    def write(self, file_path: str, content: str) -> WriteResult:
         return self.wait().write(file_path, content)
 
-    def edit(self, file_path, old_string, new_string, replace_all=False):
+    def edit(self, file_path: str, old_string: str, new_string: str,
+             replace_all: bool = False) -> EditResult:
         return self.wait().edit(file_path, old_string, new_string, replace_all)
 
-    def grep(self, pattern, path=None, glob=None):
+    def grep(self, pattern: str, path: str | None = None, glob: str | None = None) -> GrepResult:
         return self.wait().grep(pattern, path, glob)
 
-    def glob(self, pattern, path="/"):
+    def glob(self, pattern: str, path: str = "/") -> GlobResult:
         return self.wait().glob(pattern, path)
 
-    def upload_files(self, files):
+    def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
         return self.wait().upload_files(files)
 
-    def download_files(self, paths, **kwargs):
-        return self.wait().download_files(paths, **kwargs)
+    def download_files(self, paths: list[str], *,
+                       max_bytes: int | None = None) -> list[FileDownloadResponse]:
+        return self.wait().download_files(paths, max_bytes=max_bytes)
 
 
 @contextmanager
-def _directory(name, parent=None):
+def _directory(name: str, parent: int | None = None) -> Iterator[int]:
     fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         yield fd
@@ -85,10 +108,10 @@ class PromptFiles(BackendProtocol):
     use the ordinary Docker path instead of changing what the prompt contains.
     """
 
-    def __init__(self, work_dir, agent_dir):
-        self.live = None
-        self.files = {}
-        self.entries = []
+    def __init__(self, work_dir: str, agent_dir: str) -> None:
+        self.live: DockerSandboxBackend | None = None
+        self.files: dict[str, FileDownloadResponse] = {}
+        self.entries: list[FileInfo] = []
         self.remaining = 4 * 1024 * 1024
         with _directory(work_dir) as workspace, _directory(agent_dir) as agent:
             if os.fstat(workspace).st_uid != os.geteuid():
@@ -112,7 +135,7 @@ class PromptFiles(BackendProtocol):
                 if self.entries:
                     raise
 
-    def _read(self, directory, name, path):
+    def _read(self, directory: int, name: str, path: str) -> None:
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
         except FileNotFoundError:
@@ -129,14 +152,14 @@ class PromptFiles(BackendProtocol):
                 raise ValueError("large prompt inputs")
             self.files[path] = FileDownloadResponse(path=path, content=data)
 
-    def ls(self, path):
+    def ls(self, path: str) -> LsResult:
         if self.live is not None:
             return self.live.ls(path)
         if path != DOMAIN_SKILLS_PATH:
             raise ValueError("unexpected prompt directory")
         return LsResult(entries=self.entries)
 
-    def download_files(self, paths):
+    def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
         if self.live is not None:
             return self.live.download_files(paths)
         return [self.files[path] for path in paths]

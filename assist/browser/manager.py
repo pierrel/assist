@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -963,7 +964,7 @@ class BrowserManager:
                     state.mark_covered()
 
 
-def browser_tools(session: BrowserSession, wait_for_sandbox=None):
+def browser_tools(session: BrowserSession, wait_for_sandbox: Callable[[], object] | None = None):
     """The web main sees typed operations, never Docker or general code execution."""
     def invoke(operation, **args):
         if wait_for_sandbox is not None:

@@ -1645,9 +1645,10 @@ snapshot of the approved mounts while Docker starts. Inputs that cannot be
 read safely this way use Docker and can delay the first model request.
 Bundled skills and independent tools can run during startup. Browser tools,
 domain skill loads and workspace operations wait for the admitted generation.
-Turn finalization joins startup even for a streamed reply that used no tools.
-A startup failure fails the turn. Native Hermes runs inside its container and
-still needs it before inference.
+A reply can stream before readiness even when it uses no tools. Final Run
+status and queue release still wait for startup and verified teardown.
+A startup failure marks the Run as failed even if text has already streamed.
+Native Hermes runs inside its container and still needs it before inference.
 
 ---
 
