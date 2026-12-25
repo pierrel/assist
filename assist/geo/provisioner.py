@@ -297,8 +297,9 @@ class Provisioner:
         and leave download failures for deliver_pending()."""
         with self._submit_lock, self._proposals.locked():
             interrupted = self._registry.reconcile()
-            for slug in interrupted:
-                region = self._registry.get(slug)
-                if region and region.removal:
+            # Startup itself may have stopped between marking a removal failed
+            # and retiring its proposal. Repeat the identity check on every restart.
+            for region in self._registry.all():
+                if region.removal and region.state == STATE_FAILED:
                     self._retire_completion(region)
             return interrupted

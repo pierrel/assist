@@ -211,14 +211,19 @@ def test_retry_interrupted_removal(regions, tmp_path):
     assert not list(tmp_path.glob(".rm-*"))
 
 
-def test_restart_during_removal_does_not_reoffer_held_download(regions):
+@pytest.mark.parametrize("interrupted_recovery", [False, True])
+def test_restart_during_removal_does_not_reoffer_held_download(regions, interrupted_recovery):
     proposal = Proposal("us/oregon", "Oregon", (0, 0, 1, 1), None, "t1", "Travel", "old")
     geo.GEO_PROPOSALS.put(proposal)
     geo.GEO_REGISTRY.update(proposal.slug, lambda r: replace(
         r, removal=True, state="importing", completion_delivered=False, approval_id=proposal.identity))
+    if interrupted_recovery:
+        # Stop after persisting failed, before retiring the held proposal.
+        assert geo.GEO_REGISTRY.reconcile() == [proposal.slug]
     geo._PROVISIONER.reconcile()
     assert "Approve download" not in regions.get("/geo").text
     geo.GEO_PROPOSALS.put(replace(proposal, created_at="new"))
+    geo._PROVISIONER.reconcile()
     assert "Approve download" in regions.get("/geo").text
 
 
