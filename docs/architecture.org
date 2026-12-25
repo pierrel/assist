@@ -68,8 +68,9 @@ in both views. An ID shown in only one view keeps that meaning.
   the eligibility read stalls. An ordinary first web turn runs in a FastAPI
   =BackgroundTask=; the resume scheduler handles resumptions and recoveries.
   The web worker [[file:../manage/web/threads.py][=_process_message=]] owns the
-  Git, sandbox and browser control before it constructs C5. In-memory
-  queues do not replace Run records.
+  Git, sandbox and browser lifecycle. It waits for C8 admission before
+  constructing C5 and overlaps C10 startup with the ordinary Deep graph.
+  In-memory queues do not replace Run records.
 
 ** Agent and durable state
 
@@ -118,8 +119,7 @@ in both views. An ID shown in only one view keeps that meaning.
   separate browser-worker UID cannot traverse it. Generic application
   environment and browser tools remain outside child execution.
   [[file:../assist/sandbox_manager.py][SandboxManager]] creates and cleans it.
-  Non-Git web work can fall back to a host backend when Docker is unavailable;
-  Git-bound turns fail closed. The CLI is host-backed.
+  Managed web execution fails closed on Docker failure. The CLI is host-backed.
 - *C11 Browser worker.* C6's browser tools call the host-side
   [[file:../assist/browser/manager.py][BrowserManager]], which controls the
   session and invokes [[file:../assist/browser/runner.py][BrowserWorker]] inside
@@ -370,6 +370,17 @@ queued notifications against C3's current state. After the quantum, an eligible
 other-thread wake requests a pause at the next model boundary; C3 records the
 same-work successor before C4 runs it. Restart recovery scans C3 and requeues
 unfinished IDs; queue membership itself is not durable.
+
+For a new ordinary Deep generation, C8 confirms the previous writer stopped
+and records the Run lease. [[file:../manage/web/threads.py][=_start_turn_sandbox=]] takes a bounded snapshot
+of the two memory files and domain skill catalog in C9 before proxy setup.
+[[file:../assist/sandbox_startup.py][=PromptFiles=]] reads only those inputs, with descriptor-relative reads and
+no link traversal. If it cannot do that, C6 uses the ordinary Docker reads.
+The snapshot serves prompt construction only. C6 file and shell operations
+and browser tools wait for one [[file:../assist/sandbox_startup.py][=StartingSandbox=]] result, including egress
+attribution and C8 browser registration. C4 joins startup before pausing
+or tearing down the generation, even on cancellation and model-only turns.
+[[file:../tests/test_sandbox_startup.py][The delayed-start tests]] exercise this ordering with a compiled graph.
 
 C8 remains host-side authority for Git publication, sandbox lifetime, browser
 leases and sandbox/browser network grants. Page content and workspace files in
