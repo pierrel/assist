@@ -7,6 +7,7 @@ mis-selection: the model must call `directions` (+ a mode) for "how do I get the
 other. Prompts deliberately avoid the skill's example wording (probe generalization,
 not lexical proximity).
 """
+import re
 import tempfile
 from unittest import TestCase, mock
 
@@ -21,7 +22,7 @@ from .utils import (agent_tool_calls, create_filesystem,
 def _motis_fixture(path: str, params: dict):
     """Minimal local transit resource for the prompt-comparison outcome."""
     if path == "/api/v1/geocode":
-        query = str(params["text"]).removeprefix("the ").strip()
+        query = re.sub(r"^[Tt]he ", "", str(params["text"])).strip()
         hits = {
             "Civic Center": {"name": "Civic Center", "lat": 37.7793, "lon": -122.4142},
             "Embarcadero": {"name": "Embarcadero", "lat": 37.7929, "lon": -122.3971},
