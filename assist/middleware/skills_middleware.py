@@ -33,6 +33,7 @@ from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command, Overwrite
 
 from assist.middleware.output_sanitization import _sanitize
+from assist.sandbox_startup import SandboxStartupError
 
 
 _LOAD_ARTIFACT_SCHEMA = "assist.skill-load.v1"
@@ -229,6 +230,8 @@ def _make_legacy_load_skill_tool(backend, sources):
             path = f"{source.rstrip('/')}/{name}/SKILL.md"
             try:
                 responses = backend.download_files([path])
+            except SandboxStartupError:
+                raise
             except Exception:
                 continue
             if not responses:
@@ -264,10 +267,12 @@ def _make_load_skill_tool(middleware: "SmallModelSkillsMiddleware"):
         if skill is None:
             return _load_failure(name)
 
-        backend = middleware._get_backend(  # noqa: SLF001 - subclass-owned seam
+        backend = middleware._load_backend or middleware._get_backend(  # noqa: SLF001 - subclass-owned seam
             runtime.state, runtime, runtime.config)
         try:
             responses = backend.download_files([skill["path"]])
+        except SandboxStartupError:
+            raise
         except Exception as exc:
             return _load_failure(name, type(exc).__name__)
         if len(responses) != 1:
@@ -344,13 +349,14 @@ class SmallModelSkillsMiddleware(SkillsMiddleware):
 
     state_schema = SmallModelSkillsState
 
-    def __init__(self, *, backend, sources, bundled_sources: Iterable[str] = (),
+    def __init__(self, *, backend, sources, load_backend=None, bundled_sources: Iterable[str] = (),
                  gated_sources: Iterable[str] | None = None,
                  registered_tools: Iterable[str] | None = None,
                  tool_definitions: Iterable[
                      BaseTool | dict[str, Any] | Callable] = (),
                  skill_names: Iterable[str] | None = None):
         super().__init__(backend=backend, sources=sources)
+        self._load_backend = load_backend
         self._bundled_sources = frozenset(bundled_sources)
         self._gated_sources = frozenset(
             self._bundled_sources if gated_sources is None else gated_sources)
@@ -367,7 +373,7 @@ class SmallModelSkillsMiddleware(SkillsMiddleware):
             self.tools = [_make_load_skill_tool(self)]
         else:
             self.system_prompt_template = LEGACY_SMALL_MODEL_SKILLS_PROMPT
-            self.tools = [_make_legacy_load_skill_tool(backend, sources)]
+            self.tools = [_make_legacy_load_skill_tool(load_backend or backend, sources)]
 
     @property
     def retains_activation(self) -> bool:

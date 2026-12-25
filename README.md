@@ -42,12 +42,10 @@ where reliability is harder than with frontier APIs.
   the guidance profile. The optional maintenance workflow exposes one stable
   decision tool only on ordinary visible web Runs.
 
-- **Web-path sandboxing.** When Docker is available, web turns run filesystem
-  and code tools inside a per-turn container with the workspace bind-mounted at
-  `/workspace`. The current CLI path is host-backed, and the web path falls back
-  to the host for non-Git work when Docker is unavailable. Git-bound web turns
-  instead fail closed without the restricted sandbox; broader cross-surface
-  isolation remains planned rather than shipped.
+- **Web-path sandboxing.** The ordinary Deep Agents web turn can start
+  responding while Docker prepares its execution container. File, shell and
+  browser tools wait for that same container. Managed web turns never switch
+  to host file tools if Docker fails. The CLI remains host-backed.
 
 - **Website browser.** Ordinary web main-agent turns can render and interact
   with JavaScript pages. Full Chromium with software rendering starts on first
@@ -1641,8 +1639,16 @@ proxy and included in its replacement fingerprint. Set `ASSIST_BASE_URL` to the
 actual externally published origin when one exists; an unmanaged public forward
 cannot be inferred from localhost configuration.
 
-If Docker is unavailable, non-Git work can retain the established host fallback.
-Git-bound web turns fail closed instead of running unsafe host worktree commands.
+The main Deep Agents worker starts Docker after Git preflight and admission.
+It can read the two memory files and the domain skill catalog from a bounded
+snapshot of the approved mounts while Docker starts. Inputs that cannot be
+read safely this way use Docker and can delay the first model request.
+Bundled skills and independent tools can run during startup. Browser tools,
+domain skill loads and workspace operations wait for the admitted generation.
+A reply can stream before readiness even when it uses no tools. Final Run
+status and queue release still wait for startup and verified teardown.
+A startup failure marks the Run as failed even if text has already streamed.
+Native Hermes runs inside its container and still needs it before inference.
 
 ---
 

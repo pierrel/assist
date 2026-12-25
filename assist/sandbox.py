@@ -27,6 +27,7 @@ from deepagents.backends.protocol import (
     GlobResult,
     GrepResult,
     LsResult,
+    ReadResult,
     WriteResult,
 )
 from docker.errors import NotFound as DockerNotFound
@@ -371,7 +372,7 @@ class DockerSandboxBackend(BaseSandbox):
     def ls(self, path: str) -> LsResult:
         return super().ls(self._resolve(path))
 
-    def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> str:
+    def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
         return super().read(self._resolve(file_path), offset, limit)
 
     def write(self, file_path: str, content: str) -> WriteResult:

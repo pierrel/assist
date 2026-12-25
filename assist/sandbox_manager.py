@@ -229,12 +229,7 @@ class SandboxManager:
 
     _docker_client = None
     _containers: dict[str, "docker.models.containers.Container"] = {}  # type: ignore[name-defined]
-    # Serialize bring-up of the shared egress proxy.  Without this,
-    # two threads simultaneously starting sandboxes after an allowlist
-    # change race in the get/remove/recreate flow and the loser fails
-    # with "container name already in use" — which the broad
-    # `except Exception` in get_sandbox_backend then swallows as
-    # "Docker unavailable", silently degrading one of the two threads.
+    # Concurrent creates must not race to replace the shared proxy.
     _egress_lock = threading.Lock()
 
     @classmethod
@@ -643,7 +638,7 @@ class SandboxManager:
         environment. Ordinary web execution mounts persistent agent state and
         retains egress approvals; Pi has no agent mount or grants. Scoped
         authority records ownership before Docker create;
-        an optional legacy ``before_start`` callback runs there too. A prior
+        ``before_start`` then runs before proxy and container setup. A prior
         managed generation is reconciled before replacement.
         Read-only Git verification omits persistent scratch/private mounts, so
         configured filters cannot mutate the checked worktree through an alias.
@@ -735,23 +730,7 @@ class SandboxManager:
         runtime_state.assert_outside_mounts(
             work_dir, os.path.join(os.path.dirname(work_dir), "tmp"), agent_dir)
 
-        # Egress proxy bring-up runs OUTSIDE the broad-except below.
-        # If the allowlist file is missing, or the egress network
-        # exists but isn't internal=True, or the proxy image is
-        # broken, we want a loud RuntimeError — silently returning
-        # None here would mean threads keep working WITHOUT the
-        # egress gate, defeating the layer entirely.  DockerException
-        # (daemon down, transient API error) still degrades to None
-        # via the explicit catch below.
         from docker.errors import DockerException
-        try:
-            client = cls._get_docker_client()
-            cls._ensure_egress_proxy_running(client)
-        except DockerException as e:
-            logger.warning("Docker unavailable for egress setup: %s", e)
-            return None
-        # Anything else (RuntimeError from policy checks, etc) raises.
-
         try:
             proxy_url = f"http://{EGRESS_PROXY_NAME}:{EGRESS_PROXY_PORT}"
             # This ordinary shell sandbox is on an internal Docker network;
@@ -844,9 +823,11 @@ class SandboxManager:
             try:
                 if before_start is not None:
                     before_start()
+                # Start potentially slow Docker work only after admission.
+                client = cls._get_docker_client()
+                cls._ensure_egress_proxy_running(client)
             except Exception:
-                # No Docker generation exists yet. Do not strand a browser
-                # authority lease when the Git pre-create fence refuses.
+                # No container create attempted. Release the exact empty lease.
                 if thread_scope is not None:
                     with authority.fence(threads_root, thread_id) as state:
                         state.clear(owner)
@@ -873,13 +854,14 @@ class SandboxManager:
                 environment=sandbox_env,
                 **browser_options,
             )
-            if thread_scope is not None:
-                with authority.fence(threads_root, thread_id) as state:
-                    state.add_generation(owner, container.id)
-                cls._generation_owners[container.id] = (threads_root, thread_id, owner)
-            logger.info("Started sandbox container %s for %s", container.id[:12], work_dir)
+            # Keep the exact ID available for cleanup even if journaling fails.
             cls._containers[work_dir] = container
             try:
+                if thread_scope is not None:
+                    cls._generation_owners[container.id] = (threads_root, thread_id, owner)
+                    with authority.fence(threads_root, thread_id) as state:
+                        state.add_generation(owner, container.id)
+                logger.info("Started sandbox container %s for %s", container.id[:12], work_dir)
                 if timed_execution:
                     from assist.sandbox_expiry import arm
                     arm(container.id, thread_id=thread_id, threads_root=threads_root)
@@ -887,12 +869,20 @@ class SandboxManager:
                     client, container, work_dir,
                     kind=("hermes" if hermes_control_dir is not None else
                           "sandbox" if include_egress_approvals else "pi"))
+                from assist.sandbox import DockerSandboxBackend
+                return DockerSandboxBackend(
+                    container, native_agent_dir=agent_dir is not None)
             except Exception:
-                cls.cleanup(work_dir, container)
+                try:
+                    cls.cleanup(work_dir, container)
+                except Exception as error:
+                    if not timed_execution or hermes_control_dir is not None:
+                        raise
+                    # A pending Deep backend has no container yet. Hand its
+                    # finalizer the original object, never a later registration.
+                    from assist.sandbox_startup import SandboxStartupError
+                    raise SandboxStartupError(generation=container) from error
                 raise
-            from assist.sandbox import DockerSandboxBackend
-            return DockerSandboxBackend(
-                container, native_agent_dir=agent_dir is not None)
         except DockerException as e:
             logger.warning("Docker sandbox unavailable: %s", e)
             return None
@@ -903,13 +893,17 @@ class SandboxManager:
                             before_start=None, browser_capable: bool = False,
                             thread_scope: tuple[str, str] | None = None,
                             owner_run_id: str | None = None):
-        """Return execution with ordinary egress, restricted for managed web work."""
-        return cls._get_sandbox_backend(
+        """Managed web execution never falls back to a host filesystem."""
+        backend = cls._get_sandbox_backend(
             work_dir, tz, agent_dir,
             include_assist_env=thread_scope is None,
             include_egress_approvals=True, before_start=before_start,
             browser_capable=browser_capable,
             thread_scope=thread_scope, owner_run_id=owner_run_id)
+        if backend is None and thread_scope is not None:
+            from assist.sandbox_startup import SandboxStartupError
+            raise SandboxStartupError()
+        return backend
 
     @classmethod
     def get_hermes_sandbox_backend(cls, work_dir: str, *, agent_dir: str,

@@ -300,7 +300,7 @@ def _get_domain_manager(tid: str, domain: str | None = None) -> DomainManager | 
 def _get_sandbox_backend(tid: str, tz: str | None = None, *,
                          browser_capable: bool = False,
                          owner_run_id: str | None = None, before_start=None):
-    """Get sandbox backend for a thread, or None if Docker is unavailable.
+    """Get the managed sandbox backend or fail closed if Docker is unavailable.
 
     ``tz`` is the per-turn context-rider timezone, so this turn's sandbox ``date``
     runs in the user's local time (else the host/server zone).
@@ -311,7 +311,7 @@ def _get_sandbox_backend(tid: str, tz: str | None = None, *,
     Git reconciliation is owned by the queued writer, not sandbox construction;
     resumed slices must not fast-forward their in-flight worktree. Scoped
     sandbox authority records managed generations before Docker creation.
-    ``before_start`` remains an optional legacy caller callback.
+    ``before_start`` runs after admission and before egress and Docker setup.
     """
     work_dir = MANAGER.thread_default_working_dir(tid)
     return SandboxManager.get_sandbox_backend(

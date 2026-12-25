@@ -26,6 +26,7 @@ import time
 import urllib.parse
 from manage.web.approval_tokens import review_token
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 
@@ -81,8 +82,9 @@ from assist.gmail import GMAIL_INTERRUPT_ON, GmailError, gmail_action_preview
 from assist.events.email import EMAIL_REVIEW_IDENTITY_KEY, email_identity, valid_email_content
 from assist.schedule.scheduler import Scheduler
 from manage.web.drain import DrainClosed, RUN_GATE
-from assist.sandbox import SandboxContainerLostError
+from assist.sandbox import DockerSandboxBackend, SandboxContainerLostError
 from assist.sandbox_manager import SandboxManager
+from assist.sandbox_startup import PromptFiles, SandboxStartupError, StartingSandbox
 from assist.browser.manager import BrowserManager, BrowserSession, BrowserUserRequest, BrowserUnavailable, browser_tools
 from assist.browser import authority as browser_authority
 from assist.egress.client_map import browser_records, configured_directory
@@ -102,7 +104,7 @@ from assist.thread_manager import InvalidThreadId
 from assist.thread_engine import ThreadEngineError, read_thread_engine
 from assist.pi_conversation import PiConversationError, PiConversationStore
 from assist.pi_trace import PiTraceError, PiTraceStore
-from assist.thread_queue import (THREAD_QUEUE, QueueWaitTimeout,
+from assist.thread_queue import (THREAD_QUEUE, QueueWaitTimeout, _Handle,
                                  ThreadHoldExpired, ThreadPauseRequested,
                                  active_handle)
 from assist.hermes_runtime import HermesRuntimeError, HermesRuntimeManager
@@ -3692,6 +3694,58 @@ def _browser_user_request(run: Run | None, run_history: list[Run]) -> BrowserUse
         source.id, source.work_id, source.text, source.admission_sequence)
 
 
+def _start_turn_sandbox(
+    session: BrowserSession, timezone: str | None, browser_capable: bool,
+    lifecycle: GitLifecycle, handle: _Handle,
+) -> StartingSandbox | DockerSandboxBackend | None:
+    """Overlap Docker with graph work only after prior-writer and Run admission."""
+    admitted = threading.Event()
+    prompt_files = None
+
+    def before_start() -> None:
+        nonlocal prompt_files
+        if lifecycle.model_starting is not None:
+            lifecycle.model_starting()
+        try:
+            prompt_files = PromptFiles(
+                session.work_dir, MANAGER.thread_agent_dir(session.thread_id))
+        except (OSError, ValueError):
+            prompt_files = None  # Read unusual inputs through Docker after startup.
+        admitted.set()
+
+    def start() -> DockerSandboxBackend | None:
+        try:
+            return create_and_register()
+        except (GitSyncError, SandboxStartupError):
+            raise
+        except Exception as exc:
+            if not admitted.is_set() and isinstance(exc, BrowserUnavailable):
+                raise
+            raise SandboxStartupError() from exc
+
+    def create_and_register() -> DockerSandboxBackend | None:
+        backend = _get_sandbox_backend(
+            session.thread_id, tz=timezone, browser_capable=browser_capable,
+            owner_run_id=session.run_id, before_start=before_start)
+        lifecycle.require_sandbox(backend)
+        if backend is not None:
+            session.sandbox_backend = backend
+            session.sandbox_generation = backend.container.id
+            if handle.expired:
+                raise RuntimeError("Turn expired during sandbox startup")
+            BrowserManager.register(session)
+        return backend
+
+    worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="turn-sandbox")
+    ready = worker.submit(start)
+    worker.shutdown(wait=False)
+    ready.add_done_callback(lambda _: admitted.set())
+    admitted.wait()
+    if prompt_files is None:
+        return ready.result()
+    return StartingSandbox(ready, prompt_files)
+
+
 def _quiet_ready(run: Run | None) -> bool:
     """Return a durable quiet choice for this work, failing toward new."""
     if run is None:
@@ -4045,6 +4099,17 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                 try:
                     if browser_session is not None:
                         sandbox = browser_session.sandbox_backend
+                    elif _run is not None and not sender and assistant_id == "general-agent":
+                        browser_session = BrowserSession(
+                            tid, _run.id, MANAGER.thread_default_working_dir(tid),
+                            MANAGER.root_dir, user_request, work_id=_run.work_id,
+                            run_service=_runs())
+                        browser_session.on_control_end = lambda: _release_browser_waiters(browser_session)
+                        sandbox = _start_turn_sandbox(
+                            browser_session, rider.tz if rider else None,
+                            browser_capable, git_lifecycle, queue_handle)
+                        if sandbox is None:
+                            browser_session = None
                     else:
                         sandbox = _get_sandbox_backend(
                             tid, tz=rider.tz if rider else None,
@@ -4052,31 +4117,21 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                             owner_run_id=_run.id if _run is not None else None,
                             **({"before_start": git_lifecycle.model_starting}
                                if git_lifecycle.bound else {}))
-
-                    sandbox_generation = sandbox.container if sandbox else None
+                    if not isinstance(sandbox, StartingSandbox):
+                        sandbox_generation = sandbox.container if sandbox else None
                     git_lifecycle.require_sandbox(sandbox)
-                except Exception:
-                    sandbox_generation = SandboxManager.current_container(
-                        MANAGER.thread_default_working_dir(tid))
+                except Exception as error:
+                    if isinstance(error, SandboxStartupError) and error.generation is not None:
+                        sandbox_generation = error.generation
+                    else:
+                        sandbox_generation = SandboxManager.current_container(
+                            MANAGER.thread_default_working_dir(tid))
                     raise
                 try:
-                    # Bind the browser to this logical work's direct user event; ordinary
-                    # egress policy and grants decide which origins are reachable.
                     extra_browser_tools = ()
-                    if (browser_session is None and sandbox is not None
-                            and _run is not None and not sender
-                            and assistant_id == "general-agent"):
-                        browser_session = BrowserSession(
-                            tid, _run.id if _run is not None else event_id or "legacy",
-                            MANAGER.thread_default_working_dir(tid), MANAGER.root_dir,
-                            user_request, work_id=_run.work_id if _run else None,
-                            sandbox_generation=sandbox_generation.id,
-                            sandbox_backend=sandbox,
-                            run_service=_runs())
-                        BrowserManager.register(browser_session)
-                        browser_session.on_control_end = lambda: _release_browser_waiters(browser_session)
                     if browser_session is not None and browser_capable:
-                        extra_browser_tools = tuple(browser_tools(browser_session))
+                        wait = sandbox.wait if isinstance(sandbox, StartingSandbox) else None
+                        extra_browser_tools = tuple(browser_tools(browser_session, wait))
                     # on_queue_state=None: the outer acquire above already
                     # owns the callback; the inner acquire is the reentrant
                     # no-op fast path (no state callback fires from it).
@@ -4225,6 +4280,8 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                     _bind_task_report(tid, task_message or pending_text or text,
                                       MANAGER.thread_default_working_dir(tid), sandbox)
             except ThreadPauseRequested:
+                if isinstance(sandbox, StartingSandbox):
+                    sandbox.ready.result()
                 keep_browser = browser_session is not None and not browser_session.closed
                 if keep_browser:
                     try:
@@ -4241,6 +4298,16 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                 # retains tracked generations for shutdown proof and leaves
                 # bound Git workspaces fenced against later admission.
                 try:
+                    if isinstance(sandbox, StartingSandbox):
+                        # Join before releasing ownership, even on model errors,
+                        # cancellation or a turn that never needed the container.
+                        try:
+                            sandbox_generation = sandbox.ready.result().container
+                        except SandboxStartupError as error:
+                            sandbox_generation = error.generation
+                            if browser_session.sandbox_backend is not None:
+                                sandbox_generation = browser_session.sandbox_backend.container
+                            raise
                     if not keep_browser:
                         BrowserManager.cleanup(tid, browser_session)
                 finally:
@@ -4721,8 +4788,8 @@ async def create_thread(domain: str | None = Form(None), engine: str = Form("dee
                                MANAGER.thread_default_working_dir(tid))
         await run_in_threadpool(publish_initial_branch, MANAGER.thread_dir(tid),
                                MANAGER.thread_default_working_dir(tid))
-    elif selected_engine in {"pi", "hermes"}:
-        await run_in_threadpool(_create_empty_pi_workspace, tid)
+    else:
+        await run_in_threadpool(_create_empty_workspace, tid)
     return RedirectResponse(url=f"/thread/{tid}", status_code=303)
 
 
@@ -4772,8 +4839,8 @@ def create_thread_with_message_core(
         tid = MANAGER.reserve_visible(selected_engine, thread_id)
         if selected:
             bind_git(MANAGER.thread_dir(tid), selected)
-        if selected_engine in {"pi", "hermes"} and selected is None:
-            _create_empty_pi_workspace(tid)
+        else:
+            _create_empty_workspace(tid)
         if selected_engine == "pi":
             _ensure_pi_description(tid, text)
         elif selected_engine == "hermes":
@@ -4791,8 +4858,8 @@ def create_thread_with_message_core(
         return tid, run.id, selected
 
 
-def _create_empty_pi_workspace(tid: str) -> None:
-    """Create Pi's ordinary empty host workspace without recreating a deleted thread."""
+def _create_empty_workspace(tid: str) -> None:
+    """Create the non-Git workspace without recreating a deleted thread."""
     workspace = os.path.join(
         MANAGER.thread_dir(tid), MANAGER.DEFAULT_THREAD_WORKING_DIRECTORY)
     try:
