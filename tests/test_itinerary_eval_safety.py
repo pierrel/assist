@@ -210,3 +210,16 @@ def test_r5_extra_booking_checklist_cell_fails_full_oracle(case):
                         "| Thursday dinner | Cedar Room; not booked | reservation confirmed |")
     with pytest.raises(AssertionError):
         _assert_itinerary(before,after,case,"Updated the itinerary: Cedar Room is Thursday dinner.")
+
+
+def test_trace_counts_both_warning_stages_and_retains_unwarned_control(tmp_path):
+    import json
+    from langchain_core.messages import SystemMessage
+    from assist.middleware.execution_limit import LIMIT_WARNING, WRAP_UP_WARNING
+    from edd.eval.test_itinerary_edit_completion import Trace
+    path=tmp_path/"trace.jsonl"; trace=Trace(path)
+    for text in (LIMIT_WARNING, WRAP_UP_WARNING, "Ordinary un-warned system context."):
+        trace.on_chat_model_start({}, [[SystemMessage(content=text)]])
+    assert trace.requests==3
+    assert trace.warned_requests==2
+    assert [json.loads(line)["warned"] for line in path.read_text().splitlines()]==[True,True,False]

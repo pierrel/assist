@@ -25,7 +25,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from assist.agent import create_agent
-from assist.middleware.execution_limit import EXECUTION_STEP_LIMIT, LIMIT_WARNING
+from assist.middleware.execution_limit import EXECUTION_STEP_LIMIT, LIMIT_WARNING, WRAP_UP_WARNING
 from assist.model_manager import select_assistant_model
 from assist.sandbox import DockerSandboxBackend
 
@@ -181,7 +181,8 @@ class Trace(BaseCallbackHandler):
         names = {item.get("function", {}).get("name") for item in tools}
         assert not names.intersection({"request_egress", "remove_allowed_host", "send_email", "send_reply"}), names
         self.requests += 1
-        warned = any(LIMIT_WARNING in str(m.content) for row in messages for m in row)
+        warned = any(warning in str(m.content) for row in messages for m in row
+                     for warning in (LIMIT_WARNING, WRAP_UP_WARNING))
         self.warned_requests += int(warned)
         self.event("model_input", warned=warned, messages=[
             [m.model_dump(mode="json") for m in row] for row in messages])
