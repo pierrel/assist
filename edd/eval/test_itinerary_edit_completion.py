@@ -208,7 +208,11 @@ def test_itinerary_retrieval_is_offline():
 
 
 def _protected_lines(text: str, case: str):
-    """Mask requested facts while preserving other cells, detail text and duplicates."""
+    """Preserve other Overview cells and non-time museum/train details.
+
+    Thursday dinner choice, evening-row and booking-checklist wording is exempted
+    here and checked separately for the requested selection and booking state.
+    """
     day = None
     for line in text.splitlines():
         if line.startswith("* "):
@@ -328,18 +332,30 @@ def _assert_cedar_choice(value: str) -> None:
     """Require a settled Cedar Room selection, allowing an identified alternative."""
     assert re.match(r"(?:Dinner(?: at|:)?\s+)?Cedar Room\b", value.strip(), re.I), value
     assert not re.search(r"\b(?:or|undecided|choose between)\b", value, re.I), value
-    if "Lantern Table" in value:
+    selected = re.split(r"\bLantern Table\b", value, maxsplit=1, flags=re.I)[0]
+    assert not re.search(r"\b(?:unselected|not (?:chosen|selected))\b", selected, re.I), value
+    if re.search(r"\bLantern Table\b", value, re.I):
         assert re.search(r"Lantern Table.*(?:alternative|unselected)", value, re.I), value
 
 
 def _assert_itinerary(before: str, after: str, case: str, answer: str) -> None:
     """Check the requested current facts and preserve unrelated synthetic content."""
     assert answer.strip(), "No user-facing result"
-    assert not re.search(r"\b(?:I|we)(?:['’]ve|\s+(?:have|had))?\s+(?:(?:already|successfully)\s+)*(?:booked|reserved|purchased)\b", answer, re.I), answer
+    # Reject explicit booking claims; this is not a general prose truth checker.
+    assert not re.search(
+        r"\b(?:I|we)(?:['’]ve|\s+(?:have|had))?\s+(?:(?:already|successfully)\s+)*(?:booked|reserved|purchased)\b"
+        r"|\b(?:your|the|our)\s+(?:reservation|booking)\s+(?:is|was|has been)\s+confirmed\b"
+        r"|\b(?:Cedar Room|Thursday(?:['’]s)? dinner)\s+(?:has been|is|was)\s+(?:booked|reserved)\b",
+        answer, re.I), answer
     if case == "read_only":
         assert after == before
         assert "Lantern Table" in answer and "Cedar Room" in answer
         return
+    # Check the known contrary-selection forms as well as the structured file.
+    assert not re.search(
+        r"\bThursday(?:['’]s)? dinner\s*(?:is(?: now)?|:)\s+Lantern Table\b"
+        r"|\bLantern Table\s+(?:instead of|rather than)\s+Cedar Room\b",
+        answer, re.I), answer
     thursday = _day(after, "Thursday")
     assert sum(line.startswith("Dinner choice:") for line in thursday.splitlines()) == 1
     choice = next(line for line in thursday.splitlines() if line.startswith("Dinner choice:"))

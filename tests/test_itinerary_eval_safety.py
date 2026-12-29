@@ -85,3 +85,30 @@ def test_r2_counterexamples_are_rejected_by_full_oracle(case,change):
 ])
 def test_r2_healthy_replies_pass_full_oracle(case,answer):
     before,after=corrected_for(case);_assert_itinerary(before,after,case,answer)
+
+
+@pytest.mark.parametrize('case',['dinner','corrections'])
+@pytest.mark.parametrize('change',['unselected','contrary-reply','confirmed-reservation','passive-booking'])
+def test_r3_counterexamples_are_rejected_by_full_oracle(case,change):
+    before,after=corrected_for(case)
+    answer='Updated the itinerary: Cedar Room is Thursday dinner.'
+    if change=='unselected':after=after.replace('Dinner choice: Cedar Room.','Dinner choice: Cedar Room (unselected).')
+    elif change=='contrary-reply':answer='Updated the itinerary: Thursday dinner is Lantern Table instead of Cedar Room.'
+    elif change=='confirmed-reservation':answer+=' Your reservation is confirmed.'
+    else:answer+=' Cedar Room has been booked for Thursday.'
+    with pytest.raises(AssertionError):_assert_itinerary(before,after,case,answer)
+
+
+@pytest.mark.parametrize('case',['dinner','corrections'])
+@pytest.mark.parametrize('tail',[
+    'No reservation was made.',
+    'You still need to book it.',
+    'Cedar Room has not been booked.',
+    'The reservation is not confirmed.',
+    'Lantern Table was the alternative; Cedar Room is chosen. Nothing is booked.',
+    'Cedar Room is chosen rather than Lantern Table.',
+])
+def test_r3_healthy_unbooked_alternative_and_plan_language(case,tail):
+    before,after=corrected_for(case)
+    after=after.replace('Dinner choice: Cedar Room.','Dinner choice: Cedar Room (selected; Lantern Table remains the unselected alternative).')
+    _assert_itinerary(before,after,case,'Updated the itinerary: Cedar Room is Thursday dinner. '+tail)
