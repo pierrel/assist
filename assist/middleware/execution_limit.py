@@ -62,6 +62,7 @@ class ExecutionLimitMiddleware(AgentMiddleware):
         model = request.model.model_copy(update={
             "tags": [*(request.model.tags or []), TAG_NOSTREAM],
             "disable_streaming": True,
+            "streaming": False,
         })
         response = handler(request.override(
             system_message=system, model=model, tools=[], tool_choice="none",

@@ -411,7 +411,7 @@ def test_actual_client_sends_no_schemas_and_ephemeral_final_cue_without_streamin
 
     with httpx.Client(transport=httpx.MockTransport(provider)) as client:
         model = ChatOpenAI(model="synthetic", api_key="EMPTY", base_url="http://fixture.invalid/v1",
-                           http_client=client, max_retries=0)
+                           http_client=client, max_retries=0, streaming=True)
         graph = create_agent(model, tools=[inspect_item], middleware=[ExecutionLimitMiddleware()],
                              checkpointer=InMemorySaver())
         chat = Thread(str(tmp_path), agent=graph, model=model, thread_id="client-final")
@@ -419,6 +419,7 @@ def test_actual_client_sends_no_schemas_and_ephemeral_final_cue_without_streamin
         observed = []
         reply = chat.observe_message("Inspect the unresolved items.", observed.append)
     assert len(payloads) == 1 and "tools" not in payloads[0] and not payloads[0]["stream"]
+    assert model.streaming is True
     assert payloads[0]["messages"][-1] == {"role": "user", "content": LIMIT_WARNING}
     assert "<tool_call" not in "".join(observed) and "".join(observed) == reply
     assert "can't confirm" in reply
