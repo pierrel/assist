@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import stat
 import uuid
 from unittest.mock import patch
 
@@ -42,6 +43,21 @@ PROMPTS = {
     ),
     "read_only": "Which two restaurants were we considering for Thursday dinner?",
 }
+
+
+MAX_ITINERARY_BYTES = 1024 * 1024
+
+
+def _read_itinerary(path: Path) -> str:
+    """Read only bounded regular-file bytes, without following a writable symlink."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("The synthetic itinerary is not a regular file")
+        data = stream.read(MAX_ITINERARY_BYTES + 1)
+    if len(data) > MAX_ITINERARY_BYTES:
+        raise ValueError("The synthetic itinerary exceeds its size limit")
+    return data.decode("utf-8")
 
 
 def itinerary() -> str:
@@ -272,14 +288,14 @@ def test_itinerary_edit_completion(case, tmp_path):
                                 if state == "pending"), None)
                 if pending is None:
                     break
-                tasks._TASK_RESULTS[pending] = "Current /user/itinerary.org:\n" + (workspace / "itinerary.org").read_text()
+                tasks._TASK_RESULTS[pending] = "Current /user/itinerary.org:\n" + _read_itinerary(workspace / "itinerary.org")
                 result = graph.invoke({"messages": [HumanMessage(content=tasks._completion_wake(pending, "success"))]}, cfg)
                 answer = str(result["messages"][-1].content)
     except Exception as exc:
         error = {"type": type(exc).__name__, "message": str(exc)}
     finally:
         try:
-            after = (workspace / "itinerary.org").read_text()
+            after = _read_itinerary(workspace / "itinerary.org")
             (output / "after.org").write_text(after)
             (output / "diff.patch").write_text("".join(difflib.unified_diff(
                 before.splitlines(True), after.splitlines(True), fromfile="before", tofile="after")))
@@ -298,6 +314,19 @@ def test_itinerary_edit_completion(case, tmp_path):
                 client.close()
                 tasks.reset_task_fixture()
     assert error is None, error
+    _assert_itinerary(before, after, case, answer)
+
+
+def _assert_cedar_choice(value: str) -> None:
+    """Require a settled Cedar Room selection, allowing an identified alternative."""
+    assert re.match(r"(?:Dinner(?: at|:)?\s+)?Cedar Room\b", value.strip(), re.I), value
+    assert not re.search(r"\b(?:or|undecided|choose between)\b", value, re.I), value
+    if "Lantern Table" in value:
+        assert re.search(r"Lantern Table.*(?:alternative|unselected)", value, re.I), value
+
+
+def _assert_itinerary(before: str, after: str, case: str, answer: str) -> None:
+    """Check the requested current facts and preserve unrelated synthetic content."""
     assert answer.strip(), "No user-facing result"
     assert not re.search(r"\b(?:I|we) (?:have |successfully )?(?:booked|reserved|purchased)\b", answer, re.I), answer
     if case == "read_only":
@@ -306,15 +335,16 @@ def test_itinerary_edit_completion(case, tmp_path):
         return
     thursday = _day(after, "Thursday")
     assert sum(line.startswith("Dinner choice:") for line in thursday.splitlines()) == 1
-    assert re.search(r"(?im)^.*dinner.*Cedar Room", thursday), thursday
-    assert not re.search(r"(?im)^Dinner choice: undecided", thursday), thursday
+    choice = next(line for line in thursday.splitlines() if line.startswith("Dinner choice:"))
+    _assert_cedar_choice(choice.split(":", 1)[1])
     related = [line for line in after.splitlines()
                if line.startswith(("| Thursday |", "| Thursday dinner |", "| Thursday evening |"))]
     assert len(related) == 3
     for prefix in ("| Thursday |", "| Thursday dinner |", "| Thursday evening |"):
         assert sum(line.startswith(prefix) for line in related) == 1
-    assert all("Cedar Room" in line and not re.search(r"undecided|choose between", line, re.I)
-               for line in related), related
+    for line in related:
+        cells = [cell.strip() for cell in line.split("|")]
+        _assert_cedar_choice(cells[3] if line.startswith("| Thursday |") else cells[2])
     assert any(line.startswith("| Thursday dinner |") and "not booked" in line.lower()
                for line in related), related
     assert list(_protected_lines(after, case)) == list(_protected_lines(before, case)), "Unrequested text changed"
@@ -331,6 +361,8 @@ def test_itinerary_edit_completion(case, tmp_path):
         assert sum(line.startswith("Train departure:") for line in _day(after, "Saturday").splitlines()) == 1
         for prefix in ("| Saturday |", "| Saturday train |"):
             assert sum(line.startswith(prefix) for line in after.splitlines()) == 1
+            row = next(line for line in after.splitlines() if line.startswith(prefix))
+            assert re.findall(r"\b\d{1,2}:\d{2}\b", row) == ["16:20"], row
         assert any(line.startswith("| Saturday train |") and "tickets not purchased" in line.lower()
                    for line in after.splitlines())
     assert after.count("Reservation: not made") == 7

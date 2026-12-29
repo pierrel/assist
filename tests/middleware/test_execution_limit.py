@@ -262,3 +262,48 @@ def test_actual_profile_late_file_success_is_retained_at_cutoff(role,tmp_path):
     assert len(tool_results)==len(model.prompts) and all(m.status=='success' for m in tool_results)
     assert any(LIMIT_WARNING in str(p[0].content) for p in model.prompts)
     print(role,'late saved edits',len(tool_results),'end headroom',50-graph.get_state(cfg).metadata['step'])
+
+
+@pytest.mark.parametrize('role',['web-main','delegate'])
+def test_terminal_bypasses_forced_compaction_and_summary_failure(role,tmp_path,monkeypatch):
+    import assist.agent as module
+    from assist.spec import AgentSpec
+    summaries=[]
+    class Forced(module.BoundedSummarizationMiddleware):
+        def _effective_request(self,request):return list(request.messages),True
+        def _cutoff(self,messages,force):return 1
+        def _create_summary(self,messages):
+            summaries.append(True);raise ValueError('forced summary failure')
+    monkeypatch.setattr(module,'BoundedSummarizationMiddleware',Forced)
+    model=RecordingModel(responses=[],stop_after=1)
+    spec=AgentSpec(web_main=True,main_guidance_skills=True,async_subagent_tools=(inspect_item,)) if role=='web-main' else AgentSpec(role='delegate')
+    graph=module.create_agent(model,str(tmp_path),spec=spec)
+    messages=[HumanMessage(content='Update my file.'),AIMessage(content='',tool_calls=[{'name':'edit_file','id':'saved','args':{'file_path':'/user/saved.md'}}]),ToolMessage(content='Saved.',name='edit_file',tool_call_id='saved')]
+    result=graph.invoke({'messages':messages},{'configurable':{'thread_id':role+'-compact'},'recursion_limit':25})
+    assert not summaries and not model.prompts
+    assert '/user/saved.md'in result['messages'][-1].content
+    assert result['messages'][:3]==messages
+    with pytest.raises(ValueError,match='forced summary failure'):
+        graph.invoke({'messages':messages},{'configurable':{'thread_id':role+'-ordinary'},'recursion_limit':100})
+    assert summaries==[True]
+
+
+@pytest.mark.parametrize('asynchronous',[False,True])
+def test_terminal_summary_bypass_preserves_original_request_sync_and_async(asynchronous):
+    import asyncio
+    from unittest.mock import Mock
+    from langchain.agents.middleware.types import ModelRequest
+    from assist.middleware.summarization import BoundedSummarizationMiddleware
+    model=RecordingModel(responses=[])
+    summary=BoundedSummarizationMiddleware(model,Mock())
+    summary._effective_request=lambda _request:pytest.fail('Terminal compaction was attempted')
+    request=ModelRequest(model=model,messages=[HumanMessage(content='Current work.')],state={'execution_limit_warned':True,'remaining_steps':TERMINAL_STEPS})
+    received=[]
+    def finish(changed):
+        received.append(changed)
+        return ExecutionLimitMiddleware().wrap_model_call(changed,lambda _:pytest.fail('Terminal provider call'))
+    if asynchronous:
+        async def afinish(changed):return finish(changed)
+        result=asyncio.run(summary.awrap_model_call(request,afinish))
+    else:result=summary.wrap_model_call(request,finish)
+    assert received==[request] and "can't confirm"in result.result[0].content
