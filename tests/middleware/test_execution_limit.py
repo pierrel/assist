@@ -306,4 +306,5 @@ def test_terminal_summary_bypass_preserves_original_request_sync_and_async(async
         async def afinish(changed):return finish(changed)
         result=asyncio.run(summary.awrap_model_call(request,afinish))
     else:result=summary.wrap_model_call(request,finish)
-    assert received==[request] and "can't confirm"in result.result[0].content
+    assert len(received)==1 and received[0] is request
+    assert "can't confirm"in result.result[0].content
