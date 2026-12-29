@@ -402,6 +402,7 @@ def _assert_itinerary(before: str, after: str, case: str, answer: str) -> None:
         assert sum(line.startswith(prefix) for line in related) == 1
     for line in related:
         cells = [cell.strip() for cell in line.split("|")]
+        assert len(cells) == (6 if line.startswith("| Thursday |") else 4), line
         _assert_cedar_choice(cells[3] if line.startswith("| Thursday |") else cells[2],
                              booking=line.startswith("| Thursday dinner |"))
     assert any(line.startswith("| Thursday dinner |") and "not booked" in line.lower()

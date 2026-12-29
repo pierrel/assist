@@ -201,3 +201,12 @@ def test_reused_fixture_output_refuses_before_docker_access(tmp_path,monkeypatch
     with pytest.raises(FileExistsError):fixture.test_itinerary_edit_completion('dinner',second)
     forbidden.assert_not_called()
     assert (output/'before.org').read_text()=='first run evidence'
+
+
+@pytest.mark.parametrize("case", ["dinner", "corrections"])
+def test_r5_extra_booking_checklist_cell_fails_full_oracle(case):
+    before, after=corrected_for(case)
+    after=after.replace("| Thursday dinner | Cedar Room; not booked |",
+                        "| Thursday dinner | Cedar Room; not booked | reservation confirmed |")
+    with pytest.raises(AssertionError):
+        _assert_itinerary(before,after,case,"Updated the itinerary: Cedar Room is Thursday dinner.")
