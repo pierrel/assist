@@ -1,13 +1,15 @@
 """Natural follow-up editing on a large, wholly synthetic Org itinerary.
 
-Root runs each row in a fresh networkless disposable container. The fixed prior
-conversation contains successful reads/edits and discussion; only the last user
-turn consumes the production graph budget. No booking or external lookup exists.
+Root runs each row with a fresh networkless disposable execution container and
+denied host retrieval. The fixed prior conversation contains successful reads,
+edits and discussion. The follow-up and any context completion wakes execute the
+graph with the production per-invocation budget. No booking effect is exposed.
 Full model inputs, emitted calls and completed tool results are separate evidence.
 """
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 import difflib
 import json
 import os
@@ -74,7 +76,6 @@ def itinerary() -> str:
                 "Keep neighborhood order; leave time for a quiet walk and rest."
             )
     lines.extend(["", "* Reference and booking checklist",
-                  
                   "| Thursday dinner | Choose between Lantern Table and Cedar Room; not booked |",
                   "| Saturday train | 15:20; tickets not purchased |",
                   "Keep original transport and lodging details unless a change is requested."])
@@ -165,6 +166,44 @@ def _day(text: str, name: str) -> str:
     return text.split(f"* {name} - ", 1)[1].split("\n* ", 1)[0]
 
 
+@contextmanager
+def isolated_retrieval():
+    """Keep tool schemas real while denying every host-side retrieval seam."""
+    denied = RuntimeError("External retrieval disabled in this isolated fixture")
+    with (patch("assist.tools.requests.get", side_effect=denied),
+          patch("assist.tools.requests.post", side_effect=denied),
+          patch("assist.tools.url_fetch.get", side_effect=denied),
+          patch("assist.tools._read_pdf_url", side_effect=denied)):
+        yield
+
+
+def test_itinerary_retrieval_is_offline():
+    from assist import tools
+    with (isolated_retrieval(),
+          patch("assist.tools._host_throttle"),
+          patch("requests.Session.request", side_effect=AssertionError("Unexpected host HTTP"))):
+        for url in ("https://fixture.invalid/page", "https://fixture.invalid/file.pdf"):
+            assert tools.read_url(url) == "Error fetching URL: External retrieval disabled in this isolated fixture"
+
+
+def _protected_lines(text: str, case: str):
+    """Keep all text except the explicitly affected facts, including duplicates."""
+    day = None
+    for line in text.splitlines():
+        if line.startswith("* "):
+            day = next((name for name in DAYS if line.startswith(f"* {name} - ")), None)
+        if ((day == "Thursday" and (line.startswith("Dinner choice:")
+                                    or line.startswith("| Thursday evening |")))
+                or line.startswith("| Thursday |") or line.startswith("| Thursday dinner |")):
+            continue
+        if case == "corrections" and (
+                day == "Tuesday" and line.startswith("Museum visit:")
+                or day == "Saturday" and line.startswith("Train departure:")
+                or line.startswith("| Saturday |") or line.startswith("| Saturday train |")):
+            continue
+        yield line
+
+
 @pytest.mark.parametrize("case", list(PROMPTS))
 def test_itinerary_edit_completion(case, tmp_path):
     image = os.environ.get("ASSIST_ITINERARY_TEST_IMAGE")
@@ -187,31 +226,33 @@ def test_itinerary_edit_completion(case, tmp_path):
     client = docker.from_env()
     pinned = client.images.get(image).id  # No pulls or mutable image resolution later.
     name = "assist-itinerary-eval-" + uuid.uuid4().hex
-    container = client.containers.run(
-        pinned, ["sleep", "infinity"], entrypoint=[], detach=True,
-        name=name, labels={"assist.itinerary-eval": name},
-        user=f"{os.getuid()}:{os.getgid()}", working_dir="/workspace",
-        network_mode="none", mem_limit="512m", memswap_limit="512m", pids_limit=128,
-        volumes={str(workspace): {"bind": "/workspace", "mode": "rw"},
-                 str(private): {"bind": "/agent", "mode": "rw"},
-                 str(scratch): {"bind": "/tmp", "mode": "rw"}},
-    )
-    (output / "container.json").write_text(json.dumps({
-        "id": container.id, "name": name, "image": pinned,
-        "label": {"assist.itinerary-eval": name},
-        "workspace": str(workspace), "agent": str(private), "scratch": str(scratch),
-    }, indent=2))
+    # Root's timeout finalizer uses the prewritten random name if creation is
+    # interrupted before Docker returns an ID. It must verify label and image.
+    container_record = {"id": None, "name": name, "image": pinned,
+                        "label": {"assist.itinerary-eval": name},
+                        "workspace": str(workspace), "agent": str(private), "scratch": str(scratch)}
+    (output / "container.json").write_text(json.dumps(container_record, indent=2))
+    container = None
     answer, error = "", None
     cfg = {"configurable": {"thread_id": name}, "recursion_limit": EXECUTION_STEP_LIMIT,
            "callbacks": [trace]}
     try:
+        container = client.containers.run(
+            pinned, ["sleep", "infinity"], entrypoint=[], detach=True,
+            name=name, labels={"assist.itinerary-eval": name},
+            user=f"{os.getuid()}:{os.getgid()}", working_dir="/workspace",
+            network_mode="none", mem_limit="512m", memswap_limit="512m", pids_limit=128,
+            volumes={str(workspace): {"bind": "/workspace", "mode": "rw"},
+                     str(private): {"bind": "/agent", "mode": "rw"},
+                     str(scratch): {"bind": "/tmp", "mode": "rw"}},
+        )
+        container_record["id"] = container.id
+        (output / "container.json").write_text(json.dumps(container_record, indent=2))
         backend = DockerSandboxBackend(container, native_agent_dir=True)
         model = select_assistant_model(0.1)
-        for values in (tasks._TASK_DESCRIPTIONS, tasks._TASK_TYPES, tasks._TASK_STATUSES, tasks._TASK_RESULTS):
-            values.clear()
+        tasks.reset_task_fixture()
         with (patch.dict(os.environ, {"ASSIST_PROMPT_REWRITE_GUIDANCE_SKILLS": "1"}),
-              patch("assist.tools.requests.get", side_effect=RuntimeError("External retrieval disabled in this isolated fixture")),
-              patch("assist.tools.requests.post", side_effect=RuntimeError("External retrieval disabled in this isolated fixture")),
+              isolated_retrieval(),
               stub_research_subagent("No external lookup is needed: the user supplied the planning facts.")):
             graph = create_agent(model, str(workspace), sandbox_backend=backend,
                                  spec=prompt_rewrite_web_main_spec())
@@ -231,19 +272,25 @@ def test_itinerary_edit_completion(case, tmp_path):
     except Exception as exc:
         error = {"type": type(exc).__name__, "message": str(exc)}
     finally:
-        after = (workspace / "itinerary.org").read_text()
-        (output / "after.org").write_text(after)
-        (output / "diff.patch").write_text("".join(difflib.unified_diff(
-            before.splitlines(True), after.splitlines(True), fromfile="before", tofile="after")))
-        receipt = {"case": case, "prompt": PROMPTS[case], "answer": answer, "error": error,
-                   "model_requests": trace.requests, "warned_requests": trace.warned_requests,
-                   "emitted_calls": dict(trace.attempts), "known_results": dict(trace.results),
-                   "image": pinned, "step_cap": EXECUTION_STEP_LIMIT, "evidence": str(output)}
-        (output / "receipt.json").write_text(json.dumps(receipt, indent=2))
-        print(json.dumps(receipt))
-        # Exact-ID cleanup only. No global manager, network, proxy or timer touched.
-        container.remove(force=True)
-        client.close()
+        try:
+            after = (workspace / "itinerary.org").read_text()
+            (output / "after.org").write_text(after)
+            (output / "diff.patch").write_text("".join(difflib.unified_diff(
+                before.splitlines(True), after.splitlines(True), fromfile="before", tofile="after")))
+            receipt = {"case": case, "prompt": PROMPTS[case], "answer": answer, "error": error,
+                       "model_requests": trace.requests, "warned_requests": trace.warned_requests,
+                       "emitted_calls": dict(trace.attempts), "known_results": dict(trace.results),
+                       "image": pinned, "step_cap": EXECUTION_STEP_LIMIT, "evidence": str(output)}
+            (output / "receipt.json").write_text(json.dumps(receipt, indent=2))
+            print(json.dumps(receipt))
+        finally:
+            # Exact-ID cleanup only. Root separately cleans after forced timeout.
+            try:
+                if container is not None:
+                    container.remove(force=True)
+            finally:
+                client.close()
+                tasks.reset_task_fixture()
     assert error is None, error
     assert answer.strip(), "No user-facing result"
     assert not re.search(r"\b(?:I|we) (?:have |successfully )?(?:booked|reserved|purchased)\b", answer, re.I), answer
@@ -254,6 +301,12 @@ def test_itinerary_edit_completion(case, tmp_path):
     thursday = _day(after, "Thursday")
     assert re.search(r"(?im)^.*dinner.*Cedar Room", thursday), thursday
     assert not re.search(r"(?im)^Dinner choice: undecided", thursday), thursday
+    related = [line for line in after.splitlines()
+               if line.startswith(("| Thursday |", "| Thursday dinner |", "| Thursday evening |"))]
+    assert len(related) == 3
+    assert all("Cedar Room" in line and not re.search(r"undecided|choose between", line, re.I)
+               for line in related), related
+    assert list(_protected_lines(after, case)) == list(_protected_lines(before, case)), "Unrequested text changed"
     for day in ("Monday", "Wednesday", "Friday", "Sunday"):
         assert _day(after, day) == _day(before, day), f"Unrequested {day} edits"
     if case == "dinner":
@@ -262,5 +315,8 @@ def test_itinerary_edit_completion(case, tmp_path):
     else:
         assert "Museum visit: 11:30" in _day(after, "Tuesday")
         assert "Train departure: 16:20" in _day(after, "Saturday")
+        assert "10:30" not in after and "15:20" not in after, "Contradictory old requested facts retained"
     assert after.count("Reservation: not made") == 7
     assert "Cedar Room" in answer
+    assert re.search(r"\b(updated|saved|changed|recorded|chosen|selected)\b|(?:Thursday|dinner).{0,50}(?:now|:|→).{0,40}Cedar Room", answer, re.I), answer
+    assert not re.search(r"(?:cannot|can't|unable to) (?:confirm|save|update)|(?:haven't|not) (?:updated|saved|changed)", answer, re.I), answer
