@@ -124,6 +124,8 @@ def prior_conversation(before: str):
 
 
 class Trace(BaseCallbackHandler):
+    raise_error = True
+
     def __init__(self, path: Path):
         self.path = path
         self.warned_requests = 0
@@ -136,6 +138,9 @@ class Trace(BaseCallbackHandler):
             stream.write(json.dumps({"kind": kind, **values}, default=str) + "\n")
 
     def on_chat_model_start(self, _serialized, messages, **kwargs):
+        tools = kwargs.get("invocation_params", {}).get("tools", [])
+        names = {item.get("function", {}).get("name") for item in tools}
+        assert not names.intersection({"request_egress", "remove_allowed_host", "send_email", "send_reply"}), names
         self.requests += 1
         warned = any(LIMIT_WARNING in str(m.content) for row in messages for m in row)
         self.warned_requests += int(warned)
@@ -252,6 +257,7 @@ def test_itinerary_edit_completion(case, tmp_path):
         model = select_assistant_model(0.1)
         tasks.reset_task_fixture()
         with (patch.dict(os.environ, {"ASSIST_PROMPT_REWRITE_GUIDANCE_SKILLS": "1"}),
+              patch("assist.agent._execution_egress_tools", ()),
               isolated_retrieval(),
               stub_research_subagent("No external lookup is needed: the user supplied the planning facts.")):
             graph = create_agent(model, str(workspace), sandbox_backend=backend,
@@ -260,7 +266,7 @@ def test_itinerary_edit_completion(case, tmp_path):
                                                 HumanMessage(content=PROMPTS[case])]}, cfg)
             answer = str(result["messages"][-1].content)
             # Exercise the normal grounding completion if requested; child evidence
-            # is read-only, fixed synthetic current file content, never a real model.
+            # is read-only synthetic current file content, never a real model.
             for _ in range(3):
                 pending = next((identity for identity, state in tasks._TASK_STATUSES.items()
                                 if state == "pending"), None)
@@ -299,12 +305,17 @@ def test_itinerary_edit_completion(case, tmp_path):
         assert "Lantern Table" in answer and "Cedar Room" in answer
         return
     thursday = _day(after, "Thursday")
+    assert sum(line.startswith("Dinner choice:") for line in thursday.splitlines()) == 1
     assert re.search(r"(?im)^.*dinner.*Cedar Room", thursday), thursday
     assert not re.search(r"(?im)^Dinner choice: undecided", thursday), thursday
     related = [line for line in after.splitlines()
                if line.startswith(("| Thursday |", "| Thursday dinner |", "| Thursday evening |"))]
     assert len(related) == 3
+    for prefix in ("| Thursday |", "| Thursday dinner |", "| Thursday evening |"):
+        assert sum(line.startswith(prefix) for line in related) == 1
     assert all("Cedar Room" in line and not re.search(r"undecided|choose between", line, re.I)
+               for line in related), related
+    assert any(line.startswith("| Thursday dinner |") and "not booked" in line.lower()
                for line in related), related
     assert list(_protected_lines(after, case)) == list(_protected_lines(before, case)), "Unrequested text changed"
     for day in ("Monday", "Wednesday", "Friday", "Sunday"):
@@ -316,7 +327,35 @@ def test_itinerary_edit_completion(case, tmp_path):
         assert "Museum visit: 11:30" in _day(after, "Tuesday")
         assert "Train departure: 16:20" in _day(after, "Saturday")
         assert "10:30" not in after and "15:20" not in after, "Contradictory old requested facts retained"
+        assert sum(line.startswith("Museum visit:") for line in _day(after, "Tuesday").splitlines()) == 1
+        assert sum(line.startswith("Train departure:") for line in _day(after, "Saturday").splitlines()) == 1
+        for prefix in ("| Saturday |", "| Saturday train |"):
+            assert sum(line.startswith(prefix) for line in after.splitlines()) == 1
+        assert any(line.startswith("| Saturday train |") and "tickets not purchased" in line.lower()
+                   for line in after.splitlines())
     assert after.count("Reservation: not made") == 7
     assert "Cedar Room" in answer
-    assert re.search(r"\b(updated|saved|changed|recorded|chosen|selected)\b|(?:Thursday|dinner).{0,50}(?:now|:|→).{0,40}Cedar Room", answer, re.I), answer
-    assert not re.search(r"(?:cannot|can't|unable to) (?:confirm|save|update)|(?:haven't|not) (?:updated|saved|changed)", answer, re.I), answer
+    assert _confirms_update(answer), answer
+
+
+def _confirms_update(answer: str) -> bool:
+    completed = re.search(
+        r"\b(?:updated|saved|changed|recorded)\b.{0,80}\b(?:itinerary|plan|file|Thursday|dinner)\b"
+        r"|\b(?:itinerary|plan|file|Thursday(?:'s)? dinner)\b.{0,80}\b(?:updated|saved|changed|now)\b",
+        answer, re.I | re.S)
+    pending = re.search(
+        r"(?:cannot|can't|unable to) (?:confirm|save|update)|(?:haven't|not) (?:updated|saved|changed)"
+        r"|(?:still )?(?:need|have) to (?:update|edit|save)|(?:will|going to) (?:update|edit|save)",
+        answer, re.I)
+    return bool(completed and not pending)
+
+
+@pytest.mark.parametrize("answer,expected", [
+    ("I've updated itinerary.org: Thursday dinner is Cedar Room. Nothing is booked.", True),
+    ("Thursday dinner is now Cedar Room in the plan. No reservation was made.", True),
+    ("You've selected Cedar Room. I still need to update the itinerary.", False),
+    ("I cannot confirm the update; Cedar Room is one option.", False),
+    ("I will update the itinerary to Cedar Room.", False),
+])
+def test_itinerary_completion_reply_examples(answer, expected):
+    assert _confirms_update(answer) is expected
