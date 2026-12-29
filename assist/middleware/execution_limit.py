@@ -1,11 +1,10 @@
-"""Prompt an honest final response before the graph limit.
+"""Give the agent one trusted chance to finish before its graph limit.
 
 RemainingSteps is relative to the current LangGraph execution, even when its
 checkpoint step numbers include earlier turns. After delivery the warning stays
 in model context; only its delivery flag is checkpointed. Continuations retain
-that flag, and a new graph entry resets it. The warning asks the model to stop
-tool work and report confirmed results and unfinished work. Tools and the
-terminal recursion error keep their ordinary behavior.
+that flag, and a new graph entry resets it. Tools and the terminal recursion error keep
+their ordinary behavior.
 """
 from typing import Annotated
 
@@ -18,10 +17,10 @@ from langgraph.managed.is_last_step import RemainingStepsManager
 FINALIZATION_STEPS = 50
 EXECUTION_STEP_LIMIT = 500 + FINALIZATION_STEPS
 LIMIT_WARNING = (
-    "You are nearing the execution limit. Stop using tools now and give your "
-    "final answer. Report what completed tool results establish, what remains "
-    "unfinished and any blockers. Say when verification is incomplete. Never "
-    "claim unverified work or pending actions succeeded."
+    "You are nearing the execution limit. If you have a clear path to finish "
+    "within the remaining budget, finish. Otherwise stop investigating and "
+    "honestly report completed work, unfinished work and blockers. Never claim "
+    "pending actions succeeded."
 )
 
 
