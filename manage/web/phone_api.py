@@ -814,6 +814,27 @@ def _find_dispatch(tid: str, dispatch_key: str):
                  if run.dispatch_key == dispatch_key), None)
 
 
+# The one dispatch thread.  Its id is deterministic, so every client (phone
+# and desktop) resolves the same thread instead of minting its own, and the
+# single-dispatch-thread invariant is enforced server-side rather than by a
+# per-client cache.
+_DISPATCH_THREAD_ID = "dispatch-" + hashlib.sha256(b"dispatch-agent").hexdigest()[:32]
+
+
+def _canonical_dispatch_thread_id() -> str | None:
+    """Return the one dispatch thread's id when that thread already exists.
+
+    The thread is stamped ``dispatch-agent`` at creation, so the sidecar
+    check rejects a stale deterministic id that once belonged to a deleted
+    thread of a different assistant.
+    """
+    tid = _DISPATCH_THREAD_ID
+    if (os.path.isdir(state.MANAGER.thread_dir(tid))
+            and state.thread_assistant(tid) == "dispatch-agent"):
+        return tid
+    return None
+
+
 def _submit_existing(tid: str, text: str, key: str, *, run_id: str | None = None,
                      work_id: str | None = None,
                      location: LocationSnapshot | None = None) -> tuple[Any, bool, bool]:
@@ -860,8 +881,14 @@ def _submit_existing(tid: str, text: str, key: str, *, run_id: str | None = None
 
 
 def _create_and_submit(body: _CreateThread, key: str, *, run_id: str | None = None,
-                       work_id: str | None = None) -> tuple[str, Any, str | None, bool]:
-    """Create a deterministic phone draft only when its first message arrives."""
+                       work_id: str | None = None,
+                       thread_id: str | None = None) -> tuple[str, Any, str | None, bool]:
+    """Create a deterministic phone draft only when its first message arrives.
+
+    ``thread_id`` overrides the idempotency-key-derived draft id; the
+    dispatch route pins the canonical dispatch thread's deterministic id so
+    resolve-or-create lands on one shared thread.
+    """
     domain = _domain_for_key(body.repo_key)
     if body.repo_key is not None and domain is None:
         raise HTTPException(status_code=422, detail="Unknown repository")
@@ -871,7 +898,7 @@ def _create_and_submit(body: _CreateThread, key: str, *, run_id: str | None = No
     if assistant == "dispatch-agent" and body.harness != "deepagents":
         raise HTTPException(status_code=400,
                             detail="The dispatch agent requires a Deep Agents thread")
-    tid = _phone_thread_id(key)
+    tid = thread_id or _phone_thread_id(key)
     dispatch_key = _phone_dispatch_key(key)
     with threads.BrowserManager.bounded_thread_gate(tid), ExitStack() as generation_guard:
         if os.path.isdir(state.MANAGER.thread_dir(tid)):
@@ -1083,16 +1110,19 @@ def _reserve_existing(tid: str, text: str, key: str,
     return run, busy, False, reserved
 
 
-def _reserve_create(body: _CreateThread, key: str) -> tuple[str, Any, str | None, bool, bool]:
+def _reserve_create(body: _CreateThread, key: str, *,
+                    thread_id: str | None = None) -> tuple[str, Any, str | None, bool, bool]:
     run_id = uuid.uuid4().hex
     work_id = uuid.uuid4().hex
-    # The final deterministic phone thread id is based on the idempotency key.
-    tid = _phone_thread_id(key)
+    # The final deterministic phone thread id is based on the idempotency key,
+    # unless the caller pins one (the dispatch route pins the canonical id).
+    tid = thread_id or _phone_thread_id(key)
     reserved = body.harness == "deepagents" and RUN_STREAMS.reserve(tid, work_id)
     try:
         if reserved:
             RUN_STREAMS.activate(tid, work_id)
-        tid, run, domain, replay = _create_and_submit(body, key, run_id=run_id, work_id=work_id)
+        tid, run, domain, replay = _create_and_submit(
+            body, key, run_id=run_id, work_id=work_id, thread_id=thread_id)
     except Exception:
         if reserved:
             RUN_STREAMS.discard(tid, work_id)
@@ -1104,6 +1134,32 @@ def _reserve_create(body: _CreateThread, key: str) -> tuple[str, Any, str | None
     # The observer starts status-only until the dedicated initializer reaches
     # its worker, then sees this already-active journal's deltas.
     return tid, run, domain, False, reserved
+
+
+def _reserve_dispatch(body: _SendMessage, key: str) -> tuple[str, Any, bool, bool, bool, bool, str | None]:
+    """Resolve or create the one dispatch thread, then accept one turn.
+
+    A thin convenience layer over the existing append and thread-creation
+    paths: when the canonical thread exists it appends through
+    ``_reserve_existing``, otherwise it creates it through ``_reserve_create``
+    pinned to the deterministic dispatch id.  Both paths are unchanged, so
+    the dispatch endpoint returns the same responses and errors as
+    ``POST /threads/{tid}/messages`` and ``POST /threads``.
+
+    Returns ``(tid, run, busy, replay, live_text, created, domain)``.
+    """
+    tid = _canonical_dispatch_thread_id()
+    if tid is not None:
+        run, busy, replay, live_text = _reserve_existing(
+            tid, body.message, key,
+            body.location.snapshot() if body.location else None)
+        return tid, run, busy, replay, live_text, False, None
+    create_body = _CreateThread(message=body.message, repo_key=None,
+                                harness="deepagents", assistant="dispatch-agent",
+                                location=body.location)
+    tid, run, domain, replay, live_text = _reserve_create(
+        create_body, key, thread_id=_DISPATCH_THREAD_ID)
+    return tid, run, False, replay, live_text, True, domain
 
 
 def _pending_initializer_needs_wake(tid: str, run_id: str) -> bool:
@@ -1803,6 +1859,34 @@ async def send_message(tid: str, request: Request) -> dict[str, Any]:
     except RunStoreUnavailable as error:
         raise HTTPException(status_code=503, detail="run-store-unavailable") from error
     if not busy and not replay:
+        await anyio.to_thread.run_sync(
+            lambda: threads._RESUME_SCHEDULER.submit(run.id, tid, user_priority=True))
+    return {"thread_id": tid, "run_id": run.id, "replayed": replay,
+            "status": run.status, "live_text": live_text}
+
+
+@router.post("/dispatch/message")
+async def dispatch_message(request: Request) -> dict[str, Any]:
+    """Dispatch one message through the server's one dispatch thread.
+
+    Resolves or creates the canonical dispatch thread, then delegates to the
+    ordinary append or thread-creation path, so the responses and errors are
+    those of ``POST /threads/{tid}/messages`` and ``POST /threads``.
+    """
+    body = await _validated_body(request, _SendMessage)
+    assert isinstance(body, _SendMessage)
+    key = _request_key(request)
+    try:
+        tid, run, busy, replay, live_text, created, domain = (
+            await anyio.to_thread.run_sync(_reserve_dispatch, body, key))
+    except RunStoreUnavailable as error:
+        raise HTTPException(status_code=503, detail="run-store-unavailable") from error
+    if created:
+        if not replay or await anyio.to_thread.run_sync(
+                _pending_initializer_needs_wake, tid, run.id):
+            await anyio.to_thread.run_sync(
+                threads._INITIALIZATION_SCHEDULER.submit, run.id, tid, domain)
+    elif not busy and not replay:
         await anyio.to_thread.run_sync(
             lambda: threads._RESUME_SCHEDULER.submit(run.id, tid, user_priority=True))
     return {"thread_id": tid, "run_id": run.id, "replayed": replay,
