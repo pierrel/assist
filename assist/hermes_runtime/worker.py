@@ -178,10 +178,19 @@ class _ProviderBridge(http.server.BaseHTTPRequestHandler):
         if len(body) != size:
             self.send_error(400)
             return
+        try:
+            value = json.loads(body)
+        except ValueError:
+            value = None
         with httpx.Client(transport=httpx.HTTPTransport(uds=_CONTROL), timeout=None,
                           trust_env=False) as client:
             with client.stream(self.command, "http://host" + self.path, content=body,
                                headers={"Content-Type": "application/json"}) as response:
+                streaming = (self.path == "/v1/chat/completions"
+                             and isinstance(value, dict) and value.get("stream") is True
+                             and 200 <= response.status_code < 300
+                             and response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                             == "text/event-stream")
                 self.send_response(response.status_code)
                 self.send_header("Content-Type", response.headers.get("Content-Type", "application/json"))
                 self.send_header("Connection", "close")
@@ -189,7 +198,7 @@ class _ProviderBridge(http.server.BaseHTTPRequestHandler):
                 transferred = 0
                 for chunk in response.iter_raw():
                     transferred += len(chunk)
-                    if transferred > _MAX_BODY:
+                    if not streaming and transferred > _MAX_BODY:
                         raise RuntimeError("Hermes provider response exceeds its bound")
                     self.wfile.write(chunk)
                     self.wfile.flush()
