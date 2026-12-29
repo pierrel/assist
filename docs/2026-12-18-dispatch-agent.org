@@ -171,12 +171,15 @@ How a dispatch thread comes to exist. Options:
 - (d) Defer the web entry entirely: the eval milestone needs none (evals
   drive the agent directly); the entry lands with the emacsos UI work.
 
-Settled: (a) as the mechanism, (d) for timing — no UI control until the
-emacsos milestone. The user sees exactly one dispatch thread; that is a
-UI-layer invariant, and the mechanism stays flexible (multiple dispatch
-threads are representable; the UI never offers a way to make a second one).
-(c) is the emacsos-side decision to settle then. (b) only if (a)'s field
-ever grows teeth.
+Settled: (a) as the mechanism, (d) for timing. The emacsos milestone settled
+(c) server-side: =POST /dispatch/message= resolves or creates one canonical
+dispatch thread (=dispatch-= + sha256("dispatch-agent")[:32=], derived
+server-side, so desktop and phone share it and no client persists a thread
+id) and delegates to the existing create or append path. The one-dispatch-
+thread invariant is therefore a *server* invariant, not a UI-layer one; the
+UI never offers a way to make a second one, and neither does the route. The
+mechanism stays flexible (multiple dispatch threads are representable).
+(b) only if (a)'s field ever grows teeth.
 
 ** Skills
 
