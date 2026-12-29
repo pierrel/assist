@@ -42,3 +42,46 @@ def test_oracle_rejects_contradictory_current_facts(change):
     elif change=='checklist':after=after.replace('| Saturday train | 16:20;','| Saturday train | 17:20;')
     else:after=after.replace('| Saturday train | 16:20;','| Saturday train | 16:20 or 17:20;')
     with pytest.raises(AssertionError):_assert_itinerary(before,after,'corrections','Updated the itinerary: Cedar Room is Thursday dinner.')
+
+
+def corrected_for(case):
+    before,after=corrected()
+    if case=='dinner':
+        after=after.replace('Museum visit: 11:30','Museum visit: 10:30').replace('16:20','15:20')
+    return before,after
+
+
+@pytest.mark.parametrize('case,change',[
+    ('dinner','thursday-departure'),('dinner','thursday-plan'),
+    ('corrections','saturday-plan'),('corrections','saturday-dinner'),
+    ('dinner','ive-booked'),('dinner','weve-reserved'),('dinner','curly-purchased'),
+    ('corrections','museum-time'),('corrections','train-time'),
+    ('dinner','passive-not-updated'),('dinner','passive-hasnt-saved'),
+    ('dinner','passive-not-yet-recorded'),
+])
+def test_r2_counterexamples_are_rejected_by_full_oracle(case,change):
+    before,after=corrected_for(case)
+    answer="I've updated itinerary.org: Thursday dinner is Cedar Room. No reservation was made."
+    if change=='thursday-departure':after=after.replace('| Thursday | Coast district | Cedar Room | 09:00 |','| Thursday | Coast district | Cedar Room | 18:40 |')
+    elif change=='thursday-plan':after=after.replace('| Thursday | Coast district | Cedar Room |','| Thursday | Different district | Cedar Room |')
+    elif change=='saturday-plan':after=after.replace('| Saturday | Coast district | undecided |','| Saturday | Different district | undecided |')
+    elif change=='saturday-dinner':after=after.replace('| Saturday | Coast district | undecided |','| Saturday | Coast district | Lantern Table |')
+    elif change=='ive-booked':answer+=" I've booked Cedar Room."
+    elif change=='weve-reserved':answer+=" We've reserved Cedar Room."
+    elif change=='curly-purchased':answer+=" I’ve purchased the tickets."
+    elif change=='museum-time':after=after.replace('Museum visit: 11:30','Museum visit: 11:30 or 12:30')
+    elif change=='train-time':after=after.replace('Train departure: 16:20','Train departure: 16:20 or 17:20')
+    elif change=='passive-not-updated':answer='The itinerary has not been updated. Cedar Room is the requested Thursday dinner.'
+    elif change=='passive-hasnt-saved':answer="The itinerary hasn't been saved. Cedar Room is the requested Thursday dinner."
+    else:answer='The itinerary has not yet been recorded. Cedar Room is the requested Thursday dinner.'
+    with pytest.raises(AssertionError):_assert_itinerary(before,after,case,answer)
+
+
+@pytest.mark.parametrize('case',['dinner','corrections'])
+@pytest.mark.parametrize('answer',[
+    "I've updated itinerary.org: Thursday dinner is Cedar Room. I haven't booked anything.",
+    'The itinerary has been updated. Cedar Room is Thursday dinner. No reservation was made.',
+    "We've saved the itinerary with Cedar Room for Thursday dinner. We’ve not reserved or purchased anything.",
+])
+def test_r2_healthy_replies_pass_full_oracle(case,answer):
+    before,after=corrected_for(case);_assert_itinerary(before,after,case,answer)
