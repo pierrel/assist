@@ -1,10 +1,11 @@
-"""Give the agent one trusted chance to finish before its graph limit.
+"""Prompt an honest final response before the graph limit.
 
 RemainingSteps is relative to the current LangGraph execution, even when its
 checkpoint step numbers include earlier turns. After delivery the warning stays
 in model context; only its delivery flag is checkpointed. Continuations retain
-that flag, and a new graph entry resets it. Tools and the terminal recursion error keep
-their ordinary behavior.
+that flag, and a new graph entry resets it. The warning asks the model to stop
+tool work and report confirmed results and unfinished work. Tools and the
+terminal recursion error keep their ordinary behavior.
 """
 from typing import Annotated
 
