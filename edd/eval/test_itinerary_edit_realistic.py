@@ -113,11 +113,31 @@ def _sequence(case):
 def realistic_history(before: str, case: str):
     kinds = _sequence(case)
     edit_count = kinds.count("edit_file")
-    current_lines = [line for line in before.splitlines() if "Keep neighborhood order" in line]
-    replacements = [current_lines[index * 13] for index in range(edit_count)]
+    lines = before.splitlines()
+    replacements = []
+    morning_plans = ("Station pickup", "Canal tram", "Market loop", "Museum queue",
+                     "Gallery visit", "Garden trail", "Library stop")
+    note_numbers = (6, 41, 18, 3, 47, 24, 12)
+    old_notes = ("a long shopping stop", "a quick bus connection", "an extra ferry ride",
+                 "a museum detour", "a packed lunch stop", "an early return", "a gallery detour")
+    for day, morning, note_number, old_note in zip(scenario.DAYS, morning_plans, note_numbers, old_notes):
+        lodging = next(line for line in lines if line.startswith(f"Day label: {day};"))
+        replacements.append((lodging.replace("room type twin", "room type double"), lodging))
+        morning_line = next(line for line in lines if line.startswith(f"| {day} morning |"))
+        replacements.append((morning_line.replace("Harbor walk", morning), morning_line))
+        note = next(line for line in lines if line.startswith(f"- {day} note {note_number:02d}:"))
+        replacements.append((note.replace("a quiet walk and rest", old_note), note))
+    references = [line for line in lines if line.startswith("- Reference ")][:4]
+    for line, old_wording in zip(references, (
+            "buy another city guide before leaving", "copy the old packing list",
+            "keep the station leaflet in the bag", "find a replacement street map")):
+        replacements.append((line.split(": ", 1)[0] + ": " + old_wording + ".", line))
+    replacements = replacements[:edit_count]
+    assert len(replacements) == edit_count
     current = before
-    for line in replacements:
-        current = current.replace(line, line.replace("Keep neighborhood order", "Follow the old route"))
+    for old, new in replacements:
+        assert current.count(new) == 1
+        current = current.replace(new, old)
     initial = current
     messages, counts = [], Counter()
     read_specs = _DINNER_READS if case == "dinner" else _CORRECTION_READS
@@ -148,8 +168,7 @@ def realistic_history(before: str, case: str):
             result = "\n".join(f"{line + 1}: {lines[line]}"
                                for line in range(offset, min(offset + limit, len(lines))))
         elif kind == "edit_file":
-            new = replacements[number]
-            old = new.replace("Keep neighborhood order", "Follow the old route")
+            old, new = replacements[number]
             assert current.count(old) == 1
             args = {"file_path": "/user/itinerary.org", "old_string": old, "new_string": new}
             current = current.replace(old, new)
