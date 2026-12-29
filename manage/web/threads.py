@@ -26,7 +26,7 @@ import time
 import urllib.parse
 from manage.web.approval_tokens import review_token
 from collections import deque
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 
 import markdown
@@ -60,7 +60,7 @@ import anyio.to_thread
 from langchain_core.messages import HumanMessage
 
 from assist.backlog import PendingMessage
-from assist.run_service import (Approval, InvalidRunTransition, Run, RunNotFound,
+from assist.run_service import (Approval, InvalidRunTransition, JOB_ACTIVE_LIMIT_MS, Run, RunNotFound,
                                 RunStoreUnavailable, browser_reset_owed)
 from assist.async_subagents import AsyncTaskContext, async_task_context
 from assist.egress.store import EgressWaiter, resolution_prompt
@@ -2597,13 +2597,26 @@ def _create_run(tid: str, text: str | None, *, rider=None, sender=None,
                 revocation_pending: bool = False,
                 browser_reset_run_id: str | None = None,
                 review_snapshot: dict | None = None,
-                interjection_work_id: str | None = None) -> Run:
+                interjection_work_id: str | None = None,
+                job_source: Run | None = None) -> Run:
     """Commit one web turn before placing its id on a dispatch queue."""
     with RUN_GATE.active() as accepted:
         if not accepted:
             raise DrainClosed("web process is stopping")
+        if job_source is None and mode == "child":
+            job_source = _runs().get(parent_thread_id, parent_run_id)
+        if job_source is None and work_id is not None:
+            job_source = next((item for item in _runs().list(tid)
+                               if item.work_id == work_id), None)
+        if job_source is not None and job_source.job_root is not None:
+            if _runs().job_remaining_ms(job_source, JOB_ACTIVE_LIMIT_MS) <= 0:
+                raise InvalidRunTransition(_JOB_STOP_REASON)
+        # Fresh scheduled and direct work each mint a separate original job.
+        # Synthetic completions inherit, while fairness inherits by work_id.
+        rid = run_id or uuid.uuid4().hex
+        job_root = (job_source.job_root if job_source is not None else (tid, rid))
         return _runs().create(
-            tid, assistant_id, text, run_id=run_id, work_id=work_id, mode=mode,
+            tid, assistant_id, text, run_id=rid, work_id=work_id, mode=mode, job_root=job_root,
             parent_thread_id=parent_thread_id, parent_run_id=parent_run_id,
             dispatch_key=dispatch_key, sender=sender,
             rider=_rider_to_fields(rider) if rider is not None else None,
@@ -2928,6 +2941,8 @@ def _execute_child_run(run: Run, *, resume: bool = False) -> None:
 
 def _recover_interrupted_child(run: Run) -> None:
     """Create-or-find the fair-resume slice after an interrupted child."""
+    if run.job_root is not None and _runs().job_remaining_ms(run, JOB_ACTIVE_LIMIT_MS) <= 0:
+        return
     runs = _runs().list(run.thread_id)
     position = next((index for index, candidate in enumerate(runs)
                      if candidate.id == run.id), -1)
@@ -2938,13 +2953,18 @@ def _recover_interrupted_child(run: Run) -> None:
     successor = next((candidate for candidate in later
                       if candidate.dispatch_key == f"task-resume:{run.id}"), None)
     if successor is None:
-        successor = _create_run(
-            run.thread_id, None, assistant_id=run.assistant_id, mode="child",
-            parent_thread_id=run.parent_thread_id,
-            parent_run_id=run.parent_run_id,
-            dispatch_key=f"task-resume:{run.id}", work_id=run.work_id,
-            resume=True, active_ms=run.active_ms, origin=run.origin,
-            delegate_user_urls=run.delegate_user_urls)
+        try:
+            successor = _create_run(
+                run.thread_id, None, assistant_id=run.assistant_id, mode="child",
+                parent_thread_id=run.parent_thread_id,
+                parent_run_id=run.parent_run_id,
+                dispatch_key=f"task-resume:{run.id}", work_id=run.work_id,
+                resume=True, active_ms=run.active_ms, origin=run.origin,
+                delegate_user_urls=run.delegate_user_urls)
+        except InvalidRunTransition:
+            if run.job_root is not None and _runs().job_remaining_ms(run, JOB_ACTIVE_LIMIT_MS) <= 0:
+                return
+            raise
     if successor.status in {"pending", "running"}:
         _RESUME_SCHEDULER.submit(successor.id, successor.thread_id)
 
@@ -3020,6 +3040,8 @@ def _complete_child_handoff(run: Run) -> Run | None:
         logging.info("parent of child run %s was deleted", run.id)
         MANAGER.hard_delete(run.thread_id)
         return None
+    if run.job_root is not None and _runs().job_remaining_ms(run, JOB_ACTIVE_LIMIT_MS) <= 0:
+        return None
     # Import host-authored records before the idempotent existing-wake return:
     # recovery can revisit this handoff after creating the wake but before the
     # parent has read the child's results. Child prose never registers sources.
@@ -3053,7 +3075,7 @@ def _complete_child_handoff(run: Run) -> Run | None:
             rider=_time_only_rider(parent),
             origin="task-completion",
             work_id=f"task-completion:{run.work_id}",
-            dispatch_key=dispatch_key)
+            dispatch_key=dispatch_key, job_source=run)
     except FileNotFoundError:
         if not os.path.isdir(MANAGER.thread_dir(run.parent_thread_id)):
             logging.info("parent of child run %s was deleted", run.id)
@@ -3147,6 +3169,60 @@ def _execute_run_active(run_id: str, tid: str, *, user_priority: bool = False) -
         if run.status in {"pending", "running", "interrupted"}:
             _set_status(tid, "error", error="Thread engine is unavailable")
         return
+    from assist.thread_queue import job_budget
+    budget = (job_budget(
+        lambda: _runs().job_remaining_ms(run, JOB_ACTIVE_LIMIT_MS),
+        lambda elapsed: _runs().charge_job(run, elapsed))
+        if run.job_root is not None else nullcontext())
+    try:
+        with budget:
+            _execute_deep_run(run, user_priority=user_priority)
+    finally:
+        root = _runs().stop_exhausted_job(
+            run, JOB_ACTIVE_LIMIT_MS, _JOB_STOP_REASON)
+        if root is not None:
+            reason = _JOB_STOP_REASON
+            try:
+                with BrowserManager.bounded_thread_gate(root.thread_id):
+                    session = BrowserManager.current_session(root.thread_id)
+                    if session is not None:
+                        owner = _runs().get(root.thread_id, session.run_id)
+                        if owner.job_root == root.job_root:
+                            BrowserManager.cleanup(root.thread_id, session)
+                            SandboxManager.cleanup(session.work_dir, session.sandbox_backend.container)
+            except Exception:
+                logging.error("exhausted job execution cleanup unconfirmed", exc_info=True)
+                reason = ("This job hit its active execution limit; new model work is stopped. "
+                          "Retained execution cleanup is unconfirmed. Partial files, history "
+                          "and approval records remain available.")
+            # Publish through the existing reasoned notification, without
+            # replacing a later unrelated job's status projection.
+            with _RUN_ADMISSION_LOCK:
+                runs = _runs().list(root.thread_id)
+                status = _get_status(root.thread_id)
+                projected = next((item for item in runs
+                                  if item.id == status.get("pending_run_id")), None)
+                latest = runs[-1] if runs else None
+                owns_projection = (projected.job_root == root.job_root if projected is not None
+                                   else status.get("stage") != "paused" and latest is not None
+                                   and latest.job_root == root.job_root)
+                if owns_projection:
+                    _set_status(root.thread_id, "error", error=reason)
+                for item in runs:
+                    if item.job_root == root.job_root and item.status == "cancelled":
+                        RUN_STREAMS.finish(item.thread_id, item.work_id)
+                _mark_urgent(root.thread_id, reason)
+            _dispatch_pending_after(root.thread_id)
+
+
+_JOB_STOP_REASON = ("Stopped agent work for this job after eight active hours. "
+                    "Partial files and history are saved; pending work was cancelled. "
+                    "Review approvals before starting a new request.")
+
+
+def _execute_deep_run(run: Run, *, user_priority: bool = False) -> None:
+    """Dispatch a Deep Agents slice inside its original job's queue budget."""
+    tid, run_id = run.thread_id, run.id
     if run.mode == "child":
         if run.status == "pending":
             if run.multitask_strategy == "cancel":
@@ -4236,8 +4312,8 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
                         raise
                 raise
             finally:
-                # Terminal paths capture browser state before sandbox teardown.
-                # A fairness yield retains its frozen generation. Failed teardown
+                # Ordinary terminal paths capture browser state before teardown.
+                # Cooperative pause yields retain their generation. Failed teardown
                 # retains tracked generations for shutdown proof and leaves
                 # bound Git workspaces fenced against later admission.
                 try:
@@ -4616,8 +4692,8 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
     # (so its observer also fires post-release, never under the queue lock); the error
     # branches normally fall through with _terminal None (→ "error"); a post-model
     # Git finalization error retains its saved reply in ("error", resp). The pause path and the
-    # deleted-thread/duplicate-dispatch skips `return` before this line, so a paused/
-    # skipped turn correctly fires nothing. No observer registered in v1 ⇒ a no-op.
+    # deleted-thread/duplicate-dispatch skips `return` before this line, so a cooperative
+    # yield/skipped turn correctly fires nothing. No observer registered in v1 ⇒ a no-op.
     if _terminal is None:
         _terminal = ("error", None)
     _notify_turn_observers(tid, _terminal[0], origin, _terminal[1], event_id)
@@ -5945,6 +6021,9 @@ def _resume_egress_waiters(tid: str) -> None:
             if parked.parent_thread_id != tid:
                 EGRESS_STORE.remove_waiter(tid, waiter)
                 continue
+            if parked.job_root is not None and _runs().job_remaining_ms(parked, JOB_ACTIVE_LIMIT_MS) <= 0:
+                EGRESS_STORE.remove_waiter(tid, waiter)
+                continue
             # A resolution may race between the child tool's durable waiter
             # write and this worker's terminal transition.  Preserve that
             # waiter until the child is visibly parked; the worker then calls
@@ -5959,13 +6038,19 @@ def _resume_egress_waiters(tid: str) -> None:
                    for candidate in _runs().list(waiter.thread_id)):
                 EGRESS_STORE.remove_waiter(tid, waiter)
                 continue
-            successor = _create_run(
-                waiter.thread_id, None, assistant_id=parked.assistant_id,
-                mode="child", parent_thread_id=parked.parent_thread_id,
-                parent_run_id=parked.parent_run_id, dispatch_key=dispatch_key,
-                work_id=parked.work_id, resume_decision={"type": "approve"},
-                active_ms=parked.active_ms, origin=parked.origin,
-                delegate_user_urls=parked.delegate_user_urls)
+            try:
+                successor = _create_run(
+                    waiter.thread_id, None, assistant_id=parked.assistant_id,
+                    mode="child", parent_thread_id=parked.parent_thread_id,
+                    parent_run_id=parked.parent_run_id, dispatch_key=dispatch_key,
+                    work_id=parked.work_id, resume_decision={"type": "approve"},
+                    active_ms=parked.active_ms, origin=parked.origin,
+                    delegate_user_urls=parked.delegate_user_urls)
+            except InvalidRunTransition:
+                if parked.job_root is not None and _runs().job_remaining_ms(parked, JOB_ACTIVE_LIMIT_MS) <= 0:
+                    EGRESS_STORE.remove_waiter(tid, waiter)
+                    continue
+                raise
             EGRESS_STORE.remove_waiter(tid, waiter)
         _RESUME_SCHEDULER.submit(successor.id, successor.thread_id)
 

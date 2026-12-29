@@ -32,6 +32,7 @@ CancelCleanup = Literal["pending", "complete"]
 ObservationToken = tuple[int, int, int, int, int]
 
 RUNS_FILE = "runs.json"
+JOB_ACTIVE_LIMIT_MS = 8 * 60 * 60 * 1000
 # ``interrupted`` is terminal for that protocol invocation. Logical work continues in
 # a new run sharing work_id; recovery still reconciles interrupted parents explicitly.
 NONTERMINAL_STATUSES = frozenset({"revocation_pending", "pending", "running"})
@@ -185,6 +186,12 @@ class Run:
     # The exact diff accepted by a web review, checked again after Git preflight.
     review_snapshot: dict | None = None
 
+    # Host-only original-job identity and exclusive queue budget. Historical Runs
+    # have no identity and are not retroactively charged at deployment.
+    job_root: tuple[str, str] | None = None
+    job_active_ms: float = 0.0
+    job_stopped: bool = False
+
     _MAX_OPAQUE_ID_CHARS = 256
 
     @staticmethod
@@ -235,6 +242,12 @@ class Run:
 
     def to_dict(self) -> dict:
         value = asdict(self)
+        if self.job_root is None:
+            value.pop("job_root")
+        if not self.job_active_ms:
+            value.pop("job_active_ms")
+        if not self.job_stopped:
+            value.pop("job_stopped")
         if not self.delegate_user_urls:
             value.pop("delegate_user_urls")
         if self.location is None:
@@ -288,6 +301,19 @@ class Run:
         if (isinstance(active_ms, bool) or not isinstance(active_ms, int | float)
                 or not math.isfinite(active_ms) or active_ms < 0):
             raise ValueError("invalid active milliseconds")
+        job_root = value.get("job_root")
+        if job_root is not None:
+            if not isinstance(job_root, (tuple, list)) or len(job_root) != 2:
+                raise ValueError("invalid job root")
+            job_root = (Run._required_opaque_id(job_root[0], "job root thread"),
+                        Run._required_opaque_id(job_root[1], "job root run"))
+        job_active_ms = value.get("job_active_ms", 0.0)
+        if (isinstance(job_active_ms, bool) or not isinstance(job_active_ms, (float, int))
+                or not math.isfinite(job_active_ms) or job_active_ms < 0):
+            raise ValueError("invalid job active milliseconds")
+        job_stopped = value.get("job_stopped", False)
+        if not isinstance(job_stopped, bool):
+            raise ValueError("invalid job stopped flag")
         resume = value.get("resume", False)
         if not isinstance(resume, bool):
             raise ValueError("invalid resume flag")
@@ -320,7 +346,8 @@ class Run:
             resume_decision=Run._optional_mapping(
                 value.get("resume_decision"), "resume decision"),
             pending_text=Run._optional_text(value.get("pending_text"), "pending text"),
-            active_ms=float(active_ms),
+            active_ms=float(active_ms), job_root=job_root,
+            job_active_ms=float(job_active_ms), job_stopped=job_stopped,
             consumed_by=Run._optional_opaque_id(value.get("consumed_by"), "consumed by"),
             error=Run._optional_text(value.get("error"), "error"),
             result=Run._optional_text(value.get("result"), "result"),
@@ -520,6 +547,7 @@ class RunService(PerThreadJsonStore[Run]):
         approval_id: str | None = None,
         review_snapshot: dict | None = None,
         interjection_work_id: str | None = None,
+        job_root: tuple[str, str] | None = None,
     ) -> Run:
         """Persist a direct held event or a dispatchable pending Run."""
         if not assistant_id:
@@ -604,6 +632,10 @@ class RunService(PerThreadJsonStore[Run]):
                 raise InvalidRunTransition("pending run limit reached")
             if any(existing.id == rid for existing in runs):
                 raise ValueError(f"run already exists: {rid}")
+            prior = next((item for item in runs if item.work_id == run.work_id), None)
+            run = replace(run, job_root=(prior.job_root if prior is not None else job_root))
+            if run.job_root is not None and run.job_root != (thread_id, rid):
+                self._require_open_job(run)
             if mode == "child":
                 os.makedirs(directory, exist_ok=True)
                 with open(marker, "a"):
@@ -619,6 +651,92 @@ class RunService(PerThreadJsonStore[Run]):
                     shutil.rmtree(directory, ignore_errors=True)
                 raise
         return run
+
+    def _job_records(self, identity: tuple[str, str]) -> tuple[list[Run], Run] | None:
+        """Read under the store lock; a confirmed deleted directory retires its job."""
+        tid, rid = identity
+        records = self._read(tid)
+        if not records and not os.path.isdir(os.path.dirname(self._path(tid))):
+            return None
+        return records, self._find(records, rid)
+
+    def _require_open_job(self, run: Run) -> None:
+        """Reject exhausted or retired job execution while holding this store's lock."""
+        if run.job_root is not None:
+            state = self._job_records(run.job_root)
+            if (state is None or state[1].job_stopped
+                    or state[1].job_active_ms >= JOB_ACTIVE_LIMIT_MS):
+                raise InvalidRunTransition(
+                    "This job reached its active execution limit. Its saved approval "
+                    "cannot execute; start a new job to continue.")
+
+    def job_remaining_ms(self, run: Run, limit_ms: float) -> float:
+        """Read the durable remaining budget; queue admission rechecks it after waiting."""
+        if run.job_root is None:
+            return limit_ms
+        with self._lock:
+            state = self._job_records(run.job_root)
+            if state is None:
+                return 0.0
+            root = state[1]
+            return 0.0 if root.job_stopped else max(0.0, limit_ms - root.job_active_ms)
+
+    def charge_job(self, run: Run, active_ms: float) -> None:
+        """Charge one exclusive hold before another queue holder can start."""
+        if run.job_root is None:
+            return
+        tid, rid = run.job_root
+        with self._lock:
+            state = self._job_records(run.job_root)
+            if state is None:
+                return
+            runs, root = state
+            runs[runs.index(root)] = replace(
+                root, job_active_ms=root.job_active_ms + active_ms, updated_at=_now())
+            try:
+                self._write(tid, runs)
+            except FileNotFoundError:
+                if os.path.isdir(os.path.dirname(self._path(tid))):
+                    raise
+                # Deletion can win after the read; retired work must release.
+
+    def stop_exhausted_job(self, run: Run, limit_ms: float, reason: str) -> Run | None:
+        """Fence future work and cancel only this job's pending tickets once.
+
+        Approval records and terminal history remain intact. An already-running
+        slice owns its cleanup; its next queue entry cannot regain model access.
+        """
+        if run.job_root is None:
+            return None
+        with self._lock:
+            tid, rid = run.job_root
+            state = self._job_records(run.job_root)
+            if state is None:
+                return None
+            roots, root = state
+            if root.job_stopped or root.job_active_ms < limit_ms:
+                return None
+            index = roots.index(root)
+            root = replace(root, job_stopped=True, updated_at=_now())
+            roots[index] = root
+            self._write(tid, roots)
+            affected = {tid} | {child.thread_id for child in self._read_children()
+                                if child.job_root == run.job_root}
+            for thread_id in affected:
+                records = self._read(thread_id)
+                changed = []
+                for item in records:
+                    if item.job_root == run.job_root:
+                        approvals = tuple(replace(card, blocked_reason=reason)
+                                          if card.state != "completed" else card
+                                          for card in item.approvals)
+                        item = replace(item, approvals=approvals,
+                            **({"status":"cancelled", "error":reason, "updated_at":_now()}
+                               if item.status == "pending" else {}))
+                    changed.append(item)
+                if changed != records:
+                    self._write(thread_id, changed)
+            return root
 
     def get(self, thread_id: str, run_id: str) -> Run:
         with self._lock:
@@ -762,6 +880,7 @@ class RunService(PerThreadJsonStore[Run]):
                 if approval.decision != decision or approval.decisions != tuple(decisions):
                     raise InvalidRunTransition("Approval already has a different decision")
                 return self._find(runs, approval.accepted_run_id), True
+            self._require_open_job(owner)
             if approval.state != "pending" or owner.status != "awaiting_approval":
                 raise InvalidRunTransition("Approval is no longer pending")
             # A legacy non-Run card needs only one acceptance Run, which also owns
@@ -885,6 +1004,7 @@ class RunService(PerThreadJsonStore[Run]):
             old = self._approval_in(runs, approval_id)
             if old is None or not old.blocked_reason or old.state == "completed":
                 raise InvalidRunTransition("Approval is not blocked")
+            self._require_open_job(self._find(runs, old.owner_run_id))
             previous = self._find(runs, old.execution_run_id)
             owner = replace(previous, id=uuid.uuid4().hex, status="awaiting_approval", text=None,
                 resume=False, resume_decision=None, dispatch_key=None, approval_id=None,
@@ -911,6 +1031,7 @@ class RunService(PerThreadJsonStore[Run]):
             approval = self._approval_in(runs, approval_id)
             if approval is None or not approval.blocked_reason or approval.state == "completed":
                 raise InvalidRunTransition("Approval is not blocked")
+            self._require_open_job(self._find(runs, approval.owner_run_id))
             previous = self._find(runs, approval.execution_run_id)
             if previous.status not in {"error", "cancelled", "interrupted"}:
                 raise InvalidRunTransition("Blocked approval still has an active Run")
@@ -927,6 +1048,7 @@ class RunService(PerThreadJsonStore[Run]):
         with self._lock:
             runs = self._read(thread_id)
             previous = self._find(runs, run_id)
+            self._require_open_job(previous)
             approval = self._approval_in(runs, previous.approval_id)
             if approval is None or approval.state == "completed" or approval.blocked_reason:
                 raise InvalidRunTransition("Approval continuation is unavailable")

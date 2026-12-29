@@ -42,7 +42,11 @@ Failure-fast bounds:
   :class:`EmptyResponseRecoveryMiddleware` or
   :class:`BadRequestRetryMiddleware` can run one or two more LLM calls
   past the boundary before ``after_model`` next fires.  Forcible slot
-  release for those callers happens regardless, logged at WARNING.
+  release for those callers happens regardless, logged at WARNING. Deep web
+  jobs install a before-release accounting fence: their expired holder instead
+  retains the slot until its cooperative boundary, cleanup and durable charge.
+  An original job also has a separate eight-hour aggregate allowance across
+  parent/child/follow-up holds; queued and approval waiting time is excluded.
 - ``wait_timeout_s`` — a waiter that can't acquire raises
   :class:`QueueWaitTimeout` and the thread errors.
 
@@ -107,9 +111,25 @@ class ThreadPauseRequested(Exception):
     (terminal) so the two never share a catch clause."""
 
 
+_job_budget: contextvars.ContextVar[
+    tuple[Callable[[], float], Callable[[float], None]] | None
+] = contextvars.ContextVar("job_budget", default=None)
+
+
+@contextmanager
+def job_budget(remaining_ms: Callable[[], float],
+               charge_ms: Callable[[float], None]) -> Iterator[None]:
+    """Bind host-owned job accounting to outer exclusive holds in this context."""
+    token = _job_budget.set((remaining_ms, charge_ms))
+    try:
+        yield
+    finally:
+        _job_budget.reset(token)
+
+
 class _Handle:
     __slots__ = (
-        "thread_id", "expired", "acquired_at", "pause_requested",
+        "thread_id", "expired", "acquired_monotonic", "pause_requested",
         "accumulated_active_ms", "quantum_s", "hold_timeout_s", "timer", "cap_timer",
         "completed_hold_ms", "before_release",
     )
@@ -121,7 +141,7 @@ class _Handle:
     ) -> None:
         self.thread_id = thread_id
         self.expired = False
-        self.acquired_at = time.time()            # start of THIS active slice
+        self.acquired_monotonic = time.monotonic()  # active caps, fairness and carry
         self.pause_requested = False
         # Active hold from PRIOR slices (0 for a fresh turn; a resumed turn is
         # seeded with what it already burned, so the 2h cap can't be dodged by
@@ -277,12 +297,39 @@ class ThreadAffinityQueue:
             yield reentrant_holder
             return
 
+        budget = _job_budget.get()
+        remaining_ms = None
+        if budget is not None:
+            try:
+                remaining_ms = budget[0]()
+                handle.hold_timeout_s = min(
+                    handle.hold_timeout_s,
+                    accumulated_active_ms / 1000.0 + remaining_ms / 1000.0)
+                cap_timer.interval = min(cap_timer.interval, max(0.0, remaining_ms / 1000.0))
+                job_started = handle.acquired_monotonic
+                original_release = handle.before_release
+
+                def release_job_hold() -> None:
+                    if original_release is not None:
+                        original_release()
+                    budget[1]((time.monotonic() - job_started) * 1000.0)
+
+                # Preserve the slot until its actual hold is durably charged.
+                # Timers still mark expiry; normal boundary cleanup releases it.
+                handle.before_release = release_job_hold
+            except BaseException:
+                self._release_if_holder(handle)
+                raise
+
         # Start the tick outside the lock so a near-zero quantum (used in tests)
         # doesn't fire while we're still in __enter__.
         tick.start()
         cap_timer.start()
         token = _active_handle.set(handle)
         try:
+            if remaining_ms is not None and remaining_ms <= 0:
+                handle.expired = True
+                raise ThreadHoldExpired("Original job exceeded its active execution budget")
             yield handle
         finally:
             # `_active_handle.reset(token)` requires same-Context exit
@@ -318,7 +365,7 @@ class ThreadAffinityQueue:
                 # overwrite its carry before the paused worker reads it.
                 # A force-released terminal slice has no resumable carry.
                 if self._holder is handle:
-                    slice_ms = (time.time() - handle.acquired_at) * 1000.0
+                    slice_ms = (time.monotonic() - handle.acquired_monotonic) * 1000.0
                     handle.completed_hold_ms = handle.accumulated_active_ms + slice_ms
                 self._release_if_holder(handle)
 
@@ -370,7 +417,7 @@ class ThreadAffinityQueue:
                 return
             waiter_count = (len(self._user_waiters) + len(self._background_waiters)
                             + dispatch_waiters)
-            slice_s = time.time() - handle.acquired_at
+            slice_s = time.monotonic() - handle.acquired_monotonic
             cumulative_s = handle.accumulated_active_ms / 1000.0 + slice_s
             logger.debug(
                 "fair-sched tick: holder=%s slice=%.0fs cumulative=%.0fs waiters=%d "
@@ -393,8 +440,8 @@ class ThreadAffinityQueue:
                         handle.thread_id, slice_s, handle.quantum_s,
                         waiter_count)
                 handle.pause_requested = True
-                # Keep checking until the holder yields; the cap timer independently
-                # releases a turn that does not reach another superstep.
+                # Keep checking until the holder yields; the cap timer marks
+                # expiry independently and also releases unprotected callers.
             tick = threading.Timer(handle.quantum_s, self._on_tick,
                                    args=(handle,))
             tick.daemon = True
@@ -407,7 +454,7 @@ class ThreadAffinityQueue:
             if self._holder is not handle:
                 return
             remaining = (handle.hold_timeout_s - handle.accumulated_active_ms / 1000.0
-                         - (time.time() - handle.acquired_at))
+                         - (time.monotonic() - handle.acquired_monotonic))
             if remaining > 0:
                 timer = threading.Timer(remaining, self._on_cap, args=(handle,))
                 timer.daemon = True

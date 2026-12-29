@@ -101,9 +101,10 @@ def test_failed_worker_commits_tracked_and_new_files(worker_workspace, monkeypat
             stop_work=lambda _tid, _work: (stopped.append(generation), True)[1],
             release_slice=lambda _tid: None))
     if engine == "child":
+        parent = threads._create_run("thread", "Delegate the task")
         (server.parent / "sub-task").mkdir()
         run = threads._create_run("sub-task", "Do the task", mode="child",
-                                  parent_thread_id="thread", parent_run_id="parent-run",
+                                  parent_thread_id="thread", parent_run_id=parent.id,
                                   dispatch_key="task")
     else:
         run = threads._create_run("thread", "Do the task")
