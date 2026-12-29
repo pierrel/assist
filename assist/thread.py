@@ -220,8 +220,8 @@ class Thread:
             "configurable": {"thread_id": self.thread_id},
             "max_concurrency": self.max_concurrency,
             # Keep the original 500 graph supersteps plus a bounded 50-step
-            # finalization window. Middleware requests a final answer without
-            # new tool use; a recursion hit remains terminal, without rollback.
+            # finalization window. Middleware warns, then reserves the last 25 steps
+            # for a fixed status; a recursion hit stays terminal without rollback.
             "recursion_limit": EXECUTION_STEP_LIMIT,
         }
         if configurable is not None:
