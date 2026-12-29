@@ -135,7 +135,7 @@ def test_other_thread_workspace_cannot_hold_native_host_key(web_relay, tmp_path,
     runtime = hermes_runtime.HermesRuntimeManager(model_config=lambda: SimpleNamespace(
         url="http://127.0.0.1:1/v1", api_key="fixture", model="fixture", context_len=8192))
     with pytest.raises(BoundaryCaptured):
-        runtime._start(None, str(work), str(agent), (str(threads_root), "requester"),
+        runtime._start(SimpleNamespace(location=None), str(work), str(agent), (str(threads_root), "requester"),
                        lambda: True, ())
     relay.container_mounts = tuple(os.path.realpath(path) for path in captured["container_mounts"])
     monkeypatch.setenv("TAVILY_API_KEY_FILE", str(other_key))

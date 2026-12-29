@@ -1,0 +1,31 @@
+#+title: Saved observations in the phone message contract
+
+* Historical supersessions
+
+This amends only the request-object and idempotency paragraph for the two message
+POST routes in [[file:2026-09-04-phone-api.org][the 2026-09-04 phone API contract]].
+It adds saved observation metadata and defines retry equality for that metadata.
+
+* Request and retry behavior
+
+=POST /api/v1/phone/threads= and
+=POST /api/v1/phone/threads/{id}/messages= accept an optional =location= object:
+=lat= is finite and between -90 and 90; =lon= is finite and between -180 and 180;
+=observed_at= is a timezone-aware timestamp of the original device observation.
+The server stores this snapshot privately on the accepted Run without restamping
+it. A missing observation permits an ordinary send without location. Validation
+errors omit the submitted coordinate values.
+
+A retry with the same idempotency key and message may omit =location=; omission
+preserves the original accepted observation, including an originally absent one.
+If a retry explicitly supplies an observation, its coordinates and observation
+instant must match the accepted snapshot. Equivalent timezone offsets denote the
+same instant. A different explicitly supplied observation returns 409. Thread
+creation continues to compare its repository and harness as well.
+
+The phone therefore omits optional location on unchanged retries, including a
+restored local retry identity. A new message/key may attach the latest successful
+private device observation. Only that observation is sent, never local history.
+The existing freshness checks still decide whether tools may use it. Coordinates
+are excluded from worker requests and location-availability output; routing sends
+them to the configured routing service when needed.

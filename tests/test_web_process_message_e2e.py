@@ -1142,3 +1142,145 @@ def test_changed_delivery_identity_requires_fresh_review_without_resuming(client
     assert status["stage"] == "awaiting_approval" and status["pending_email_token"]
     assert threads._runs().get("thread-e2e", run.id).status == "awaiting_approval"
     assert threads.email_approval_preview(status)["from"] == "New <new@example.test>"
+
+
+def test_dispatch_completion_reads_its_own_work_not_a_later_turn(client, monkeypatch, tmp_path):
+    """A completion wake answers with its dispatched work's captured result.
+
+    A and B are two dispatched jobs on one target thread, captured through
+    the real ``_process_message`` boundary (fake agent, real RunService and
+    queue — nothing prefilled); C is an ordinary user turn that runs
+    afterwards and advances the checkpoint.  Each trusted completion must
+    read A/B, never C; the ordinary latest-response read still sees C.  A
+    settled work with no captured result (historical) reports unavailable
+    honestly; an unsettled one reports no response yet.
+    """
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from assist.browser.authority import mark_new_thread
+    from assist.dispatch import DISPATCH_CONTEXT
+
+    class _Chat:
+        def __init__(self, answers):
+            self.answers = list(answers)
+            self.raw = []
+
+        def message(self, text):
+            answer = self.answers.pop(0)
+            self.raw.append(HumanMessage(content=text))
+            self.raw.append(AIMessage(content=answer))
+            return answer
+
+        def pending_reply(self):
+            return None
+
+        def get_messages(self):
+            return [{"role": m.type, "content": m.content} for m in self.raw]
+
+        def get_raw_messages(self):
+            return list(self.raw)
+
+    (tmp_path / "thread-dispatcher").mkdir()
+    mark_new_thread(str(tmp_path), "thread-dispatcher")
+    chat = _Chat(["answer A", "answer B", "answer C"])
+    _stub_happy_path(monkeypatch, chat)
+
+    runs = threads._runs()
+    historical = threads._create_run("thread-e2e", "old job", work_id="work-OLD")
+    runs.transition("thread-e2e", historical.id, "success")
+    job_a = threads._create_run("thread-e2e", "job A", work_id="work-A")
+    threads._execute_run(job_a.id, "thread-e2e")
+    job_b = threads._create_run("thread-e2e", "job B", work_id="work-B")
+    threads._execute_run(job_b.id, "thread-e2e")
+    turn_c = threads._create_run("thread-e2e", "C", work_id="work-C")
+    threads._execute_run(turn_c.id, "thread-e2e")
+
+    # The real capture path stored each executed turn's own answer.
+    assert runs.get("thread-e2e", job_a.id).result == "answer A"
+    assert runs.get("thread-e2e", job_b.id).result == "answer B"
+    assert runs.get("thread-e2e", turn_c.id).result == "answer C"
+
+    def read_via_completion(work_id):
+        wake = threads._create_run(
+            "thread-dispatcher", "completion wake",
+            origin="dispatch-completion",
+            work_id=f"dispatch-completion:{work_id}",
+            assistant_id="dispatch-agent")
+        with threads._dispatch_turn_context(wake):
+            return DISPATCH_CONTEXT.get().on_read("thread-e2e")
+
+    # Each completion reads its OWN dispatched work, never the later C.
+    assert read_via_completion("work-A") == "answer A"
+    assert read_via_completion("work-B") == "answer B"
+
+    # A settled work with no captured result is unavailable, not C.
+    historical_answer = read_via_completion("work-OLD")
+    assert historical_answer is not None
+    assert "answer C" not in historical_answer
+
+    # An unsettled work reports no response yet.
+    threads._create_run("thread-e2e", "job D", work_id="work-D")
+    assert read_via_completion("work-D") is None
+
+    # An ordinary dispatch-agent turn keeps the latest-response read.
+    ad_hoc = threads._create_run(
+        "thread-dispatcher", "check", assistant_id="dispatch-agent")
+    with threads._dispatch_turn_context(ad_hoc):
+        assert DISPATCH_CONTEXT.get().on_read("thread-e2e") == "answer C"
+
+
+def test_completion_reader_follows_a_repaired_same_work_successor(client, monkeypatch, tmp_path):
+    """An approval-repair successor supersedes a stale terminal answer.
+
+    The supported same-work repair path (``RunService.repair_approval``,
+    the path ``repair_approval_core`` rechecks through) appends a pending
+    successor after an error predecessor whose approval went checkpoint-
+    blocked.  While that successor is pending, the completion must report
+    no response yet — not the failed predecessor's stale terminal state —
+    and after the successor settles with its captured answer, the
+    completion reads that.
+    """
+    from assist.dispatch import DISPATCH_CONTEXT
+    from assist.browser.authority import mark_new_thread
+
+    class _IdleChat:
+        thread_id = "thread-e2e"
+
+    (tmp_path / "thread-dispatcher").mkdir()
+    mark_new_thread(str(tmp_path), "thread-dispatcher")
+    _stub_happy_path(monkeypatch, _IdleChat())
+
+    runs = threads._runs()
+    tid = "thread-e2e"
+    action = {"name": "send_email", "args": {"to": "x@example.test",
+                                             "subject": "S", "body": "B"}}
+    failed = threads._create_run(tid, "blocked job", work_id="work-R")
+    runs.claim(tid, failed.id)
+    record = runs.publish_approval(tid, failed.id, action=action,
+                                   requests=[action],
+                                   proposal={"kind": "send_email", "action": action},
+                                   interrupt_id="gate", checkpoint_id="proposal")
+    decision = {"type": "approve", "approval_interrupt_id": "gate",
+                "email_review_identity": ("New <new@example.test>",
+                                          "cc@example.test")}
+    runs.accept_approval(tid, record.id, decision, [{"type": decision["type"]}])
+    runs.reconcile_approval(tid, record.id, checkpoint_id=None,
+                            blocked_reason="checkpoint fault")
+    # reconcile_approval with blocked_reason cancelled the execution run;
+    # repair_approval accepts a cancelled predecessor.
+    successor = runs.repair_approval(tid, record.id, checkpoint_id="cp-new")
+    assert successor.status == "pending" and successor.work_id == "work-R"
+
+    wake = threads._create_run(
+        "thread-dispatcher", "completion wake", origin="dispatch-completion",
+        work_id="dispatch-completion:work-R", assistant_id="dispatch-agent")
+
+    def read():
+        with threads._dispatch_turn_context(wake):
+            return DISPATCH_CONTEXT.get().on_read(tid)
+
+    # Unsettled successor: no response yet, never the stale error's state.
+    assert read() is None
+
+    runs.transition(tid, successor.id, "success", result="repaired answer")
+    assert read() == "repaired answer"

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import os
 import sqlite3
 import tarfile
@@ -691,6 +692,109 @@ def test_message_queues_on_the_dedicated_scheduler(monkeypatch):
     assert scheduled == [("run-a", "thread-a", {"user_priority": True})]
 
 
+def test_dispatch_message_creates_canonical_thread_and_queues_initialization(monkeypatch):
+    """The first dispatch resolves no thread, creates the canonical one, and
+    queues initialization on the dedicated scheduler."""
+    scheduled = []
+    run = SimpleNamespace(id="run-a", status="pending")
+    monkeypatch.setattr(phone_api, "_reserve_dispatch",
+                        lambda *_args: (phone_api._DISPATCH_THREAD_ID, run,
+                                        False, False, False, True, "repo-a"))
+    monkeypatch.setattr(phone_api, "_pending_initializer_needs_wake", lambda *_: True)
+    monkeypatch.setattr(phone_api.threads._INITIALIZATION_SCHEDULER, "submit",
+                        lambda run_id, tid, domain: scheduled.append((run_id, tid, domain)))
+
+    response = _client(monkeypatch).post(
+        "/api/v1/phone/dispatch/message", headers={**_auth(), "Idempotency-Key": "a" * 16},
+        json={"message": "start"})
+
+    assert response.status_code == 200
+    assert response.json()["thread_id"] == phone_api._DISPATCH_THREAD_ID
+    assert response.json()["run_id"] == "run-a"
+    assert response.json()["replayed"] is False
+    assert scheduled == [("run-a", phone_api._DISPATCH_THREAD_ID, "repo-a")]
+
+
+def test_dispatch_message_appends_to_canonical_thread_and_queues_resume(monkeypatch):
+    """A later dispatch resolves the canonical thread, appends, and queues a
+    user-priority resume — the same path the message route uses."""
+    scheduled = []
+    run = SimpleNamespace(id="run-a", status="pending")
+    monkeypatch.setattr(phone_api, "_reserve_dispatch",
+                        lambda *_args: (phone_api._DISPATCH_THREAD_ID, run,
+                                        False, False, False, False, None))
+    monkeypatch.setattr(phone_api.threads._RESUME_SCHEDULER, "submit",
+                        lambda run_id, tid, **kwargs: scheduled.append((run_id, tid, kwargs)))
+
+    response = _client(monkeypatch).post(
+        "/api/v1/phone/dispatch/message", headers={**_auth(), "Idempotency-Key": "a" * 16},
+        json={"message": "continue"})
+
+    assert response.status_code == 200
+    assert response.json()["thread_id"] == phone_api._DISPATCH_THREAD_ID
+    assert response.json()["replayed"] is False
+    assert scheduled == [("run-a", phone_api._DISPATCH_THREAD_ID, {"user_priority": True})]
+
+
+def test_dispatch_message_replay_does_not_reschedule(monkeypatch):
+    """A replayed dispatch returns its original Run without queueing new work."""
+    scheduled = []
+    run = SimpleNamespace(id="run-a", status="pending")
+    monkeypatch.setattr(phone_api, "_reserve_dispatch",
+                        lambda *_args: (phone_api._DISPATCH_THREAD_ID, run,
+                                        False, True, False, True, "repo-a"))
+    monkeypatch.setattr(phone_api, "_pending_initializer_needs_wake", lambda *_: False)
+    monkeypatch.setattr(phone_api.threads._INITIALIZATION_SCHEDULER, "submit",
+                        lambda *_: scheduled.append(True))
+
+    response = _client(monkeypatch).post(
+        "/api/v1/phone/dispatch/message", headers={**_auth(), "Idempotency-Key": "a" * 16},
+        json={"message": "start"})
+
+    assert response.status_code == 200
+    assert response.json()["replayed"] is True
+    assert scheduled == []
+
+
+def test_canonical_dispatch_thread_id_is_deterministic_and_sidecar_gated(tmp_path, monkeypatch):
+    """The canonical id is derived, a valid thread id, and resolved only when the
+    thread directory exists and its sidecar names the dispatch agent."""
+    import hashlib
+
+    tid = phone_api._DISPATCH_THREAD_ID
+    assert tid == "dispatch-" + hashlib.sha256(b"dispatch-agent").hexdigest()[:32]
+    assert phone_api._ID_RE.match(tid)
+
+    thread_dir = tmp_path / tid
+    monkeypatch.setattr(state.MANAGER, "thread_dir", lambda _tid: str(tmp_path / _tid))
+
+    # No directory yet: not resolved.
+    assert phone_api._canonical_dispatch_thread_id() is None
+
+    thread_dir.mkdir()
+    monkeypatch.setattr(state, "thread_assistant", lambda _tid: "dispatch-agent")
+    assert phone_api._canonical_dispatch_thread_id() == tid
+
+    # A stale deterministic id that once belonged to a different assistant.
+    monkeypatch.setattr(state, "thread_assistant", lambda _tid: "general-agent")
+    assert phone_api._canonical_dispatch_thread_id() is None
+
+
+def test_dispatch_message_sanitizes_an_unavailable_run_store(monkeypatch):
+    """The dispatch route inherits the run-store 503 contract."""
+    error = phone_api.RunStoreUnavailable("bad durable record")
+    monkeypatch.setattr(phone_api, "_reserve_dispatch",
+                        lambda *_args: (_ for _ in ()).throw(error))
+
+    response = _client(monkeypatch).post(
+        "/api/v1/phone/dispatch/message", headers={**_auth(), "Idempotency-Key": "a" * 16},
+        json={"message": "start"})
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"detail": "run-store-unavailable"}
+
+
 @pytest.mark.parametrize("route", ["create", "send"])
 def test_phone_admission_sanitizes_an_unavailable_run_store(monkeypatch, route):
     error = phone_api.RunStoreUnavailable("bad durable record")
@@ -1129,7 +1233,8 @@ def test_logical_cancel_closes_only_its_chain_and_dispatches_one_follower(
         monkeypatch, stub_browser_fence):
     def run(identifier, work_id, status):
         return SimpleNamespace(id=identifier, work_id=work_id, status=status, resume_decision=None, approval_id=None,
-                               updated_at=1, error=None, cancel_cleanup=None)
+                               updated_at=1, error=None, cancel_cleanup=None, mode="turn", dispatch_key=None,
+                               thread_id="thread-a")
 
     predecessor = run("run-a", "work-a", "interrupted")
     successor = run("run-b", "work-a", "pending")
@@ -1302,7 +1407,8 @@ def test_phone_cancel_retry_replays_a_pending_cleanup_receipt(
     """A failed final receipt repeats cleanup, then records completion once durable."""
     def run(identifier, work_id, status):
         return SimpleNamespace(id=identifier, work_id=work_id, status=status, resume_decision=None, approval_id=None,
-                               updated_at=1, error=None, cancel_cleanup=None)
+                               updated_at=1, error=None, cancel_cleanup=None, mode="turn", dispatch_key=None,
+                               thread_id="thread-a")
 
     predecessor = run("run-a", "work-a", "interrupted")
     successor = run("run-b", "work-a", "pending")
@@ -2753,3 +2859,80 @@ def test_phone_open_nonempty_json_requires_a_revision(tmp_path, monkeypatch, pay
     assert state._has_urgent("thread-a")
     assert (directory / "unseen_response").exists()
     assert (directory / "urgent_response").exists()
+
+
+def test_phone_saved_location_survives_real_admission_without_restamping(tmp_path, monkeypatch):
+    """Authenticated ordinary send stores an old fix privately on its durable Run."""
+    service, _ = _real_run_admission(tmp_path, monkeypatch)
+    fix = {"lat": 12.5, "lon": 34.5, "observed_at": "2026-12-01T12:00:00+00:00"}
+    client = _client(monkeypatch)
+    headers = {**_auth(), "Idempotency-Key": "saved-location-key"}
+    response = client.post("/api/v1/phone/threads/thread-a/messages", headers=headers,
+                           json={"message": "Where am I?", "location": fix})
+    assert response.status_code == 200, response.text
+    run = service.get("thread-a", response.json()["run_id"])
+    assert run.location == fix
+    assert "location" not in response.json()
+    replay = client.post("/api/v1/phone/threads/thread-a/messages", headers=headers,
+                         json={"message": "Where am I?"})
+    assert replay.status_code == 200 and replay.json()["replayed"]
+    assert service.get("thread-a", run.id).location == fix
+
+
+@pytest.mark.parametrize("fix", [
+    {"lat": 91.0, "lon": 1.0, "observed_at": "2026-12-01T12:00:00Z"},
+    {"lat": 1.0, "lon": 1.0, "observed_at": "2026-12-01T12:00:00"},
+    {"lat": 1.0, "lon": 1.0, "observed_at": "bad"},
+])
+def test_phone_rejects_invalid_saved_location(tmp_path, monkeypatch, fix):
+    service, _ = _real_run_admission(tmp_path, monkeypatch)
+    response = _client(monkeypatch).post(
+        "/api/v1/phone/threads/thread-a/messages",
+        headers={**_auth(), "Idempotency-Key": "invalid-location-key"},
+        json={"message": "hello", "location": fix})
+    assert response.status_code == 422
+    assert not service.list("thread-a")
+
+
+@pytest.mark.parametrize("harness", ["deepagents", "hermes"])
+def test_phone_first_message_passes_original_location_to_shared_admission(tmp_path, monkeypatch, harness):
+    """Both phone harnesses use the existing first-Run snapshot argument."""
+    fix = {"lat": 12.5, "lon": 34.5, "observed_at": "2026-12-01T12:00:00+00:00"}
+    body = phone_api._CreateThread.model_validate_json(json.dumps(
+        {"message": "hello", "harness": harness, "location": fix}))
+    monkeypatch.setattr(state.MANAGER, "thread_dir", lambda tid: str(tmp_path / tid))
+    monkeypatch.setattr(phone_api, "_phone_thread_limit_reached", lambda: False)
+    monkeypatch.setattr(phone_api, "_phone_initialization_limit_reached", lambda: False)
+    captured = {}
+    run = SimpleNamespace(id="new-run")
+
+    def admit(*args, **kwargs):
+        captured.update(kwargs)
+        return kwargs["thread_id"], run.id, None
+
+    monkeypatch.setattr(phone_api.threads, "create_thread_with_message_core", admit)
+    monkeypatch.setattr(phone_api.threads, "_runs", lambda: SimpleNamespace(get=lambda *_: run))
+    phone_api._create_and_submit(body, "first-location-key")
+    assert captured["engine"] == harness
+    assert phone_api.threads._location_to_fields(captured["location"]) == fix
+
+
+def test_phone_changed_location_queues_its_own_turn_instead_of_losing_fix(tmp_path, monkeypatch):
+    service, _ = _real_run_admission(tmp_path, monkeypatch)
+    client = _client(monkeypatch)
+    fix = {"lat": 12.5, "lon": 34.5, "observed_at": "2026-12-01T12:00:00+00:00"}
+    def send(key, location):
+        return client.post("/api/v1/phone/threads/thread-a/messages",
+                           headers={**_auth(), "Idempotency-Key": key},
+                           json={"message": "Where am I?", "location": location})
+    first = send("original-location-key", fix)
+    owner = service.claim("thread-a", first.json()["run_id"])
+    monkeypatch.setattr(phone_api.threads, "_get_status", lambda _: {"stage": "processing"})
+    monkeypatch.setattr(phone_api.threads, "_TURN_INTERJECTION", {"thread-a": {"run_id": owner.id}})
+    newer = {**fix, "lat": 13.5, "observed_at": "2026-12-01T12:05:00+00:00"}
+    second = send("newer-location-key", newer)
+    assert second.status_code == 200, second.text
+    follower = service.get("thread-a", second.json()["run_id"])
+    assert follower.location == newer
+    assert follower.interjection_work_id == owner.work_id
+    assert phone_api.threads._pending_run_records("thread-a") == []

@@ -286,14 +286,18 @@ def test_native_pause_commits_one_notification_without_finally_redispatch(hermes
     from assist.thread_queue import ThreadAffinityQueue, ThreadPauseRequested
     hermes_threads.set_enabled(True)
     tid = threads.MANAGER.reserve_visible("hermes")
-    run = threads._create_run(tid, None, resume=True, pending_text="Keep native work")
+    from assist.location import LocationSnapshot
+    from datetime import datetime, timezone
+    fix = LocationSnapshot(12.5, 34.5, datetime.now(timezone.utc))
+    run = threads._create_run(tid, "Keep native work", user_origin=True, location=fix)
     events = []
     def pause(*_args, **_kwargs):
         raise ThreadPauseRequested()
     @contextmanager
     def git_scope(*_args, **_kwargs):
         from contextlib import nullcontext
-        yield SimpleNamespace(preserve_on_error=lambda _tz: nullcontext())
+        yield SimpleNamespace(prepare=lambda _tz: None,
+                              preserve_on_error=lambda _tz: nullcontext())
     monkeypatch.setattr(threads, "THREAD_QUEUE", ThreadAffinityQueue())
     monkeypatch.setattr(threads._HERMES_RUNTIME, "run_slice", pause)
     monkeypatch.setattr(threads._HERMES_RUNTIME, "release_slice", lambda _tid: None)
@@ -304,6 +308,12 @@ def test_native_pause_commits_one_notification_without_finally_redispatch(hermes
     threads._execute_hermes_run(run, user_priority=False)
     assert events == ["ticket"]
     assert threads._runs().get(tid, run.id).status == "interrupted"
+
+    successor = threads._runs().list(tid)[-1]
+    assert successor.location == run.location
+    follower, _ = threads._accept_message_run(tid, "Same saved fix", location=fix,
+                                              dispatch_key="phone:same-fix-after-pause")
+    assert [item["id"] for item in threads._hermes_steering(successor)] == [follower.id]
 
 
 def test_duplicate_recovery_does_not_wait_on_runtime_teardown_lock(hermes_threads, monkeypatch):

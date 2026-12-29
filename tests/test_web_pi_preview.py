@@ -222,7 +222,7 @@ def test_empty_hermes_thread_creation_creates_its_workspace(
     monkeypatch.setattr(threads, "HERMES_PREVIEW", _Preview(True, "hermes"))
     monkeypatch.setattr(threads, "DOMAINS", [])
 
-    response = asyncio.run(threads.create_thread(None, "hermes"))
+    response = asyncio.run(threads.create_thread(None, "hermes", None))
 
     tid = response.headers["location"].removeprefix("/thread/")
     assert (pi_threads_root / tid / "domain").is_dir()

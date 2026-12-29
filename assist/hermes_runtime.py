@@ -12,6 +12,7 @@ import threading
 from assist.browser import authority
 from assist.hermes_provider_relay import HermesProviderRelay, HermesRelayError
 from assist.model_manager import current_model_config
+from assist.location import LocationSnapshot, native_location_tools
 from assist.sandbox_manager import SandboxManager
 from assist.thread_queue import ThreadHoldExpired, ThreadPauseRequested
 
@@ -46,7 +47,14 @@ class HermesRuntimeManager:
         self.retired: set[str] = set()
 
     def _start(self, run, work_dir, agent_dir, thread_scope, admitted, egress_tools, steering=None,
-               extraction_allowed=None):
+               extraction_allowed=None, slice_expired=None):
+        # Bind the immutable accepted observation, never the mutable global cache.
+        fields = run.location
+        snapshot = None
+        if fields:
+            from datetime import datetime
+            snapshot = LocationSnapshot(fields["lat"], fields["lon"],
+                                        datetime.fromisoformat(fields["observed_at"]))
         model = self.model_config()
         # Unix socket paths are limited to 108 bytes. Keep this private,
         # ephemeral mount independent of the user's potentially long root.
@@ -63,6 +71,7 @@ class HermesRuntimeManager:
             raise
         turn = _Turn(run.work_id, work_dir, directory, relay, run.id, thread_scope)
         relay.admitted = lambda: self._provider_admitted(turn, admitted)
+        relay.slice_expired = slice_expired or (lambda: False)
         with self.lock:
             if run.thread_id in self.turns or run.thread_id in self.retired:
                 relay.server.server_close()
@@ -70,6 +79,8 @@ class HermesRuntimeManager:
                 raise HermesRuntimeError("A native invocation already owns this thread")
             self.turns[run.thread_id] = turn
         try:
+            egress_tools = tuple(egress_tools) + native_location_tools(snapshot, relay.routing)
+            relay.egress_tools.update({tool.__name__: tool for tool in egress_tools})
             Path(agent_dir).mkdir(parents=True, exist_ok=True)
             from langchain_core.utils.function_calling import convert_to_openai_tool
             schemas = [convert_to_openai_tool(tool) for tool in egress_tools]
@@ -136,11 +147,12 @@ class HermesRuntimeManager:
                 # Serialize registration and Docker creation with retirement;
                 # stop cannot finish while a late generation is still starting.
                 turn = self._start(run, work_dir, agent_dir, thread_scope, admitted, egress_tools,
-                                   steering, extraction_allowed)
+                                   steering, extraction_allowed, lambda: handle.expired)
         if not fresh:
             if turn.work_id != run.work_id or not run.resume or not turn.paused:
                 raise HermesRuntimeError("Native Hermes invocation does not match this successor")
             turn.relay.admitted = lambda: self._provider_admitted(turn, admitted)
+            turn.relay.slice_expired = lambda: handle.expired
             turn.relay.steering = steering
             turn.relay.extraction_allowed = extraction_allowed
             if self.sandboxes.current_container(work_dir) is not turn.backend.container:

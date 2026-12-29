@@ -452,8 +452,9 @@ def test_bounded_summary_disables_thinking_without_changing_the_parent_model(asy
 @pytest.mark.parametrize("model_name", [
     "Qwen3.8-27B.gguf", "NousResearch_Arete-27B-Q4_K_M.gguf",
     "nOuSrEsEaRcH_aReTe-27B-Q4_K_M.GGUF",
+    "AtomicChat_Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf", "qWeN4-35B-A3B.gguf",
 ])
-def test_qwen38_and_arete_summary_keeps_nonthinking_sampling(model_name):
+def test_qwen_summary_keeps_nonthinking_sampling(model_name):
     from assist.model_manager import OpenAIConfig, select_assistant_model
 
     calls = []
@@ -467,14 +468,23 @@ def test_qwen38_and_arete_summary_keeps_nonthinking_sampling(model_name):
     with patch("assist.model_manager._get_config", return_value=OpenAIConfig(
             "http://unit.test/v1", model_name, "EMPTY", LIMIT)):
         model = select_assistant_model(0.1)
+    if "qwen4" in model_name.lower():
+        model.extra_body = {**model.extra_body, "reasoning_effort": "xhigh",
+                            "chat_template_kwargs": {"reasoning_effort": "high"}}
+    original = copy.deepcopy(model.extra_body)
     with httpx.Client(transport=httpx.MockTransport(provider)) as client:
         root = model.root_client.with_options(http_client=client)
         model = model.model_copy(update={"root_client": root, "client": root.chat.completions})
         BoundedSummarizationMiddleware(model, StateBackend())._summary_model.invoke("Summarize")
+    assert model.extra_body == original
     assert calls[0]["temperature"] == 0.1
     assert calls[0]["min_p"] == 0.05
     assert calls[0]["chat_template_kwargs"]["enable_thinking"] is False
     assert calls[0]["max_tokens"] == 2048
+    if "qwen4" in model_name.lower():
+        assert calls[0]["reasoning_effort"] == "off"
+    else:
+        assert "reasoning_effort" not in calls[0]
 
 
 def test_observed_custom_endpoint_usage_triggers_compaction_before_context_fills():

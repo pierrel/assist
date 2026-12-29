@@ -121,3 +121,36 @@ def test_model_revocation_keeps_cleanup_owner_and_rejects_other_work():
     assert not closed and runtime.turns["native"] is turn
     assert runtime.revoke_model("native", "original")
     assert closed == [False] and runtime.turns["native"] is turn
+
+
+def test_native_start_exposes_private_location_tools_without_serializing_fix(tmp_path):
+    import json
+    from datetime import datetime, timezone
+    from assist.location import CURRENT_LOCATION
+    from assist.run_service import RunService
+
+    fix = {"lat": 12.5, "lon": 34.5, "observed_at": datetime.now(timezone.utc).isoformat()}
+    (tmp_path / "threads" / "native").mkdir(parents=True)
+    run = RunService(str(tmp_path / "threads")).create(
+        "native", "general-agent", "Where am I?", location=fix)
+    api = SimpleNamespace(exec_create=lambda *_args, **_kwargs: {"Id": "fixture"},
+                          exec_start=lambda *_args, **_kwargs: iter(()),
+                          exec_inspect=lambda *_args: {"ExitCode": 0})
+    backend = SimpleNamespace(container=SimpleNamespace(id="fixture", client=SimpleNamespace(api=api)))
+    manager = HermesRuntimeManager(
+        sandbox_manager=SimpleNamespace(get_hermes_sandbox_backend=lambda *_a, **_kw: backend,
+                                        cleanup_verified=lambda *_a: None,
+                                        current_container=lambda *_a: backend.container),
+        model_config=lambda: SimpleNamespace(url="http://127.0.0.1:1/v1", api_key="fixture",
+                                             model="fixture", context_len=8192))
+    try:
+        turn = manager._start(run, str(tmp_path / "workspace"), str(tmp_path / "agent"),
+                              (str(tmp_path / "threads"), "native"), lambda: True, ())
+        request = json.loads((turn.control_dir / "request.json").read_text())
+        assert {item["function"]["name"] for item in request["egress_tools"]} == {
+            "get_location", "travel", "directions"}
+        assert "assist_egress" in request["toolsets"]
+        assert "12.5" not in json.dumps(request) and "34.5" not in json.dumps(request)
+        assert CURRENT_LOCATION in turn.relay.egress_tools["get_location"]()
+    finally:
+        manager.stop("native")

@@ -165,6 +165,7 @@ class Thread:
                  sandbox_backend=None,
                  agent_dir: str | None = None,
                  scratch_dir: str | None = None,
+                 secret_dir: str | None = None,
                  on_queue_state: Callable[[str], None] | None = None,
                  thread_datastore_path: str | None = None,
                  agent=None):
@@ -188,6 +189,7 @@ class Thread:
         runs. It is mutually exclusive with `spec`; ordinary embedders use the
         single `AgentSpec` declaration surface.
 
+        ``secret_dir`` shares the owning thread's read-only host secret-file route.
         Passing ``agent_dir`` enables per-thread persistent working state. Passing
         ``scratch_dir`` maps persistent private scratch to ``/tmp`` when this
         local Thread has no Docker sandbox. Managed parents and trusted children
@@ -252,7 +254,7 @@ class Thread:
         self.agent = agent or create_agent(
             self.model, working_dir=working_dir, checkpointer=checkpointer,
             sandbox_backend=sandbox_backend, agent_dir=agent_dir,
-            scratch_dir=scratch_dir,
+            scratch_dir=scratch_dir, secret_dir=secret_dir,
             thread_data_available=thread_datastore_path is not None,
             spec=spec)
 

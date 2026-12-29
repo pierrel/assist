@@ -132,3 +132,90 @@ def test_parent_child_and_later_turn_share_native_agent_state(tmp_path, monkeypa
                     pass
         manager.conn.close()
         network.remove()
+
+
+def test_secret_storage_failure_does_not_block_ordinary_generation(tmp_path, monkeypatch):
+    from assist import ephemeral_secrets
+    from assist.browser import authority
+    from assist.run_service import RunService
+    from assist.sandbox_manager import SandboxManager
+    root = tmp_path / 'threads'
+    work = root / 'parent' / 'domain'
+    work.mkdir(parents=True)
+    authority.mark_new_thread(str(root), 'parent')
+    run = RunService(str(root)).create('parent', 'general-agent', 'Ordinary synthetic turn', user_origin=True)
+    client = MagicMock()
+    container = client.containers.run.return_value
+    container.id = 'synthetic-generation'
+    monkeypatch.setattr(SandboxManager, '_containers', {})
+    monkeypatch.setattr(SandboxManager, '_generation_owners', {})
+    monkeypatch.setattr(SandboxManager, '_get_docker_client', lambda: client)
+    monkeypatch.setattr(SandboxManager, '_ensure_egress_proxy_running', lambda *_a: None)
+    monkeypatch.setattr(SandboxManager, '_record_egress_client', lambda *_a, **_kw: None)
+    monkeypatch.setattr(ephemeral_secrets, 'directory', MagicMock(side_effect=OSError('private tmpfs unavailable')))
+    with patch('assist.browser.manager.BrowserManager.reconcile_startup', return_value=True), \
+         patch('assist.browser.manager.BrowserManager.confirm_owner_stopped'), \
+         patch('assist.sandbox_expiry.arm'):
+        backend = SandboxManager.get_sandbox_backend(str(work), thread_scope=(str(root), 'parent'), owner_run_id=run.id)
+    assert backend is not None
+    assert backend.native_secrets is False
+    assert not any(mount['bind'] == '/secrets' for mount in client.containers.run.call_args.kwargs['volumes'].values())
+
+
+@pytest.mark.skipif(os.getenv('ASSIST_BROWSER_DOCKER_TEST') != '1', reason='explicit isolated Docker proof')
+def test_optional_secret_mount_actual_unavailable_and_recovery(tmp_path, monkeypatch):
+    import docker
+    from fastapi import HTTPException
+    from assist import ephemeral_secrets, sandbox_manager as module
+    from assist.browser import authority
+    from assist.run_service import RunService
+    from assist.sandbox_manager import SandboxManager
+    from manage.web.phone_api import _put_secret
+    client = docker.from_env(timeout=5)
+    network = client.networks.create('assist-secret-recovery-' + uuid4().hex[:10], internal=True)
+    root = tmp_path / 'threads'
+    work = root / 'parent' / 'domain'
+    work.mkdir(parents=True)
+    authority.mark_new_thread(str(root), 'parent')
+    runs = RunService(str(root))
+    monkeypatch.setattr(SandboxManager, '_containers', {})
+    monkeypatch.setattr(SandboxManager, '_generation_owners', {})
+    monkeypatch.setattr(SandboxManager, '_get_docker_client', lambda: client)
+    monkeypatch.setattr(SandboxManager, '_ensure_egress_proxy_running', lambda *_: None)
+    monkeypatch.setattr(SandboxManager, '_record_egress_client', lambda *_a, **_k: None)
+    monkeypatch.setattr(SandboxManager, '_forget_egress_client', lambda *_a, **_k: None)
+    monkeypatch.setattr(module, 'SANDBOX_IMAGE', os.environ['ASSIST_BROWSER_TEST_SANDBOX_IMAGE'])
+    monkeypatch.setattr(module, 'EGRESS_NETWORK', network.name)
+    secret_dir = ephemeral_secrets.directory(str(work.parent))
+    backends = []
+    try:
+        secret_dir.chmod(0o755)
+        for turn in (1, 2):
+            run = runs.create('parent', 'general-agent', 'Synthetic ordinary turn', user_origin=True)
+            backend = SandboxManager.get_sandbox_backend(str(work), thread_scope=(str(root), 'parent'), owner_run_id=run.id)
+            assert backend is not None
+            backends.append(backend)
+            assert backend.execute('printf ordinary-turn-works').exit_code == 0
+            if turn == 1:
+                assert backend.native_secrets is False
+                secret_dir.chmod(0o700)
+                with pytest.raises(HTTPException) as rejected:
+                    _put_secret(str(work.parent), 'synthetic-recovery-marker')
+                assert rejected.value.status_code == 409
+                assert not list(secret_dir.iterdir())
+                backend.container.reload()
+                assert backend.container.status == 'running'
+            else:
+                assert backend.native_secrets is True
+                issued = _put_secret(str(work.parent), 'synthetic-recovery-marker')
+                result = backend.execute('cat ' + shlex.quote(issued['path']))
+                assert result.exit_code == 0 and result.output.strip() == 'synthetic-recovery-marker'
+            SandboxManager.cleanup(str(work), backend.container)
+        print({'ordinary_unavailable':True, 'retained_generation_rejected_without_stop':True, 'normal_lifecycle_recovered':True, 'generation_ids':[b.container.id for b in backends]})
+    finally:
+        secret_dir.chmod(0o700)
+        for backend in backends:
+            SandboxManager.cleanup(str(work), backend.container)
+        for path in secret_dir.iterdir(): path.unlink()
+        secret_dir.rmdir()
+        network.remove()
