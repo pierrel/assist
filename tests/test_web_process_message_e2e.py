@@ -591,10 +591,7 @@ def test_browser_cleanup_failure_still_reaps_shell_container(client, monkeypatch
 
 
 def test_recursion_limit_sets_error_status(client, monkeypatch):
-    """The prod symptom pin: when the runaway backstop fires (GraphRecursionError,
-    now terminal), the turn must reach a TERMINAL error status with narrow/split
-    guidance — NOT stay wedged at 'processing' (the 70-min prod incident) and NOT
-    dump a raw langgraph exception repr."""
+    """A real cap exception reaches terminal error status without raw diagnostics."""
     from langgraph.errors import GraphRecursionError
 
     class _RunawayChat:
@@ -611,7 +608,8 @@ def test_recursion_limit_sets_error_status(client, monkeypatch):
     assert r.status_code == 303, r.text
     status = _wait_for_terminal_status("thread-e2e")
     assert status.get("stage") == "error"
-    assert "step limit" in (status.get("error") or "").lower(), status.get("error")
+    from assist.middleware.execution_limit import EXECUTION_LIMIT_ERROR
+    assert status["error"] == EXECUTION_LIMIT_ERROR
 
 
 def test_process_message_reaps_registered_container_when_creation_then_raises(
@@ -1142,3 +1140,40 @@ def test_changed_delivery_identity_requires_fresh_review_without_resuming(client
     assert status["stage"] == "awaiting_approval" and status["pending_email_token"]
     assert threads._runs().get("thread-e2e", run.id).status == "awaiting_approval"
     assert threads.email_approval_preview(status)["from"] == "New <new@example.test>"
+
+
+def test_compiled_graph_exhaustion_keeps_saved_work_and_projects_run_error(client, monkeypatch, tmp_path):
+    """The real 550-step graph fails through Run dispatch and the desktop snapshot."""
+    from langchain.agents import create_agent
+    from langchain_core.messages import AIMessage
+    from langchain_core.tools import tool
+    from langgraph.checkpoint.memory import InMemorySaver
+    from assist.thread import Thread
+    from assist.middleware.execution_limit import EXECUTION_LIMIT_ERROR, ExecutionLimitMiddleware, LIMIT_WARNING, WRAP_UP_WARNING
+    from tests.middleware.test_execution_limit import RecordingModel
+    from manage.web import phone_api
+    path=tmp_path/"partial.md"; path.write_text("original")
+    @tool
+    def inspect_item() -> str:
+        """Save a synthetic partial result and continue."""
+        path.write_text("saved partial work")
+        return "Partial result saved; task still unfinished."
+    model=RecordingModel(responses=[])
+    graph=create_agent(model,tools=[inspect_item],middleware=[ExecutionLimitMiddleware()],checkpointer=InMemorySaver())
+    chat=Thread(str(tmp_path/"thread-e2e"),agent=graph,model=model,thread_id="thread-e2e")
+    _stub_happy_path(monkeypatch,chat)
+    _spy_cleanup(monkeypatch)
+    run=threads._create_run("thread-e2e","Keep inspecting the synthetic items.")
+    threads._execute_run(run.id,"thread-e2e")
+    finished=threads._runs().get("thread-e2e",run.id)
+    assert chat.runconfig["recursion_limit"]==550
+    assert finished.status=="error" and finished.error.startswith(EXECUTION_LIMIT_ERROR)
+    assert threads._get_status("thread-e2e")["error"].startswith(EXECUTION_LIMIT_ERROR)
+    assert path.read_text()=="saved partial work"
+    assert any(LIMIT_WARNING in str(p[0].content) for p in model.prompts)
+    assert sum(WRAP_UP_WARNING in str(p[0].content) for p in model.prompts)>1
+    assert not any(isinstance(m,AIMessage) and m.content for m in chat.get_raw_messages())
+    snapshot=phone_api._snapshot("thread-e2e")
+    assert snapshot["thread"]["status"]=="error"
+    assert snapshot["thread"]["error"]==EXECUTION_LIMIT_ERROR
+    assert phone_api._logical_status("thread-e2e",run.id)["error"]==EXECUTION_LIMIT_ERROR

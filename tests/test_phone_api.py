@@ -2753,3 +2753,23 @@ def test_phone_open_nonempty_json_requires_a_revision(tmp_path, monkeypatch, pay
     assert state._has_urgent("thread-a")
     assert (directory / "unseen_response").exists()
     assert (directory / "urgent_response").exists()
+
+
+@pytest.mark.parametrize("suffix", ["", " private https://user:secret@example.invalid diagnostics"])
+def test_execution_limit_warning_is_safe_in_desktop_snapshot(tmp_path,monkeypatch,suffix):
+    from assist.middleware.execution_limit import EXECUTION_LIMIT_ERROR
+    _thread_environment(tmp_path,monkeypatch,[])
+    monkeypatch.setattr(state,"_get_status",lambda tid:{"stage":"error","error":EXECUTION_LIMIT_ERROR+suffix})
+    snapshot=phone_api._snapshot("thread-a")
+    assert snapshot["thread"]["error"]==EXECUTION_LIMIT_ERROR
+    assert "secret" not in str(snapshot)
+
+
+@pytest.mark.parametrize("suffix", ["", " private https://user:secret@example.invalid diagnostics"])
+def test_execution_limit_warning_is_safe_in_logical_run(monkeypatch,suffix):
+    from assist.middleware.execution_limit import EXECUTION_LIMIT_ERROR
+    monkeypatch.setattr(phone_api,"_thread_dir",lambda tid:"/thread-a")
+    monkeypatch.setattr(phone_api.threads,"_runs",lambda:SimpleNamespace(list_with_revision=lambda tid:([SimpleNamespace(
+        id="run-a",work_id="work-a",status="error",error=EXECUTION_LIMIT_ERROR+suffix,updated_at="2026-12-29T22:00:00Z")],0)))
+    monkeypatch.setattr(state,"_get_status",lambda tid:{"stage":"error"})
+    assert phone_api._logical_status("thread-a","run-a")["error"]==EXECUTION_LIMIT_ERROR

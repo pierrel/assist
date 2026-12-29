@@ -1,30 +1,37 @@
-"""Warn while useful work can finish, then return an honest status before the cap.
+"""Warn at 50 remaining graph steps and urge an immediate answer at 25.
 
-RemainingSteps is relative to the current LangGraph execution, even when its
-checkpoint step numbers include earlier turns. The warning uses the ordinary
-model/tool path. The last 25 steps are reserved for a deterministic terminal
-message; completed effects and approvals keep their normal flow. Only the
-warning flag is checkpointed. Continuations retain it; a new entry resets it.
-The hard recursion limit and ordinary model/provider error behavior remain.
+RemainingSteps is relative to the current execution, including reused checkpoints.
+Both warnings use the ordinary model/tool path and leave the hard cap unchanged.
+Only the warning flag is checkpointed; continuations retain it, new turns reset it.
 """
 from typing import Annotated
 
 from langchain.agents.middleware import AgentMiddleware, AgentState
-from langchain.agents.middleware.types import ModelResponse, PrivateStateAttr
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain.agents.middleware.types import PrivateStateAttr
+from langchain_core.messages import SystemMessage
 from langgraph.managed.is_last_step import RemainingStepsManager
-
-from assist.middleware.loop_detection import _last_successful_artifact
 
 
 FINALIZATION_STEPS = 50
-TERMINAL_STEPS = 25
+WRAP_UP_STEPS = 25
 EXECUTION_STEP_LIMIT = 500 + FINALIZATION_STEPS
 LIMIT_WARNING = (
     "You are nearing the execution limit. If you have a clear path to finish "
     "within the remaining budget, finish. Otherwise stop investigating and "
     "honestly report completed work, unfinished work and blockers. Never claim "
     "pending actions succeeded."
+)
+
+WRAP_UP_WARNING = (
+    "You have very few execution steps left. Wrap up immediately in your own "
+    "words: honestly report completed work, unfinished work and blockers. Stop "
+    "investigating or making further changes. Never claim pending actions "
+    "succeeded. If you exhaust the remaining budget, the user receives an "
+    "execution-limit error instead of your answer. Return your answer now."
+)
+EXECUTION_LIMIT_ERROR = (
+    "The execution step limit was reached and this request was stopped. "
+    "Some changes may already be saved. Review the saved work before continuing."
 )
 
 
@@ -49,22 +56,10 @@ class ExecutionLimitMiddleware(AgentMiddleware):
     def wrap_model_call(self, request, handler):
         if not request.state.get("execution_limit_warned", False):
             return handler(request)
-        if request.state["remaining_steps"] > TERMINAL_STEPS:
-            base = request.system_message
-            system = (base.model_copy(update={"content": [
-                *base.content_blocks, {"type": "text", "text": f"\n\n{LIMIT_WARNING}"},
-            ]}) if base else SystemMessage(content=LIMIT_WARNING))
-            return handler(request.override(system_message=system))
-
-        # Do not spend the terminal reserve on another model call or tool plan.
-        # Cite only a confirmed current-turn operation, never whole-task success.
-        history = [message for message in request.messages
-                   if not isinstance(message, ToolMessage) or message.status != "error"]
-        artifact = (_last_successful_artifact(history)
-                    if any(isinstance(message, HumanMessage) for message in history) else None)
-        text = "I stopped near the execution limit. "
-        text += (f"A file operation completed on `{artifact}`, but I haven't verified "
-                 "that the whole request is complete." if artifact else
-                 "I can't confirm that the whole request is complete; the confirmed "
-                 "results remain in the conversation.")
-        return ModelResponse(result=[AIMessage(content=text)])
+        warning = (WRAP_UP_WARNING if request.state["remaining_steps"] <= WRAP_UP_STEPS
+                   else LIMIT_WARNING)
+        base = request.system_message
+        system = (base.model_copy(update={"content": [
+            *base.content_blocks, {"type": "text", "text": f"\n\n{warning}"},
+        ]}) if base else SystemMessage(content=warning))
+        return handler(request.override(system_message=system))

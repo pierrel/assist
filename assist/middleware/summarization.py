@@ -4,9 +4,7 @@ Deep Agents retains the raw message log and offloads compacted history. Its
 untrimmed summary call can itself overflow; its one-shot retry can also leave
 an oversized suffix. Split overflowing summary inputs and keep reducing rejected
 full requests. Require a recoverable history path before summarizing, and commit
-the summary event only after the complete request succeeds. At the terminal
-execution cutoff, forward the original request to the inner limit guard without
-compacting or making a summary call.
+the summary event only after the complete request succeeds.
 """
 from deepagents.middleware.summarization import (
     SummarizationMiddleware, compute_summarization_defaults,
@@ -20,7 +18,6 @@ from langgraph.constants import TAG_NOSTREAM
 from openai import BadRequestError
 
 from assist.model_manager import is_qwen38_or_arete
-from assist.middleware.execution_limit import TERMINAL_STEPS
 
 
 def _overflow(exc):
@@ -141,9 +138,6 @@ class BoundedSummarizationMiddleware(SummarizationMiddleware):
                 "summary_message": new, "file_path": path}
 
     def wrap_model_call(self, request, handler):
-        if (request.state.get("execution_limit_warned")
-                and request.state["remaining_steps"] <= TERMINAL_STEPS):
-            return handler(request)
         messages, summarize = self._effective_request(request)
         error = None
         if not summarize:
@@ -183,9 +177,6 @@ class BoundedSummarizationMiddleware(SummarizationMiddleware):
                                          command=Command(update={"_summarization_event": event}))
 
     async def awrap_model_call(self, request, handler):
-        if (request.state.get("execution_limit_warned")
-                and request.state["remaining_steps"] <= TERMINAL_STEPS):
-            return await handler(request)
         messages, summarize = self._effective_request(request)
         error = None
         if not summarize:

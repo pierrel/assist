@@ -36,6 +36,7 @@ from langchain_core.messages import convert_to_messages
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from assist.domain_manager import current_branch
+from assist.middleware.execution_limit import EXECUTION_LIMIT_ERROR
 from assist.git_sync import GitSyncError, read_state as read_git_binding
 from assist.run_service import (AWAITING_APPROVAL_STATUSES, InvalidRunTransition,
                                 ObservationToken, RunStoreUnavailable, TERMINAL_STATUSES)
@@ -672,8 +673,7 @@ def _snapshot(tid: str, before: str | None = None) -> dict[str, Any]:
             "active_run": _active_thread_run(tid),
             "approval_count": approval_count,
             "approval_results": approval_results,
-            "error": ("Thread failed; inspect Assist Web for details."
-                      if status.get("error") else None),
+            "error": _public_error(status.get("error"), "Thread"),
             "publication_notice": status.get("git_notice"),
             "workspace": _thread_workspace(tid),
             "revision": revision,
@@ -977,6 +977,15 @@ def _observation_invalidation(
         return revision, token, state._get_status(tid).get("stage", "ready")
 
 
+def _public_error(error: str | None, scope: str) -> str | None:
+    """Expose only the fixed cap warning, never its diagnostic suffix or raw errors."""
+    if not error:
+        return None
+    if error.startswith(EXECUTION_LIMIT_ERROR):
+        return EXECUTION_LIMIT_ERROR
+    return f"{scope} failed; inspect Assist Web for details."
+
+
 def _logical_status_locked(
         tid: str, run_id: str, *, with_revision: bool = False,
         with_runs: bool = False, include_cleanup: bool = False, with_token: bool = False,
@@ -1009,8 +1018,7 @@ def _logical_status_locked(
             status = "transitioning"
     projection = {"id": accepted.id, "thread_id": tid, "work_id": accepted.work_id,
                   "physical_run_id": selected.id, "status": status,
-                  "error": ("Run failed; inspect Assist Web for details."
-                            if selected.error else None), "updated_at": selected.updated_at,
+                  "error": _public_error(selected.error, "Run"), "updated_at": selected.updated_at,
                   "thread_status": thread_status}
     if include_cleanup:
         projection["cancel_cleanup"] = accepted.cancel_cleanup
