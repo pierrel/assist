@@ -18,7 +18,7 @@ from . import test_itinerary_edit_completion as scenario
 
 
 DINNER_PROMPT = "Alright, please update the itinerary accordingly."
-_DINNER_READS = [(0, 30), (58, 18), (89, 22), (142, 24), (159, 26),
+_DINNER_READS = [(0, 60), (58, 18), (89, 22), (142, 24), (159, 26),
                  (205, 28), (238, 24), (260, 24), (317, 22), (362, 22),
                  (394, 22), (420, 24), (474, 24), (531, 22),
                  (340, 22), (188, 18), (95, 20), (124, 20)]
