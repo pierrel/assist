@@ -3,8 +3,8 @@
 RemainingSteps is relative to the current LangGraph execution, even when its
 checkpoint step numbers include earlier turns. After delivery the warning stays
 in model context; only its delivery flag is checkpointed. Continuations retain
-that flag, and a new graph entry resets it. Finalization disables new tool
-requests and keeps a model response opportunity. An unusable response becomes
+that flag, and a new graph entry resets it. Finalization blocks new tool
+dispatch while keeping a model response opportunity. An unusable response becomes
 an honest incomplete-status message; earlier effects and approvals remain in
 their normal flow. The terminal recursion error keeps its ordinary behavior.
 """
@@ -12,10 +12,11 @@ from typing import Annotated
 
 from langchain.agents.middleware import AgentMiddleware, AgentState
 from langchain.agents.middleware.types import ModelResponse, PrivateStateAttr
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.managed.is_last_step import RemainingStepsManager
+from langgraph.constants import TAG_NOSTREAM
 
-from assist.middleware.empty_response_recovery import _is_empty_terminal
+from assist.middleware.empty_response_recovery import _content_to_text, _is_empty_terminal
 from assist.middleware.loop_detection import _last_successful_artifact
 
 
@@ -54,19 +55,36 @@ class ExecutionLimitMiddleware(AgentMiddleware):
         system = (base.model_copy(update={"content": [
             *base.content_blocks, {"type": "text", "text": f"\n\n{LIMIT_WARNING}"},
         ]}) if base else SystemMessage(content=LIMIT_WARNING))
-        response = handler(request.override(system_message=system, tool_choice="none"))
+        # The final instruction is ephemeral: it must not become a user turn
+        # or hide earlier current-turn file results from the fallback below.
+        # Buffer this response until validation so raw tool markup cannot leak
+        # through token callbacks before the final-state guard rejects it.
+        model = request.model.model_copy(update={
+            "tags": [*(request.model.tags or []), TAG_NOSTREAM],
+            "disable_streaming": True,
+        })
+        response = handler(request.override(
+            system_message=system, model=model, tools=[], tool_choice="none",
+            messages=[*request.messages, HumanMessage(content=LIMIT_WARNING)],
+        ))
         messages = [response] if isinstance(response, AIMessage) else response.result
-        ai = next((message for message in messages if isinstance(message, AIMessage)), None)
-        if (ai is not None and not ai.tool_calls and not ai.invalid_tool_calls
-                and not _is_empty_terminal(ai)):
+        ai_messages = [message for message in messages if isinstance(message, AIMessage)]
+        ai = ai_messages[-1] if ai_messages else None
+        if (ai is not None and not any(message.tool_calls or message.invalid_tool_calls
+                                      for message in ai_messages)
+                and not _is_empty_terminal(ai)
+                and not any("<tool_call" in _content_to_text(message.content).lower()
+                            for message in ai_messages)):
             return response
 
-        # A provider can violate tool_choice or return no usable text. Do not
-        # dispatch those calls or let generic empty recovery claim completion.
-        artifact = _last_successful_artifact([
+        # A provider can still emit calls or tool markup, or no usable text. Do
+        # not dispatch them or let generic empty recovery claim completion.
+        history = [
             message for message in request.messages
             if not isinstance(message, ToolMessage) or message.status != "error"
-        ])
+        ]
+        artifact = (_last_successful_artifact(history)
+                    if any(isinstance(message, HumanMessage) for message in history) else None)
         text = "I couldn't produce a final summary before stopping near the execution limit. "
         text += (f"A file operation completed on `{artifact}`, but I haven't verified "
                  "that the whole request is complete." if artifact else

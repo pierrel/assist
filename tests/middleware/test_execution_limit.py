@@ -23,10 +23,15 @@ class RecordingModel(FakeMessagesListChatModel):
     steps: list = []
     stop_after: int = 0
     choices: list = []
+    bindings: list = []
 
     def bind_tools(self, tools, **kwargs):
         self.choices.append(kwargs.get("tool_choice"))
         return self
+
+    def bind(self, **kwargs):
+        self.bindings.append({"tags": self.tags, "disable_streaming": self.disable_streaming})
+        return super().bind(**kwargs)
 
     def _generate(self, messages, **kwargs):
         self.prompts.append(messages)
@@ -66,6 +71,7 @@ def test_relative_finalization_once_and_no_post_warning_tool_execution(stream):
         model.prompts.clear()
         model.steps.clear()
         model.choices.clear()
+        model.bindings.clear()
         if stream:
             list(graph.stream({"messages": [("user", "Inspect the items.")]}, config))
         else:
@@ -76,7 +82,8 @@ def test_relative_finalization_once_and_no_post_warning_tool_execution(stream):
         assert first > 150  # Prior checkpoint steps cannot trigger an early warning.
         assert 500 <= model.steps[first] - invocation_start <= 504
         assert warned == [False] * first + [True]
-        assert model.choices == [None] * first + ["none"]
+        assert model.choices == [None] * first
+        assert model.bindings == [{"tags": ["nostream"], "disable_streaming": True}]
         assert all(str(p[0].content).count(LIMIT_WARNING) <= 1 for p in model.prompts)
         state = graph.get_state(config)
         assert state.values["execution_limit_warned"] is True
@@ -116,7 +123,8 @@ def test_warning_preserves_approval_and_resume(decision):
     graph.invoke(Command(resume={"decisions": [{"type": decision}]}), {**cfg, "recursion_limit": 50})
     assert effects == (["executed"] if decision == "approve" else [])
     assert [LIMIT_WARNING in str(p[0].content) for p in model.prompts] == [False, True]
-    assert model.choices == [None, "none"]
+    assert model.choices == [None]
+    assert model.prompts[-1][-1].content == LIMIT_WARNING
     assert graph.get_state(cfg).values["messages"][-1].content == "Done."
 
 
@@ -147,8 +155,10 @@ def test_preserves_structured_system_context_and_message_metadata():
     assert changed.additional_kwargs == system.additional_kwargs
     assert system.content == blocks
     assert seen[0].tool_choice == "none"
-    assert seen[0].tools is request.tools
+    assert seen[0].tools == [] and request.tools == [inspect_item]
     assert request.tool_choice == "auto"
+    assert seen[0].messages == [HumanMessage(content=LIMIT_WARNING)]
+    assert request.messages == []
 
 
 @pytest.mark.parametrize("role", ["web-main", "delegate"])
@@ -177,6 +187,7 @@ def test_actual_assist_profiles_preserve_prompt_when_warning_starts(role, tmp_pa
     AIMessage(content="", invalid_tool_calls=[{"name": "inspect_item", "args": "{", "id": "invalid", "error": "malformed"}]),
     AIMessage(content=""),
     AIMessage(content="<think>Still working.</think>"),
+    AIMessage(content="<tool_call>\n<function=inspect_item>\n</function>\n</tool_call>"),
 ])
 def test_unusable_final_response_never_creates_a_tool_result_or_success_claim(message):
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
@@ -226,6 +237,32 @@ def test_valid_final_response_and_usage_are_preserved():
     assert ExecutionLimitMiddleware().wrap_model_call(request, lambda _: response) is response
 
 
+def test_fallback_cannot_attribute_unbounded_history_to_a_current_turn():
+    from langchain.agents.middleware.types import ModelRequest
+
+    messages = [AIMessage(content="", tool_calls=[{"name": "edit_file", "id": "old",
+                  "args": {"file_path": "/old.md"}}]),
+                ToolMessage(content="Saved.", name="edit_file", tool_call_id="old")]
+    request = ModelRequest(model=RecordingModel(responses=[]), messages=messages,
+                           state={"execution_limit_warned": True})
+    final = ExecutionLimitMiddleware().wrap_model_call(request, lambda _: AIMessage(content=""))
+    assert "/old.md" not in final.content
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_no_tool_bearing_ai_message_can_survive_in_a_multi_message_response(late):
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse
+
+    text = AIMessage(content="A supported status.")
+    call = AIMessage(content="", tool_calls=[{"name": "inspect_item", "args": {}, "id": "blocked"}])
+    response = ModelResponse(result=[text, call] if late else [call, text])
+    request = ModelRequest(model=RecordingModel(responses=[]), messages=[],
+                           state={"execution_limit_warned": True})
+    result = ExecutionLimitMiddleware().wrap_model_call(request, lambda _: response)
+    assert len(result.result) == 1 and not result.result[0].tool_calls
+    assert "can't confirm" in result.result[0].content
+
+
 def test_saved_partial_state_survives_empty_final_response_without_repeating_effects(tmp_path):
     from assist.middleware.empty_response_recovery import EmptyResponseRecoveryMiddleware
 
@@ -241,7 +278,7 @@ def test_saved_partial_state_survives_empty_final_response_without_repeating_eff
         return "Successfully saved the file."
 
     class Scripted(FakeMessagesListChatModel):
-        calls: int = 0
+        calls: list = []
         choices: list = []
 
         def bind_tools(self, tools, **kwargs):
@@ -249,7 +286,7 @@ def test_saved_partial_state_survives_empty_final_response_without_repeating_eff
             return self
 
         def _generate(self, messages, **kwargs):
-            self.calls += 1
+            self.calls.append(True)
             return super()._generate(messages, **kwargs)
 
     model = Scripted(responses=[AIMessage(content="", tool_calls=[{
@@ -262,7 +299,7 @@ def test_saved_partial_state_survives_empty_final_response_without_repeating_eff
     result = graph.invoke({"messages": [HumanMessage(content="Update the plan and verify it.")]}, config)
     final = result["messages"][-1]
     assert effects == ["saved"] and saved.read_text() == "Confirmed partial plan\n"
-    assert model.calls == 2 and model.choices == [None, "none"]
+    assert len(model.calls) == 2 and model.choices == [None]
     assert str(saved) in final.content and "haven't verified" in final.content
     assert recovery._intervention_count == 0 and recovery._fallback_count == 0
     assert not final.tool_calls
@@ -297,7 +334,8 @@ def test_actual_assist_profiles_reject_a_defiant_final_tool_call(role, tmp_path)
     graph = create_assist_agent(model, str(tmp_path), spec=spec)
     result = graph.invoke({"messages": [HumanMessage(content="Inspect the unresolved items.")]}, {
         "configurable": {"thread_id": role}, "recursion_limit": 50})
-    assert len(model.prompts) == 1 and model.choices == ["none"]
+    assert len(model.prompts) == 1 and model.choices == []
+    assert model.prompts[0][-1].content == LIMIT_WARNING
     assert not any(isinstance(message, ToolMessage) for message in result["messages"])
     assert "can't confirm" in result["messages"][-1].content
 
@@ -316,4 +354,75 @@ def test_thread_observer_and_client_snapshot_receive_nonempty_final_status(tmp_p
     reply = chat.observe_message("Inspect the unresolved items.", observed.append)
     assert "can't confirm" in reply
     assert chat.get_web_messages()[-1]["content"] == reply
-    assert len(model.prompts) == 1 and model.choices == ["none"]
+    assert len(model.prompts) == 1 and model.choices == []
+    assert model.prompts[0][-1].content == LIMIT_WARNING
+    assert sum(isinstance(message, HumanMessage) for message in chat.get_raw_messages()) == 1
+
+
+def test_raw_tool_markup_never_reaches_stream_or_saved_final_reply(tmp_path):
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk
+    from assist.thread import Thread
+
+    markup = "<tool_call>\n<function=inspect_item>\n</function>\n</tool_call>"
+
+    class RawMarkup(RecordingModel):
+        streamed: list = []
+
+        def _generate(self, messages, **kwargs):
+            self.prompts.append(messages)
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content=markup))])
+
+        def _stream(self, messages, **kwargs):
+            self.streamed.append(True)
+            for text in ("<tool", "_call>", "\n<function=inspect_item>", "\n</function>\n</tool_call>"):
+                yield ChatGenerationChunk(message=AIMessageChunk(content=text))
+
+    model = RawMarkup(responses=[])
+    graph = create_agent(model, tools=[inspect_item], middleware=[ExecutionLimitMiddleware()],
+                         checkpointer=InMemorySaver())
+    chat = Thread(str(tmp_path), agent=graph, model=model, thread_id="raw-markup-final")
+    chat.runconfig["recursion_limit"] = 50
+    observed = []
+    reply = chat.observe_message("Inspect the unresolved items.", observed.append)
+    assert not model.streamed
+    assert "can't confirm" in reply and "<tool" not in reply
+    assert "".join(observed) == reply
+    assert all("<tool" not in text for text in observed)
+    assert chat.get_web_messages()[-1]["content"] == reply
+    assert sum(isinstance(message, HumanMessage) for message in chat.get_raw_messages()) == 1
+
+
+def test_actual_client_sends_no_schemas_and_ephemeral_final_cue_without_streaming_raw_markup(tmp_path):
+    import json
+    import httpx
+    from langchain_openai import ChatOpenAI
+    from assist.thread import Thread
+
+    payloads = []
+
+    def provider(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "synthetic", "object": "chat.completion", "created": 0, "model": "synthetic",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": "<tool_call><function=inspect_item></function></tool_call>"}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}})
+
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        model = ChatOpenAI(model="synthetic", api_key="EMPTY", base_url="http://fixture.invalid/v1",
+                           http_client=client, max_retries=0)
+        graph = create_agent(model, tools=[inspect_item], middleware=[ExecutionLimitMiddleware()],
+                             checkpointer=InMemorySaver())
+        chat = Thread(str(tmp_path), agent=graph, model=model, thread_id="client-final")
+        chat.runconfig["recursion_limit"] = 50
+        observed = []
+        reply = chat.observe_message("Inspect the unresolved items.", observed.append)
+    assert len(payloads) == 1 and "tools" not in payloads[0] and not payloads[0]["stream"]
+    assert payloads[0]["messages"][-1] == {"role": "user", "content": LIMIT_WARNING}
+    assert "<tool_call" not in "".join(observed) and "".join(observed) == reply
+    assert "can't confirm" in reply
+    assert sum(isinstance(message, HumanMessage) for message in chat.get_raw_messages()) == 1
+    assert chat.get_raw_messages()[-1].usage_metadata == {
+        "input_tokens": 5, "output_tokens": 2, "total_tokens": 7,
+        "input_token_details": {}, "output_token_details": {}}
