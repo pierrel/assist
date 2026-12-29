@@ -222,8 +222,11 @@ where reliability is harder than with frontier APIs.
 - **Loop and stall guards.** Repeating tool calls and empty model
   responses are detected and recovered automatically — keeps small
   models from getting stuck in degenerate states. Near the main/delegate
-  execution limit, the agent receives one trusted warning to finish a clear
-  path or report completed work, unfinished work, and blockers honestly. A
+  execution limit, the agent receives a trusted instruction to report confirmed
+  work, unfinished work, and blockers with new tool use disabled. A final model
+  response remains available. If it is empty or still requests tools, an honest
+  status message cites a confirmed current-turn file operation when available
+  and states that completion is unverified. Earlier effects remain saved. A
   50-superstep finalization window extends the original 500-superstep budget;
   these are graph steps, not model calls. The hard stop remains terminal if
   the agent does not finish. Checkpoint continuations retain the warning;
