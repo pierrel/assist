@@ -249,6 +249,10 @@ class HermesProviderRelay:
             # relay idle deadline would truncate valid native local-model waits.
             connection.sock.settimeout(None)
             response = connection.getresponse()
+            streaming = (value.get("stream") is True and 200 <= response.status < 300
+                         and response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+                         == "text/event-stream")
+            handler.provider_response_started = True
             handler.send_response(response.status)
             handler.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
             handler.send_header("Connection", "close")
@@ -256,7 +260,9 @@ class HermesProviderRelay:
             transferred = 0
             while chunk := response.read1(65536):
                 transferred += len(chunk)
-                if transferred > _MAX_BODY:
+                # Streaming output is incremental; native deadlines and Run
+                # cancellation bound it instead of a cumulative JSON-body cap.
+                if not streaming and transferred > _MAX_BODY:
                     raise HermesRelayError("Native provider response exceeds its bound")
                 handler.wfile.write(chunk)
                 handler.wfile.flush()
@@ -586,10 +592,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             self._json({"accepted": True})
-        except HermesRelayError as error:
-            self.send_error(409, str(error))
-        except (RuntimeError, ValueError, OSError, http.client.HTTPException):
-            if self.path in {"/tavily/search", "/tavily/extract"}:
+        except (RuntimeError, ValueError, OSError, http.client.HTTPException) as error:
+            if getattr(self, "provider_response_started", False):
+                self.close_connection = True
+                return  # Headers are committed; never append another HTTP response.
+            if isinstance(error, HermesRelayError):
+                self.send_error(409, str(error))
+            elif self.path in {"/tavily/search", "/tavily/extract"}:
                 self.send_error(502, "No complete Tavily response was received; request completion is unknown")
             else:
                 self.send_error(409, "Hermes request was not admitted")
