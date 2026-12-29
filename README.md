@@ -337,6 +337,9 @@ Snapshot reads and background probes do not clear notifications.
   Files must already exist in the thread workspace/container; this adds no browser
   attachment-upload flow. Image requests must fit the relay's 2 MiB total JSON
   request limit; larger native auxiliary payloads can fail before inference.
+  Successful streamed model replies pass incrementally without a cumulative
+  2 MiB response cutoff. Ordinary responses retain that limit; native deadlines,
+  Run cancellation and provider admission still govern streamed requests.
   For local SearXNG and model URLs, the proxy admits only the distinct configured
   search host/port for attributed Hermes clients. Other host-gateway ports and
   Assist control APIs remain denied. Missing, invalid or overlapping service

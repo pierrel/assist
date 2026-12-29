@@ -17,6 +17,8 @@ from langgraph.types import Command
 from langgraph.constants import TAG_NOSTREAM
 from openai import BadRequestError
 
+from assist.model_manager import is_qwen38_or_arete
+
 
 def _overflow(exc):
     return (isinstance(exc, ContextOverflowError)
@@ -36,7 +38,7 @@ class BoundedSummarizationMiddleware(SummarizationMiddleware):
             # reads max_tokens. Keep bounded summaries out of hidden reasoning
             # so their output budget is available for the visible summary.
             extra_body = model.extra_body or {}
-            if any(name in model.model_name.lower() for name in ("qwen3.8", "arete")):
+            if is_qwen38_or_arete(model.model_name):
                 settings["temperature"] = 0.1
                 extra_body = {**extra_body, "min_p": 0.05}
             settings["extra_body"] = {**extra_body, "max_tokens": output_limit,
