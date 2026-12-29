@@ -219,9 +219,8 @@ class Thread:
         self.runconfig = {
             "configurable": {"thread_id": self.thread_id},
             "max_concurrency": self.max_concurrency,
-            # Keep the original 500 graph supersteps plus a bounded 50-step
-            # finalization window. Middleware warns at the next model call in
-            # that window; a recursion hit remains terminal, without rollback.
+            # Keep 550 graph supersteps. Warnings at 50/25 remaining steps keep
+            # normal model execution; a recursion hit is terminal without rollback.
             "recursion_limit": EXECUTION_STEP_LIMIT,
         }
         if configurable is not None:

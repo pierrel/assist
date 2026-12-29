@@ -55,6 +55,7 @@ from assist.git_sync import (GitSyncError, GitWorkspaceBusyError,
                              read_state as read_git_binding)
 from assist.thread_git import GitExpectedRefChangedError, GitMergeConflictError
 from langgraph.errors import GraphRecursionError
+from assist.middleware.execution_limit import EXECUTION_LIMIT_ERROR
 import anyio
 import anyio.to_thread
 from langchain_core.messages import HumanMessage
@@ -4494,17 +4495,14 @@ def _process_message(tid: str, text: str | None, rider: ContextRider | None = No
         )
     except GraphRecursionError as e:
         # The turn hit its step ceiling (the runaway backstop) and was stopped.
-        # Distinct message from the generic branch: this is terminal, not a
-        # transient fault, and retrying the same request would just run away
-        # again — so suggest narrowing/splitting, NOT "send again to retry".
+        # The cap does not roll back completed effects. Keep diagnostics out of
+        # the user-facing warning and do not suggest automatic resubmission.
         logging.warning("Recursion limit hit for thread %s: %s", tid, e)
         _cancelled = _cancel_this_turns_continuations(tid, _pre_turn_conts)
         _rejournaled = _rejournal_claimed_interjections(tid, rider)
         _set_status(
             tid, "error",
-            error=("This request grew too large to complete — it hit the internal "
-                   "step limit and was stopped. Try narrowing it or splitting it "
-                   "into smaller parts."
+            error=(EXECUTION_LIMIT_ERROR
                    + (" A follow-up this turn had scheduled was cancelled."
                       if _cancelled else "")
                    + (_REJOURNAL_NOTE if _rejournaled else "")

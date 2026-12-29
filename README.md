@@ -222,13 +222,19 @@ where reliability is harder than with frontier APIs.
 - **Loop and stall guards.** Repeating tool calls and empty model
   responses are detected and recovered automatically — keeps small
   models from getting stuck in degenerate states. Near the main/delegate
-  execution limit, the agent receives one trusted warning to finish a clear
-  path or report completed work, unfinished work, and blockers honestly. A
-  50-superstep finalization window extends the original 500-superstep budget;
-  these are graph steps, not model calls. The hard stop remains terminal if
-  the agent does not finish. Checkpoint continuations retain the warning;
-  a new turn resets it. Each invocation retains LangGraph's existing budget
-  semantics, including a fresh budget when resuming a checkpoint.
+  execution limit, the agent receives a trusted warning on the ordinary model/tool
+  path at 50 remaining graph steps so it can finish useful work or return a summary.
+  At 25 remaining steps, a stronger warning asks it to answer immediately in its
+  own words, honestly reporting completed work, unfinished work and blockers,
+  and explains that exhausting the budget gives the user an error instead.
+  Both warnings preserve ordinary model/tool execution and saved effects.
+  The hard limit remains 550 graph steps, not model calls. If reached, the Run
+  fails with an execution-limit warning that some changes may already be saved;
+  the browser exposes this warning, and desktop/phone snapshots expose its fixed
+  text without additional operational notes or private diagnostics.
+  Checkpoint continuations retain the warning flag; a new turn resets it.
+  Each invocation retains LangGraph's existing budget semantics, including a
+  fresh budget when resuming a checkpoint.
 
 - **Git domain integration.** Each thread works in its own git branch
   of a configured "domain" repo (your life repo, your work repo, etc.)
