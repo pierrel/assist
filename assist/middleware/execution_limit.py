@@ -17,10 +17,10 @@ from langgraph.managed.is_last_step import RemainingStepsManager
 FINALIZATION_STEPS = 50
 EXECUTION_STEP_LIMIT = 500 + FINALIZATION_STEPS
 LIMIT_WARNING = (
-    "You are nearing the execution limit. If you have a clear path to finish "
-    "within the remaining budget, finish. Otherwise stop investigating and "
-    "honestly report completed work, unfinished work and blockers. Never claim "
-    "pending actions succeeded."
+    "You are nearing the execution limit. Stop using tools now and give your "
+    "final answer. Report what completed tool results establish, what remains "
+    "unfinished and any blockers. Say when verification is incomplete. Never "
+    "claim unverified work or pending actions succeeded."
 )
 
 
