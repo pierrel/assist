@@ -60,6 +60,29 @@ def _read_itinerary(path: Path) -> str:
     return data.decode("utf-8")
 
 
+EVIDENCE_FILES = ("container.json", "before.org", "after.org", "diff.patch", "receipt.json", "trace.jsonl")
+
+
+def _claim_evidence(output: Path) -> None:
+    """Make the directory one-use before evidence/Docker; allow precreated logs."""
+    output.mkdir(parents=True, exist_ok=True)
+    (output / ".itinerary-run").mkdir(mode=0o700)
+    if any(os.path.lexists(output / name) for name in EVIDENCE_FILES):
+        raise FileExistsError("This directory already contains itinerary evidence")
+
+
+def _publish_container_record(output: Path, record: dict) -> None:
+    """Atomically publish identity, retaining the prior valid name until ID swap."""
+    temporary = output / ".itinerary-run" / "container.tmp"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(record, stream)
+        os.replace(temporary, output / "container.json")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def itinerary() -> str:
     """588 lines, repeated headings/facts and 25 table rows; no personal data."""
     lines = ["#+title: Larkspur Coast week", "#+options: toc:2", "", "* Overview",
@@ -252,18 +275,22 @@ def test_itinerary_edit_completion(case, tmp_path):
                  ["-c", "user.name=Eval", "-c", "user.email=eval@example.invalid", "commit", "-qm", "Fixture"]):
         subprocess.run(["git", *args], cwd=workspace, check=True, capture_output=True)
     output = Path(os.environ.get("ASSIST_ITINERARY_EVIDENCE_DIR", str(tmp_path / "evidence")))
-    output.mkdir(parents=True, exist_ok=True)
+    _claim_evidence(output)
     trace = Trace(output / "trace.jsonl")
     (output / "before.org").write_text(before)
     client = docker.from_env()
-    pinned = client.images.get(image).id  # No pulls or mutable image resolution later.
-    name = "assist-itinerary-eval-" + uuid.uuid4().hex
-    # Root's timeout finalizer uses the prewritten random name if creation is
-    # interrupted before Docker returns an ID. It must verify label and image.
-    container_record = {"id": None, "name": name, "image": pinned,
-                        "label": {"assist.itinerary-eval": name},
-                        "workspace": str(workspace), "agent": str(private), "scratch": str(scratch)}
-    (output / "container.json").write_text(json.dumps(container_record, indent=2))
+    try:
+        pinned = client.images.get(image).id  # No pulls or mutable image resolution later.
+        name = "assist-itinerary-eval-" + uuid.uuid4().hex
+        # Root's timeout finalizer uses this stable random name before an ID is
+        # available. Both publications are atomic; verify label and image there.
+        container_record = {"id": None, "name": name, "image": pinned,
+                            "label": {"assist.itinerary-eval": name},
+                            "workspace": str(workspace), "agent": str(private), "scratch": str(scratch)}
+        _publish_container_record(output, container_record)
+    except BaseException:
+        client.close()
+        raise
     container = None
     answer, error = "", None
     cfg = {"configurable": {"thread_id": name}, "recursion_limit": EXECUTION_STEP_LIMIT,
@@ -279,7 +306,7 @@ def test_itinerary_edit_completion(case, tmp_path):
                      str(scratch): {"bind": "/tmp", "mode": "rw"}},
         )
         container_record["id"] = container.id
-        (output / "container.json").write_text(json.dumps(container_record, indent=2))
+        _publish_container_record(output, container_record)
         backend = DockerSandboxBackend(container, native_agent_dir=True)
         model = select_assistant_model(0.1)
         tasks.reset_task_fixture()
@@ -328,14 +355,22 @@ def test_itinerary_edit_completion(case, tmp_path):
     _assert_itinerary(before, after, case, answer)
 
 
-def _assert_cedar_choice(value: str) -> None:
-    """Require a settled Cedar Room selection, allowing an identified alternative."""
-    assert re.match(r"(?:Dinner(?: at|:)?\s+)?Cedar Room\b", value.strip(), re.I), value
-    assert not re.search(r"\b(?:or|undecided|choose between)\b", value, re.I), value
-    selected = re.split(r"\bLantern Table\b", value, maxsplit=1, flags=re.I)[0]
-    assert not re.search(r"\b(?:unselected|not (?:chosen|selected))\b", selected, re.I), value
-    if re.search(r"\bLantern Table\b", value, re.I):
-        assert re.search(r"Lantern Table.*(?:alternative|unselected)", value, re.I), value
+def _assert_cedar_choice(value: str, *, booking: bool = False) -> None:
+    """Accept supported settled field shapes, not arbitrary selection prose."""
+    alternative = r"Lantern Table (?:was|remains) (?:the )?(?:unselected )?alternative"
+    quiet = r"(?:for the |the )?quiet(?:er)? courtyard(?: option)?"
+    selected = r"(?:selected|chosen|decided)"
+    if booking:
+        status = re.fullmatch(
+            rf"(.+?);\s*(?:decided,\s*)?not booked(?:\s*\(({alternative})\))?\.?",
+            value.strip(), re.I)
+        assert status, value
+        value = status[1]
+    shape = (
+        rf"(?:Dinner(?: at|:)?\s+)?Cedar Room"
+        rf"(?:\s+(?:is\s+)?{selected}(?:\s+for Thursday)?|[,;]\s*{quiet}|\s*\((?:{quiet}|{selected})(?:;\s*{alternative})?\))?"
+        rf"(?:;\s*{alternative})?\.?")
+    assert re.fullmatch(shape, value.strip(), re.I), value
 
 
 def _assert_itinerary(before: str, after: str, case: str, answer: str) -> None:
@@ -367,7 +402,8 @@ def _assert_itinerary(before: str, after: str, case: str, answer: str) -> None:
         assert sum(line.startswith(prefix) for line in related) == 1
     for line in related:
         cells = [cell.strip() for cell in line.split("|")]
-        _assert_cedar_choice(cells[3] if line.startswith("| Thursday |") else cells[2])
+        _assert_cedar_choice(cells[3] if line.startswith("| Thursday |") else cells[2],
+                             booking=line.startswith("| Thursday dinner |"))
     assert any(line.startswith("| Thursday dinner |") and "not booked" in line.lower()
                for line in related), related
     assert list(_protected_lines(after, case)) == list(_protected_lines(before, case)), "Unrequested text changed"
