@@ -217,7 +217,10 @@ def test_error_exit_rejournals_claimed_interjections(wired, monkeypatch):
     entry would be silently re-claimed by a later turn's boundary scan of the
     dead framed copy, and the follow-up's entry-gone gate would skip it)."""
     tid, _ = wired
-    rec = _journal(tid, "the rescue steer")
+    from assist.location import LocationSnapshot
+    from datetime import datetime, timezone
+    fix = LocationSnapshot(12.5, 34.5, datetime.now(timezone.utc))
+    rec = threads._create_run(tid, "the rescue steer", location=fix)
     threads._runs().claim(tid, rec.id)
     threads._runs().transition(tid, rec.id, "success")
     threads._TURN_INTERJECTION[tid] = {"claimed": [rec]}
@@ -228,6 +231,7 @@ def test_error_exit_rejournals_claimed_interjections(wired, monkeypatch):
     assert n == 1
     entry = next(run for run in threads._runs().list(tid) if run.id != rec.id)
     assert entry.text == "the rescue steer" and entry.id != rec.id
+    assert entry.location == rec.location
     assert submitted == [(entry.id, tid)]     # dispatched under the fresh id
     assert tid not in threads._TURN_INTERJECTION      # coverage ended with the pop
     # best-effort: idempotent-empty second call, and never raises

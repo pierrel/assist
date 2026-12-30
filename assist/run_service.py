@@ -173,6 +173,8 @@ class Run:
     # Host-admitted steering targets an existing logical execution. Unlike
     # consumed_by, this is recorded before a model/checkpoint receives it.
     interjection_work_id: str | None = None
+    # True only after durable native exposure; None preserves legacy uncertainty.
+    steering_offered: bool | None = None
     revocation_retry_at: str | None = None
     browser_reset_notice: bool = False
     browser_reset_run_id: str | None = None
@@ -247,6 +249,8 @@ class Run:
             value.pop("admission_sequence")
         if self.interjection_work_id is None:
             value.pop("interjection_work_id")
+        if self.steering_offered is None:
+            value.pop("steering_offered")
         if self.revocation_retry_at is None:
             value.pop("revocation_retry_at")
         if not self.browser_reset_notice:
@@ -276,6 +280,9 @@ class Run:
         cancel_cleanup = value.get("cancel_cleanup")
         if cancel_cleanup not in {None, "pending", "complete"}:
             raise ValueError(f"invalid cancellation cleanup: {cancel_cleanup!r}")
+        steering_offered = value.get("steering_offered")
+        if steering_offered is not None and not isinstance(steering_offered, bool):
+            raise ValueError("invalid native steering exposure")
         quiet_requested = value.get("quiet_requested", False)
         if not isinstance(quiet_requested, bool):
             raise ValueError("invalid quiet request")
@@ -336,6 +343,7 @@ class Run:
             admission_sequence=sequence,
             interjection_work_id=Run._optional_opaque_id(
                 value.get("interjection_work_id"), "interjection work id"),
+            steering_offered=steering_offered,
             revocation_retry_at=Run._optional_text(
                 value.get("revocation_retry_at"), "revocation retry at"),
             browser_reset_notice=browser_reset_notice,
@@ -562,6 +570,7 @@ class RunService(PerThreadJsonStore[Run]):
             location=dict(location) if location else None,
             user_event_id=user_event_id,
             interjection_work_id=interjection_work_id,
+            steering_offered=False if interjection_work_id is not None else None,
             browser_reset_run_id=browser_reset_run_id,
             approval_id=approval_id,
             review_snapshot=(Run._validated_review_snapshot(review_snapshot)
@@ -944,6 +953,23 @@ class RunService(PerThreadJsonStore[Run]):
             runs.append(successor)
             self._write(thread_id, runs)
             return successor
+
+    def mark_steering_offered(self, thread_id: str, work_id: str, run_ids: list[str]) -> None:
+        """Persist exposure before returning native tickets to their exact owner."""
+        if not run_ids:
+            return
+        with self._lock:
+            runs = self._read(thread_id)
+            changed = False
+            for run_id in run_ids:
+                current = self._find(runs, run_id)
+                if current.status != "pending" or current.interjection_work_id != work_id:
+                    raise InvalidRunTransition("native steering owner changed before exposure")
+                if current.steering_offered is not True:
+                    runs[runs.index(current)] = replace(current, steering_offered=True, updated_at=_now())
+                    changed = True
+            if changed:
+                self._write(thread_id, runs)
 
     def transition(
         self,

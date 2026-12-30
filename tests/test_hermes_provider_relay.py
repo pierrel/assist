@@ -140,3 +140,22 @@ def test_waiting_provider_rechecks_admission_after_relay_contention(tmp_path, mo
         relay.close()
         upstream.shutdown()
         upstream.server_close()
+
+
+def test_private_location_tool_crosses_existing_host_relay_without_coordinates(tmp_path):
+    from datetime import datetime, timezone
+    from assist.location import CURRENT_LOCATION, LocationSnapshot, native_location_tools
+    fix = LocationSnapshot(12.5, 34.5, datetime.now(timezone.utc))
+    relay = HermesProviderRelay(tmp_path, "http://127.0.0.1:1/v1", "fixture",
+                                "fixture", 8192, lambda: True,
+                                egress_tools=native_location_tools(fix))
+    relay.start()
+    try:
+        with httpx.Client(transport=httpx.HTTPTransport(uds=str(relay.socket_path)),
+                          timeout=3, trust_env=False) as client:
+            response = client.post("http://relay/egress", json={"name": "get_location", "arguments": {}})
+        assert response.status_code == 200
+        assert CURRENT_LOCATION in response.json()["result"]
+        assert "12.5" not in response.text and "34.5" not in response.text
+    finally:
+        relay.close()

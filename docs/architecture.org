@@ -516,3 +516,51 @@ those workflows or external client internals. The component names describe
 current responsibilities. The linked browser view describes this branch's
 implemented compatibility delta; separately deployed features need their own
 source-specific views.
+
+* Phone location observations on this branch (unmerged)
+
+C2's authenticated phone admission accepts an optional saved observation with
+its original =observed_at=. C3 persists it on the Run, independently of message
+time. Missing phone state does not borrow the global browser record.
+
+*C27 Private observation tools.* [[file:../assist/location.py][location.py]] owns
+the immutable observation, existing freshness check and =CURRENT_LOCATION=
+handle. C5 binds it to an ordinary main graph invocation. C25 binds the same
+existing =get_location=, =travel= and =directions= functions for C24's admitted
+host-tool transport. Coordinates stay out of the native worker request, model
+prompt and public phone response; routing sends exact endpoints to the configured
+MOTIS service, which may run on another host. Older observations retain their
+actual time; the existing 24-hour usefulness window is unchanged.
+Native plugin availability omits these tools in delegated-child contexts, without
+caching the parent's verdict. Existing tool middleware also rejects guessed
+calls unless the calling session matches the live parent's session, including
+after compression. This preserves ordinary parent-only tool dispatch; it does
+not isolate malicious terminal code from the shared worker control socket.
+
+Text-only steering cannot replace a running invocation's observation. A pending
+phone message with a differing saved observation and messages following it remain
+queued for their own invocation. The active owner keeps its original observation
+and authority until ordinary completion.
+
+Phone collection and native sleep cleanup belong to the phone client. Server
+checks do not establish physical GNSS reception, suspend/resume or battery use.
+
+Native steering exposure is recorded on the pending Run before tickets leave
+the host. Receipt reconciliation and uncertain-delivery handling apply only to
+offered tickets; legacy records without exposure metadata retain conservative
+reconciliation. Acknowledging existing tickets without polling does not expose
+new tickets. Ordinary browser location timestamps do not activate the phone
+observation barrier. Fairness successors and failed-turn re-journals retain
+their original private snapshot.
+
+Native routing uses C24's existing connection registry and cancellation fence.
+Each outbound request checks the current queue slice's in-memory expiry; a
+retained worker receives the new slice check before resuming. This avoids journal
+I/O inside the transport deadline. One four-second deadline covers geocoding
+variants and all routing modes; expiry
+or runtime stop shuts down the actual in-flight sockets before host-operation
+drain. Hostname resolution runs in a short-lived, timeout-bounded child rather
+than an uncancellable resolver thread. Connect/resolution units are bounded to
+half a second, response bodies use the existing 2 MiB relay limit, and redirects
+are not followed. Ordinary graph routing retains its existing transport. These
+changes remain inside C24/C27's mapped responsibilities and data connection.

@@ -1,6 +1,6 @@
 """Private last-known location state and the model-facing opaque handle.
 
-The web process records a browser fix before admitting a visible turn. A turn
+The web process admits browser fixes and saved phone observations. A turn
 receives the resulting snapshot through ``configurable``; tools can route from
 ``CURRENT_LOCATION`` without putting coordinates or an address in model context.
 The store is deliberately outside per-thread workspaces and is never mounted in
@@ -24,7 +24,7 @@ _MAX_AGE = timedelta(hours=24)
 
 @dataclass(frozen=True, slots=True)
 class LocationSnapshot:
-    """An exact browser fix that tools, but not the model prompt, may use."""
+    """An exact location observation that tools, but not the model prompt, may use."""
 
     lat: float
     lon: float
@@ -106,7 +106,7 @@ def configured_location() -> LocationSnapshot | None:
 
 
 def get_location() -> str:
-    """Check whether a recent browser location is available for travel or directions.
+    """Check whether a recent device location is available for travel or directions.
 
     When it is, pass CURRENT_LOCATION exactly as an origin/destination to
     travel or directions. This tool intentionally does not reveal
@@ -114,8 +114,8 @@ def get_location() -> str:
     """
     snapshot = configured_location()
     if snapshot is None:
-        return ("No current or recent browser location is available for this turn. "
-                "Ask the user to send a new message from the web app with location enabled.")
+        return ("No current or recent device location is available for this turn. "
+                "Ask the user to send a new message from a device with location enabled.")
     age = max(0, int((datetime.now(timezone.utc) - snapshot.observed_at).total_seconds()))
     if age < 60:
         age_text = "just now"
@@ -123,7 +123,7 @@ def get_location() -> str:
         age_text = f"{age // 60} minutes ago"
     else:
         age_text = f"{age // 3600} hours ago"
-    return (f"A recent browser location is available (observed {age_text}). Use "
+    return (f"A recent device location is available (observed {age_text}). Use "
             f"{CURRENT_LOCATION} exactly as the origin or destination in travel or directions; "
             "it is not an address.")
 
@@ -140,3 +140,54 @@ def resolve_location_handle(place: str) -> dict | None:
     if snapshot is None:
         raise LocationUnavailable
     return {"lat": snapshot.lat, "lon": snapshot.lon, "name": "your location"}
+
+
+def native_location_tools(snapshot: LocationSnapshot | None, routing=None) -> tuple:
+    """Bind existing private-location tools to one native invocation's observation.
+
+    Saved coordinates stay outside the worker and prompt. Routing sends them
+    to the configured routing service. Each call uses the same freshness check
+    as ordinary graph tools; no global location store is read. A supplied routing
+    scope owns the native call's cancellable transport and shared deadline.
+    """
+    from functools import wraps
+    from contextlib import nullcontext
+
+    from langchain_core.runnables.config import set_config_context
+
+    from assist.tools import directions, travel
+
+    def bind(function):
+        @wraps(function)
+        def invoke(*args, **kwargs):
+            if function is not get_location:
+                from inspect import signature
+                bound = signature(function).bind(*args, **kwargs)
+                for key, value in bound.arguments.items():
+                    if not isinstance(value, str):
+                        return f"Error: {key} must be text."
+            scope = routing() if routing is not None and function is not get_location else nullcontext()
+            with scope as getter:
+                configurable = {LOCATION_CONTEXT_KEY: snapshot}
+                if getter is not None:
+                    configurable["routing_json_get"] = getter
+                with set_config_context({"configurable": configurable}) as context:
+                    return context.run(function, *args, **kwargs)
+        return invoke
+
+    return tuple(bind(function) for function in (get_location, travel, directions))
+
+
+def changes_saved_phone_location(candidate, owner) -> bool:
+    """Identify an explicitly admitted phone fix that needs a separate invocation."""
+    return (candidate.location is not None
+            and (candidate.dispatch_key or "").startswith("phone:")
+            and (owner is None or not same_observation(candidate.location, owner.location)))
+
+
+def same_observation(first: dict | None, second: dict | None) -> bool:
+    """Compare saved coordinates and UTC instants independently of offset spelling."""
+    if first is None or second is None:
+        return first is second
+    return (first["lat"] == second["lat"] and first["lon"] == second["lon"]
+            and datetime.fromisoformat(first["observed_at"]) == datetime.fromisoformat(second["observed_at"]))
