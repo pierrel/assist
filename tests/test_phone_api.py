@@ -1129,7 +1129,7 @@ def test_logical_cancel_closes_only_its_chain_and_dispatches_one_follower(
         monkeypatch, stub_browser_fence):
     def run(identifier, work_id, status):
         return SimpleNamespace(id=identifier, work_id=work_id, status=status, resume_decision=None, approval_id=None,
-                               updated_at=1, error=None, cancel_cleanup=None)
+                               updated_at=1, error=None, cancel_cleanup=None, origin=None)
 
     predecessor = run("run-a", "work-a", "interrupted")
     successor = run("run-b", "work-a", "pending")
@@ -1302,7 +1302,7 @@ def test_phone_cancel_retry_replays_a_pending_cleanup_receipt(
     """A failed final receipt repeats cleanup, then records completion once durable."""
     def run(identifier, work_id, status):
         return SimpleNamespace(id=identifier, work_id=work_id, status=status, resume_decision=None, approval_id=None,
-                               updated_at=1, error=None, cancel_cleanup=None)
+                               updated_at=1, error=None, cancel_cleanup=None, origin=None)
 
     predecessor = run("run-a", "work-a", "interrupted")
     successor = run("run-b", "work-a", "pending")

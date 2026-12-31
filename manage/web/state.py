@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import html
+import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -57,7 +59,7 @@ from manage.web.drain import RUN_GATE
 from assist.thread_manager import (
     ThreadManager, set_web_tools, set_web_triage_tools, set_web_interrupt_on,
     set_web_triage_interrupt_on)
-from assist.thread_engine import read_thread_engine
+from assist.thread_engine import ThreadEngineError, read_thread_engine
 from assist.pi_preview import NativePreviewPolicy, PiPreviewPolicy
 from assist.location import LocationStore, get_location
 from assist.frequency import FrequencyDecisionStore, frequency_tools
@@ -750,6 +752,13 @@ def load_urgent_cache() -> None:
 
 def _thread_title(tid: str) -> str:
     """Display title for a thread; placeholder if still initializing."""
+    try:
+        if read_thread_engine(MANAGER.thread_dir(tid)).name == "hermes":
+            # Native descriptions are stored metadata, never catalog inference.
+            return get_cached_description(tid)
+    except ThreadEngineError:
+        if tid in DESCRIPTION_CACHE:
+            return DESCRIPTION_CACHE[tid]
     status = _get_status(tid)
     if status.get("stage") in BUSY_STAGES:
         if status.get("origin") == "continuation":
@@ -786,7 +795,7 @@ def get_cached_description(tid: str) -> str:
         description_file = os.path.join(MANAGER.thread_dir(tid), "description.txt")
         if os.path.isfile(description_file):
             with open(description_file, 'r') as f:
-                DESCRIPTION_CACHE[tid] = f.read()
+                DESCRIPTION_CACHE.setdefault(tid, f.read())
         elif (engine := read_thread_engine(MANAGER.thread_dir(tid)).name) in {"pi", "hermes"}:
             return "Pi thread" if engine == "pi" else "Hermes thread"
         else:
@@ -794,6 +803,65 @@ def get_cached_description(tid: str) -> str:
         return DESCRIPTION_CACHE[tid]
     except Exception:
         return tid
+
+
+def _description_record(tid: str) -> dict:
+    """Read Hermes title provenance; existing unclassified names stay deliberate."""
+    directory = MANAGER.thread_dir(tid)
+    try:
+        with open(os.path.join(directory, "description.txt"), encoding="utf-8") as stream:
+            title = stream.read()
+    except FileNotFoundError:
+        return {"title": "", "source": "initial"}
+    try:
+        with open(os.path.join(directory, "description.meta.json"), encoding="utf-8") as stream:
+            metadata = json.load(stream)
+        # Honor protection from the previously deployed hashed representation.
+        if (isinstance(metadata, dict) and ("sha256" not in metadata
+                or metadata["sha256"] == hashlib.sha256(title.encode()).hexdigest())):
+            if (isinstance(metadata.get("source"), str)
+                    and metadata["source"] in {"initial", "derived", "llm", "user"}):
+                return {"title": title, "source": metadata["source"]}
+    except (OSError, ValueError, AttributeError):
+        pass
+    # Missing/invalid provenance or a mismatched legacy hash cannot authorize
+    # an automatic replacement. description.txt remains authoritative.
+    return {"title": title, "source": "legacy"}
+
+
+def _normalize_hermes_title(title: str) -> str:
+    """Match pinned native character sanitation, then apply the host's 100-char bound."""
+    title = re.sub(r"[\ud800-\udfff]", "\ufffd", title)
+    title = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufffc\ufff9-\ufffb]", "", title)
+    title = " ".join(title.split())[:100].rstrip()
+    if not title:
+        raise ValueError("The title cannot be empty; the current title was kept")
+    return title
+
+
+def hermes_thread_title(tid: str, operation: str = "read", title: str = "",
+                        source: str = "") -> dict:
+    """Apply a native proposal or deliberate rename to this host-bound thread only."""
+    if not isinstance(operation, str) or operation not in {"read", "propose", "rename"}:
+        raise ValueError("Unknown title operation")
+    if operation != "read":
+        if not isinstance(title, str):
+            raise ValueError("The title must be text")
+        title = _normalize_hermes_title(title)
+        if operation == "rename":
+            source = "user"
+        elif not isinstance(source, str) or source not in {"derived", "llm"}:
+            raise ValueError("Invalid automatic title provenance")
+    with DESCRIPTION_LOCK:
+        if not os.path.isdir(MANAGER.thread_dir(tid)):
+            raise FileNotFoundError("Thread no longer exists")
+        current = _description_record(tid)
+        rank = {"initial": 0, "derived": 1, "llm": 2, "user": 3, "legacy": 3}
+        if (operation == "rename" or operation == "propose"
+                and rank[source] > rank[current["source"]]):
+            _write_description(tid, title, source=source)
+            return {"title": title, "source": source}
+        return current
 
 
 def set_description(tid: str, description: str) -> None:
@@ -805,24 +873,38 @@ def set_description(tid: str, description: str) -> None:
         _write_description(tid, description)
 
 
-def set_description_if_absent(tid: str, description: str) -> bool:
+def set_description_if_absent(tid: str, description: str, *, source: str = "user") -> bool:
     """Persist an initial title only when no user or system title exists yet."""
     with DESCRIPTION_LOCK:
         path = os.path.join(MANAGER.thread_dir(tid), "description.txt")
         if os.path.exists(path):
             return False
         try:
-            _write_description(tid, description)
+            _write_description(tid, description, source=source)
         except FileNotFoundError:
             return False  # deletion won; never recreate a thread for its title
         return True
 
 
-def _write_description(tid: str, description: str) -> None:
+def _write_description(tid: str, description: str, *, source: str = "user") -> None:
     """Write one caller-authorized title while holding ``DESCRIPTION_LOCK``."""
-    _atomic_write(os.path.join(MANAGER.thread_dir(tid), "description.txt"), description,
+    directory = MANAGER.thread_dir(tid)
+    try:
+        native = read_thread_engine(directory).name == "hermes"
+    except ThreadEngineError:
+        native = False  # A saved name is independent of unavailable execution.
+    if native:
+        description = _normalize_hermes_title(description)
+        # Deliberate authority precedes text. Automatic updates keep their old
+        # rank until text commits, including when converting an old hashed marker.
+        marker = os.path.join(directory, "description.meta.json")
+        prior_source = source if source == "user" else _description_record(tid)["source"]
+        _atomic_write(marker, json.dumps({"source": prior_source}), create_parent=False)
+    _atomic_write(os.path.join(directory, "description.txt"), description,
                   create_parent=False)
     DESCRIPTION_CACHE[tid] = description
+    if native and source != prior_source:
+        _atomic_write(marker, json.dumps({"source": source}), create_parent=False)
 
 
 def _recover_interrupted_threads() -> None:

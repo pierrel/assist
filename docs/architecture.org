@@ -21,6 +21,36 @@ Dashed arrows connect components to stored data. Arrow labels say what crosses
 each boundary. The numbered IDs are stable component names for discussing
 later changes.
 
+* Native thread metadata
+
+C26 exports native title proposals and its current-thread rename tool through
+C24's private relay. The relay binds the writer to the owning host thread and
+uses the existing admission/drain boundary. Initial metadata synchronization
+enters an existing cooperative native tool boundary, waits through parking and
+still rejects stop or revoked admission. Host =description.txt= remains the
+canonical display value; a simple provenance sidecar protects deliberate names
+from late automatic proposals. New names mirror pinned native character sanitation
+before the host's 100-character bound; cleaned-empty explicit writes fail before
+either metadata file changes. Initial provisional names choose a cleaned nonempty
+line or "Hermes thread" before writing, without rejecting or changing the message.
+Legacy reads are unchanged. Native compression-tip metadata is synchronized
+for session search unless native title uniqueness rejects the name; then the host
+name remains saved, native search keeps its prior title and a synchronization
+warning is recorded (also returned by the rename tool), without failing ordinary execution. C1a phone snapshots include the title in their revision.
+
+Native titling runs inside the ordinary Hermes invocation; its latency is part
+of ordinary reply completion. Native title-provider failure retains a fallback
+without failing the conversation. Its completed reply is held privately while
+native auxiliary work joins. On budget expiry, the host may preserve that reply
+only after current Run/queue/generation authority and verified teardown; cancelled,
+revoked or failed work cannot use this path. Normal completion still waits for joins.
+No auxiliary title Run or title-specific
+scheduler, cancellation, recovery or unread state exists. Synchronization occurs
+at invocation startup, native title callbacks and explicit renames. Each exchange
+resolves the native compression tip; unrelated tool calls perform no metadata RPC.
+Deep Agents description persistence remains independent of Hermes provenance.
+
+
 * Component key
 
 The overview shows request admission and execution. The second view shows the
