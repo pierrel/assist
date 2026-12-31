@@ -119,7 +119,7 @@ from manage.web.thread_git_lifecycle import (
 from manage.web.run_stream import PHONE_DELTA_CHUNK_BYTES, RUN_STREAMS
 from manage.web.diff import _DIFF_CSS, _render_inline_diffs
 from assist.geo.model import STATE_FAILED, STATE_IMPORTING
-from assist.geo.provisioner import Provisioner
+from assist.geo.provisioner import Provisioner, RemovalIncomplete
 from assist.geo.seed import seed_registry
 from assist.geo.tools import DEGRADATION_WARNING, _fmt_size
 from manage.web.state import (
@@ -134,6 +134,7 @@ from manage.web.state import (
     EGRESS_CSRF,
     EGRESS_STORE,
     EGRESS_BASE_HOSTS,
+    GEO_BASE_SLUG,
     GEO_CATALOG,
     GEO_CSRF,
     GEO_DIR,
@@ -439,6 +440,7 @@ def render_index() -> str:
           <div class="topbar">
             <h1 style="font-size:1.4rem; margin:0">Assist Web</h1>
             <span><a href="/schedules" class="btn">Schedules</a>
+            {'<a href="/geo" class="btn">Geo regions</a>' if GEO_REGISTRY is not None else ''}
             <a href="/evals" class="btn">Evals</a></span>
           </div>
 
@@ -5864,6 +5866,9 @@ _GEO_TZ = os.getenv("ASSIST_TZ") or _local_tz()
 def _run_region_job(op: str, slug: str) -> bool:
     """run_job: block on the provisioning script (add/remove/transit) as a subprocess.
     Runs on the Provisioner's executor thread (never the loop). Returns success."""
+    retry_remove = op == "retry-remove"
+    if retry_remove:
+        op = "remove"
     script = _GEO_SCRIPTS.get(op)
     if script is None or GEO_DIR is None:
         return False
@@ -5874,7 +5879,7 @@ def _run_region_job(op: str, slug: str) -> bool:
     try:
         with open(logpath, "w") as logf:
             proc = subprocess.run(
-                [os.path.join(_SCRIPTS_DIR, script), slug],
+                [os.path.join(_SCRIPTS_DIR, script), slug] + (["--retry"] if retry_remove else []),
                 env={**os.environ, "TRAVEL_INFRA_DIR": GEO_DIR},
                 stdout=logf, stderr=subprocess.STDOUT)
     except OSError:
@@ -5890,6 +5895,8 @@ def _run_region_job(op: str, slug: str) -> bool:
             tail = "(log unavailable)"
         logging.warning("geo %s %s failed (rc=%s); log tail:\n%s",
                         op, slug, proc.returncode, tail)
+        if op == "remove" and proc.returncode != 1:
+            raise RemovalIncomplete
     return proc.returncode == 0
 
 
@@ -6677,7 +6684,7 @@ def _geo_startup() -> None:
     real: an LLM-down-at-completion is held and re-attempted until the LLM is back (a
     cheap no-op when nothing is held)."""
     try:
-        base = os.getenv("ASSIST_GEO_BASE_SLUG", "norcal")
+        base = GEO_BASE_SLUG
         base_entry = GEO_CATALOG.get(base) if GEO_CATALOG else None
         seed_registry(GEO_REGISTRY, GEO_CATALOG, os.path.join(GEO_DIR, "input"),
                       base, base_entry.transit_feed if base_entry else None)

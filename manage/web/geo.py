@@ -19,9 +19,10 @@ from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
-from assist.geo.model import STATE_READY
+from assist.geo.model import STATE_FAILED, STATE_IMPORTING, STATE_READY
+from manage.web.approval_tokens import review_token
 from manage.web.app import app
-from manage.web.state import GEO_CSRF, GEO_PROPOSALS, GEO_REGISTRY
+from manage.web.state import GEO_BASE_SLUG, GEO_CSRF, GEO_PROPOSALS, GEO_REGISTRY
 from manage.web.threads import _FAVICON_LINKS, _PROVISIONER, _PULL_TO_REFRESH_SCRIPT
 
 
@@ -30,7 +31,6 @@ def approval_previews(tid: str) -> list[dict]:
     if GEO_PROPOSALS is None or GEO_REGISTRY is None:
         return []
     from assist.geo.tools import DEGRADATION_WARNING
-    from manage.web.approval_tokens import review_token
     values = []
     for proposal in GEO_PROPOSALS.all():
         if proposal.origin_tid != tid:
@@ -54,7 +54,6 @@ def approval_decision(tid: str, token: str, decision: str) -> dict:
         raise HTTPException(status_code=409, detail="Download review is invalid; refresh and review")
     if decision not in {"approve", "reject"}:
         raise HTTPException(status_code=422, detail="Invalid download decision")
-    from manage.web.approval_tokens import review_token
     proposal = next((p for p in GEO_PROPOSALS.all() if p.origin_tid == tid
                      and secrets.compare_digest(token, review_token("geo_download", p.to_dict()))), None)
     if proposal is None:
@@ -74,7 +73,7 @@ def _require_geo():
 
 
 def _check_csrf(token: str | None):
-    if not token or not secrets.compare_digest(token, GEO_CSRF):
+    if not isinstance(token, str) or not token.isascii() or not secrets.compare_digest(token, GEO_CSRF):
         raise HTTPException(status_code=403, detail="bad or missing form token")
 
 
@@ -92,11 +91,18 @@ def _btn(action: str, label: str, cls: str = "btn-secondary", *, review: str = "
             f'<button class="btn {cls}" type="submit">{label}</button></form>')
 
 
+def _can_remove(region) -> bool:
+    return (region.slug.replace("/", "-") != GEO_BASE_SLUG.replace("/", "-")
+            and (region.state == STATE_READY or region.removal and region.state == STATE_FAILED))
+
+
 def _render(regions, proposals) -> str:
     prop_rows = ""
+    held = {r.slug for r in regions if r.state in (STATE_READY, STATE_IMPORTING)}
     for p in sorted(proposals, key=lambda p: p.created_at):
+        if p.slug in held:
+            continue
         s = html.escape(p.slug)
-        from manage.web.approval_tokens import review_token
         review = review_token("geo_download", p.to_dict())
         prop_rows += (
             f"<tr><td>{html.escape(p.display_name)} <code>{s}</code></td>"
@@ -113,7 +119,18 @@ def _render(regions, proposals) -> str:
         transit = "transit" if r.has_transit else "no transit"
         state = "" if r.state == STATE_READY else f' <span class="paused">({html.escape(r.state)})</span>'
         add_transit = "" if r.has_transit or r.state != STATE_READY else _btn(f"/geo/{s}/transit", "Add transit")
-        delete = _btn(f"/geo/{s}/delete", "Delete") if r.state == STATE_READY else ""
+        if r.removal:
+            message = {STATE_IMPORTING: "Removing. Refresh to check progress.",
+                       STATE_READY: "Removal failed before the rebuild.",
+                       STATE_FAILED: "Removal incomplete. Coverage unverified."}
+            state = f' <span class="paused">{message[r.state]}</span>'
+        delete = ""
+        if _can_remove(r):
+            review = review_token("geo_remove", r.to_dict())
+            confirm = _btn(f"/geo/{s}/delete", "Confirm deletion", review=review)
+            delete = (f"<details><summary>Delete</summary>Remove {s} and its transit data? "
+                      "Address lookups will be unavailable during the rebuild. "
+                      f"{confirm}</details>")
         reg_rows += (f"<tr><td>{html.escape(r.display_name)} <code>{s}</code>{state}</td>"
                      f"<td>{transit}</td><td>{add_transit} {delete}</td></tr>")
     reg_tbl = (f"<table><thead><tr><th>Region</th><th>Transit</th><th></th></tr></thead>"
@@ -184,7 +201,14 @@ async def geo_delete(slug: str, request: Request):
     _require_geo()
     form = await request.form()
     _check_csrf(form.get("token"))
-    await run_in_threadpool(_PROVISIONER.submit, "remove", slug)
+    region = await run_in_threadpool(GEO_REGISTRY.get, slug)
+    token = str(form.get("review") or "")
+    if (region is None or not _can_remove(region) or not token.isascii()
+            or not secrets.compare_digest(token, review_token("geo_remove", region.to_dict()))):
+        raise HTTPException(status_code=409, detail="Refresh Geo regions and review the deletion")
+    status = await run_in_threadpool(_PROVISIONER.submit, "remove", slug, expected=region)
+    if status != "queued":
+        raise HTTPException(status_code=409, detail=status)
     return RedirectResponse(_next(form), status_code=303)
 
 

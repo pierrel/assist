@@ -4,7 +4,7 @@
 # remove-region.sh, add-transit.sh). Sourced, not executed.
 #
 # The model: MOTIS (routing/geocoding) and Nominatim (geocoding) each load ONE OSM file,
-# so multi-region coverage is an osmium MERGE of every loaded region's extract into
+# so multi-region coverage combines the current versions from loaded extracts in
 # input/combined.osm.pbf, which both engines point at. The per-region source extracts
 # live at input/<slug>.osm.pbf (slug '/' flattened to '-'); the merge is derived. Transit
 # is separate: per-region GTFS datasets under timetable.datasets in config.yml (MOTIS
@@ -90,14 +90,16 @@ validate_pbf() {
 }
 
 # Merge every region-source extract (input/*.osm.pbf except the merged file) into a new
-# combined PBF at $1, via a rootless osmium container. Validates the result before the
-# caller swaps it in. A single source is still "merged" (osmium copies it) so the path is
-# uniform. Fails (non-zero) rather than producing a partial file.
+# combined PBF at $1, omitting the optional absolute path $2 during removal.
+# Overlapping extracts from different dates can contain different versions of one
+# object. Merge sorts them but keeps all versions. Stream that history through
+# time-filter so each engine gets one current snapshot. Validate before swapping.
 merge_regions() {
     local out="$1"   # absolute path under $TRAVEL_INFRA_DIR (usually a temp file)
     local sources=()
     local f base
     for f in "$INPUT_DIR"/*.osm.pbf; do
+        [ "$f" = "${2:-}" ] && continue
         base="$(basename "$f")"
         [ "$base" = "$MERGED_OSM" ] && continue
         [ -f "$f" ] && sources+=("input/$base")
@@ -110,8 +112,12 @@ merge_regions() {
     local out_rel="${out#"$TRAVEL_INFRA_DIR"/}"
     log "merging ${#sources[@]} region source(s): ${sources[*]}"
     docker run --rm --user "$(id -u):$(id -g)" -v "$TRAVEL_INFRA_DIR:/data" -w /data \
-        "$OSMIUM_IMAGE" osmium merge --overwrite -o "$out_rel" "${sources[@]}" \
-        || { log "osmium merge failed"; return 1; }
+        --entrypoint /bin/bash "$OSMIUM_IMAGE" -o pipefail -c '
+            out=$1
+            shift
+            osmium merge -f osh.pbf "$@" | osmium time-filter -F osh.pbf -f pbf -O -o "$out" -
+        ' merge "$out_rel" "${sources[@]}" \
+        || { log "OSM merge or snapshot filter failed"; return 1; }
     validate_pbf "$out" || { log "merged PBF failed validation"; return 1; }
     log "merged OSM built ($(du -h "$out" | cut -f1))"
 }
@@ -150,9 +156,22 @@ reimport_nominatim() {
     log "re-importing Nominatim from $MERGED_OSM (wipe+rebuild)..."
     docker image inspect "$NOMINATIM_IMAGE" >/dev/null 2>&1 || docker pull "$NOMINATIM_IMAGE" >/dev/null \
         || { log "Nominatim image unavailable — keeping the current geocoder"; return 1; }
+    # A missing volume is normal on first import. Reusing an old database
+    # could give a healthy /status with stale coverage.
+    local volumes
+    volumes="$(docker volume ls -q)" || { log "cannot list Nominatim volumes"; return 1; }
     docker rm -f "$NOMINATIM_CONTAINER" >/dev/null 2>&1 || true
-    docker volume rm "$NOMINATIM_VOLUME" >/dev/null 2>&1 || true
+    if grep -Fxq -- "$NOMINATIM_VOLUME" <<< "$volumes"; then
+        docker volume rm "$NOMINATIM_VOLUME" >/dev/null \
+            || { log "cannot clear the old Nominatim database"; return 1; }
+    fi
+    # Keep each rebuild within the shared host's budget. Equal memory and
+    # memory-swap limits leave no extra swap allowance for the geocoder.
     docker run -d --name "$NOMINATIM_CONTAINER" \
+        --memory=7g --memory-swap=7g -e THREADS=2 \
+        -e POSTGRES_SHARED_BUFFERS=512MB -e POSTGRES_WORK_MEM=16MB \
+        -e POSTGRES_MAINTENANCE_WORK_MEM=512MB -e POSTGRES_AUTOVACUUM_WORK_MEM=128MB \
+        -e POSTGRES_EFFECTIVE_CACHE_SIZE=4GB \
         -e PBF_PATH=/data/"$MERGED_OSM" -e NOMINATIM_PASSWORD=nominatim -e IMPORT_WIKIPEDIA=false \
         -v "$osmfile:/data/$MERGED_OSM:ro" \
         -v "$NOMINATIM_VOLUME:/var/lib/postgresql/16/main" \

@@ -18,6 +18,12 @@ Assist combines several pieces that are uncommon in off-the-shelf agent
 frameworks, tuned specifically to run well against small local models
 where reliability is harder than with frontier APIs.
 
+- **Geo regions.** When `TRAVEL_INFRA_DIR` is configured, open **Geo regions**
+  on the web home page. Choose **Delete** beside a downloaded region and
+  **Confirm deletion** to remove its map and any transit feed added for it.
+  The base and last map are protected. Address lookups are unavailable while
+  the geocoder rebuilds. Refresh the page to check progress. An incomplete
+  rebuild leaves the region listed with unverified coverage until you retry.
 - **Endpoint auto-discovery.** Model name and runtime context length
   are discovered from your local LLM endpoint on first request.
   Qwen3.8 and Arete names use native thinking and the same sampling profile;
