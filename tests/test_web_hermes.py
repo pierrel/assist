@@ -45,7 +45,7 @@ def test_hermes_creation_is_operator_gated_and_keeps_immutable_identity(hermes_t
 
 def test_resumed_native_turn_projects_one_reply_in_browser_and_phone(hermes_threads):
     tid = threads.MANAGER.reserve_visible("hermes")
-    threads._create_empty_pi_workspace(tid)
+    threads._create_empty_workspace(tid)
     service = threads._runs()
     first = threads._create_run(tid, "Make a blue note")
     service.claim(tid, first.id)
@@ -341,7 +341,7 @@ def test_native_git_changes_keep_diff_and_merge_without_unsupported_review(
     from types import SimpleNamespace
 
     tid = threads.MANAGER.reserve_visible("hermes")
-    threads._create_empty_pi_workspace(tid)
+    threads._create_empty_workspace(tid)
     monkeypatch.setattr(threads, "_review_base", lambda _tid: "fixture-base")
     monkeypatch.setattr(threads, "_get_domain_manager", lambda _tid: SimpleNamespace(
         main_diff=lambda _base: [Change(path="note.txt", diff="+blue note")]))

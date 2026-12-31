@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -963,9 +964,11 @@ class BrowserManager:
                     state.mark_covered()
 
 
-def browser_tools(session: BrowserSession):
+def browser_tools(session: BrowserSession, wait_for_sandbox: Callable[[], object] | None = None):
     """The web main sees typed operations, never Docker or general code execution."""
     def invoke(operation, **args):
+        if wait_for_sandbox is not None:
+            wait_for_sandbox()
         try:
             response = session.command(operation, **args)
             observation = response.get("result") if isinstance(response, dict) else None
@@ -1017,6 +1020,8 @@ def browser_tools(session: BrowserSession):
 
     def browser_handoff() -> str:
         """Give the user a live control link and pause this work until they return control."""
+        if wait_for_sandbox is not None:
+            wait_for_sandbox()
         try:
             return json.dumps(session.offer_control())
         except BrowserUnavailable as error:
@@ -1027,6 +1032,8 @@ def browser_tools(session: BrowserSession):
 
     def browser_save_download(download_id: str, filename: str = "") -> str:
         """Save one completed download under /workspace/downloads without replacing a file."""
+        if wait_for_sandbox is not None:
+            wait_for_sandbox()
         try:
             return json.dumps(session.save_download(download_id, filename or None))
         except BrowserUnavailable as error:

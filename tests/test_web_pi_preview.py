@@ -75,7 +75,7 @@ def test_completed_pi_transcript_recovers_an_interrupted_run_without_restarting(
     pi_threads_root, monkeypatch,
 ) -> None:
     threads.MANAGER.reserve_visible("pi", thread_id="pi-source")
-    threads._create_empty_pi_workspace("pi-source")
+    threads._create_empty_workspace("pi-source")
     pending = threads._create_run("pi-source", "Render my notes")
     running = threads._runs().claim("pi-source", pending.id)
     thread_dir = Path(threads.MANAGER.thread_dir("pi-source"))
@@ -94,7 +94,7 @@ def test_corrupt_pi_transcript_marks_the_claimed_run_error_and_dispatches_follow
     pi_threads_root, monkeypatch,
 ) -> None:
     threads.MANAGER.reserve_visible("pi", thread_id="pi-source")
-    threads._create_empty_pi_workspace("pi-source")
+    threads._create_empty_workspace("pi-source")
     run = threads._create_run("pi-source", "Inspect this workspace")
     successor = threads._create_run("pi-source", "Try again")
     thread_dir = Path(threads.MANAGER.thread_dir("pi-source"))
@@ -245,7 +245,7 @@ def test_first_message_on_an_empty_pi_thread_persists_its_title(
     pi_threads_root,
 ) -> None:
     tid = threads.MANAGER.reserve_visible("pi", thread_id="pi-source")
-    threads._create_empty_pi_workspace(tid)
+    threads._create_empty_workspace(tid)
 
     threads._accept_message_run(tid, "  First useful line\nmore detail")
 
@@ -374,7 +374,7 @@ def test_empty_workspace_setup_cannot_recreate_a_deleted_pi_thread(
     tid = threads.MANAGER.reserve_visible("pi", thread_id="pi-source")
     shutil.rmtree(pi_threads_root / tid)
 
-    threads._create_empty_pi_workspace(tid)
+    threads._create_empty_workspace(tid)
 
     assert not (pi_threads_root / tid).exists()
 

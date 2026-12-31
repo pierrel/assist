@@ -25,7 +25,7 @@ What this test runs FOR REAL (catches regressions in):
 What is STUBBED (NOT exercised here — would need an integration test
 with real Docker + a real LLM):
   - `_get_sandbox_backend` — stubbed at the external Docker boundary,
-    usually to None (Docker unavailable), or to raise after registration
+    usually to None for a host-only test double, or to raise after registration
     in the creation-failure regression
   - The model/graph construction — usually `MANAGER.get` returns a fake
     chat; the full-ID regression runs it and stubs the Thread constructor
@@ -103,8 +103,8 @@ def test_post_message_runs_process_message_without_crashing(
     broke this with a `THREAD_QUEUE` NameError that no existing test
     caught."""
     # Stub the sandbox backend lookup so the test doesn't require Docker.
-    # Returning None is the same shape `_get_sandbox_backend` returns when
-    # Docker is unavailable on the host.  Patch both the source binding
+    # None selects a host-only test double. Managed Docker failure raises.
+    # Patch both the source binding
     # AND the threads-module's already-imported reference; _process_message
     # calls the latter.
     monkeypatch.setattr(

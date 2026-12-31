@@ -35,7 +35,7 @@ def native_egress(tmp_path, monkeypatch):
     for module in (state, threads):
         monkeypatch.setattr(module, "HERMES_PREVIEW", policy)
     tid = threads.MANAGER.reserve_visible("hermes")
-    threads._create_empty_pi_workspace(tid)
+    threads._create_empty_workspace(tid)
     submitted = []
     monkeypatch.setattr(threads._RESUME_SCHEDULER, "submit",
                         lambda run_id, thread_id, **_kwargs: submitted.append((run_id, thread_id)))

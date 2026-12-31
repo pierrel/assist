@@ -21,7 +21,7 @@ _DISPATCH_PENDING = threads._dispatch_pending_after
 
 def owner_and_followers(hermes_threads, count=2):
     tid = threads.MANAGER.reserve_visible("hermes")
-    threads._create_empty_pi_workspace(tid)
+    threads._create_empty_workspace(tid)
     owner = threads._create_run(tid, "Create a blue note", user_origin=True)
     threads._runs().claim(tid, owner.id)
     threads._set_status(tid, "processing", pending_run_id=owner.id)
@@ -133,7 +133,7 @@ def test_unconsumed_followup_executes_once_through_real_run_dispatch(hermes_thre
 
 def test_no_active_owner_creates_an_ordinary_queued_turn(hermes_threads):
     tid = threads.MANAGER.reserve_visible("hermes")
-    threads._create_empty_pi_workspace(tid)
+    threads._create_empty_workspace(tid)
     run, _busy = threads._accept_message_run(tid, "Create a note")
     assert run.interjection_work_id is None and run.status == "pending"
 

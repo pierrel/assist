@@ -45,6 +45,7 @@ from assist.backends import (
 from assist.checkpoint_rollback import invoke_with_rollback, RollbackRunnable
 from assist.research_cleanup import ReferencesCleanupRunnable
 from assist.sandbox import DockerSandboxBackend, SandboxContainerLostError
+from assist.sandbox_startup import StartingSandbox
 from docker.errors import NotFound as DockerNotFound
 from assist.middleware.model_logging_middleware import ModelLoggingMiddleware
 from assist.middleware.json_validation_middleware import JsonValidationMiddleware
@@ -149,22 +150,11 @@ register_harness_profile("openai", HarnessProfile(
 def _has_domain_skills(backend: BackendProtocol) -> bool:
     """True iff the domain repo defines skills at ``/.claude/skills/``.
 
-    A gated existence check (see docs/2026-06-06-in-repo-domain-skills.org): it
-    asks the agent's *own* backend — filesystem, sandbox, or an
-    embedder-supplied default — so it is mode-correct, and registers the source
-    only when there's something to list (an absent or skill-empty dir would
-    otherwise add a useless entry to the middleware's listing + a redundant
-    scan).  A missing dir yields an empty ``ls`` on every backend (the sandbox
-    swallows ``FileNotFoundError``), so absence is naturally silent.  A genuine
-    infrastructure failure (e.g. a dead sandbox) surfaces as a raised exception
-    from the backend and propagates, by design — there is deliberately no
-    ``try/except`` here.  A soft ``result.error`` from the listing itself is
-    treated as "no domain skills" rather than raised, so a peripheral
-    listing hiccup does not abort agent construction.  Requires a skill
-    *directory* — mirroring the deepagents loader, a stray file under
-    ``.claude/skills/`` is not a skill and must not register the source.  On the
-    production web path the domain repo is cloned before ``create_agent`` runs,
-    so this sees the cloned tree.
+    Query the same backend that supplies the catalog. During managed Deep
+    startup this is a bounded snapshot of the approved mounts. Otherwise it
+    is the ordinary sandbox, filesystem or embedder backend. Only directories
+    can contain skills. Missing directories and soft listing errors yield no
+    source, while raised backend failures propagate.
     """
     result = backend.ls(DOMAIN_SKILLS_PATH)
     if result.error:
@@ -443,6 +433,10 @@ def create_agent(model: BaseChatModel,
         backend = _create_standard_backend(working_dir,
                                            extra_routes=extra_routes,
                                            default_backend=spec.default_backend)
+    prompt_backend = backend
+    if isinstance(sandbox_backend, StartingSandbox):
+        prompt_backend = create_sandbox_composite_backend(
+            sandbox_backend.prompt_files, extra_routes=extra_routes)
     execution_egress_tools = _execution_egress(backend)
 
     # Put caller guidance and the async main's orchestration skills before broad
@@ -463,9 +457,8 @@ def create_agent(model: BaseChatModel,
         skill_sources.extend(
             k for k in spec.skill_sources if k not in skill_sources
         )
-    # Auto-discover skills the cloned domain repo defines at
-    # <working_dir>/.claude/skills/ (served by the composite *default* backend;
-    # no route needed — see DOMAIN_SKILLS_PATH).  Registered only when the dir
+    # Discover <working_dir>/.claude/skills/ on the prompt backend.
+    # Explicit skill loads still use the regular tool backend.  Registered only when the dir
     # actually holds skills, so an absent/empty one adds no useless source.
     # Placed before shared built-ins: the deepagents listing is last-source-wins, so
     # precedence is main guidance < main-only < domain < built-in <
@@ -479,7 +472,7 @@ def create_agent(model: BaseChatModel,
     # docs/2026-06-06-in-repo-domain-skills.org.
     # Cheap membership check first so the (possibly sandbox-exec'd) `ls` in
     # _has_domain_skills is skipped when an embedder already supplied the path.
-    if DOMAIN_SKILLS_PATH not in skill_sources and _has_domain_skills(backend):
+    if DOMAIN_SKILLS_PATH not in skill_sources and _has_domain_skills(prompt_backend):
         main_source_count = (int(spec.main_guidance_skills)
                              + int(caller_research_skill) + int(async_main))
         skill_sources.insert(main_source_count, DOMAIN_SKILLS_PATH)
@@ -520,7 +513,7 @@ def create_agent(model: BaseChatModel,
         isinstance(route_backend, LegacySkillsBackend)
         for route_backend in extra_routes.values())
     skills_mw = SmallModelSkillsMiddleware(
-        backend=backend,
+        backend=prompt_backend, load_backend=backend if prompt_backend is not backend else None,
         sources=skill_sources,
         bundled_sources=bundled_skill_sources,
         # Once a normal progressive-disclosure composition exists, every
@@ -532,7 +525,7 @@ def create_agent(model: BaseChatModel,
         tool_definitions=agent_tools,
     )
     memory_mw = SmallModelMemoryMiddleware(
-        backend=backend, memories_path=memories_path,
+        backend=prompt_backend, memories_path=memories_path,
         thread_memories_path=thread_memories_path)
 
     # ``None`` retains the legacy in-process subagents for the one-source shape.

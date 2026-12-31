@@ -39,7 +39,8 @@ digraph Boundaries {
   C24 -> C12 [label="admitted exact generation only"];
   C24 -> C15 [label="fixed Tavily search / approved extract\nhost credential injected here"];
   C26 -> C9 [label="native history + workspace", style=dashed];
-  C6 -> C10 [label="file / shell tool calls"];
+  C8 -> C9 [label="bounded prompt inputs", style=dashed, constraint=false];
+  C6 -> C10 [label="file / shell after readiness"];
   C6 -> C8 [label="browser tool calls", constraint=false];
   C2 -> C8 [label="same-origin control capability; pixels / input"];
   C6 -> C12 [label="model requests"];
