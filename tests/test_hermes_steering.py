@@ -296,16 +296,24 @@ def test_finish_restores_original_hooks_even_when_withdraw_fails():
 
 
 @pytest.mark.parametrize("failure", [RuntimeError, KeyboardInterrupt])
-def test_failed_conversation_restores_hooks_before_close(monkeypatch, tmp_path, failure):
+@pytest.mark.parametrize("browser_enabled", [False, True])
+def test_failed_conversation_restores_hooks_before_close(monkeypatch, tmp_path, failure, browser_enabled):
     from contextlib import nullcontext
     import yaml
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
     worker = load_worker()
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
     events = []
+    launcher = tmp_path / "bot-desktop" / "launcher.pid"
+    launcher.parent.mkdir()
+    launcher.write_text("previous-generation")
+    def start_desktop():
+        launcher.write_text("current-generation-owned")
+        events.append("desktop started")
     def flush(_rows):
         return True
     def conversation(*_args, **_kwargs):
+        assert launcher.read_text() == ("current-generation-owned" if browser_enabled else "previous-generation")
         raise failure("Synthetic conversation failure")
     agent = native_agent(_flush_messages_to_session_db=flush, step_callback=None,
                             tool_complete_callback=None, run_conversation=conversation)
@@ -323,6 +331,8 @@ def test_failed_conversation_restores_hooks_before_close(monkeypatch, tmp_path, 
         "hermes_yaml": yaml,
         "hermes_cli.config_defaults": SimpleNamespace(DEFAULT_CONFIG={}),
         "tools.skills_sync": SimpleNamespace(sync_skills=lambda **_kw: None),
+        "tools.bot_desktop": SimpleNamespace(lease=SimpleNamespace(release=lambda: None),
+                                             runtime=SimpleNamespace(start=start_desktop)),
         "run_agent": SimpleNamespace(AIAgent=lambda **_kw: agent),
         "hermes_state": SimpleNamespace(SessionDB=lambda _path: database),
         "tools.delegate_tool_config": SimpleNamespace(gateway_delegation_inline_scope=lambda _: nullcontext()),
@@ -330,13 +340,14 @@ def test_failed_conversation_restores_hooks_before_close(monkeypatch, tmp_path, 
     }.items():
         monkeypatch.setitem(sys.modules, name, value)
     monkeypatch.setattr(worker.http.server, "ThreadingHTTPServer", lambda *_a: bridge)
-    monkeypatch.setattr(worker, "_register_boundaries", lambda *_a: None)
+    monkeypatch.setattr(worker, "_register_boundaries", lambda *_a, **_kw: None)
     request = tmp_path / "request.json"
     request.write_text(json.dumps({"session_id": "synthetic", "model": "synthetic",
-                                   "toolsets": [], "prompt": "Synthetic turn"}))
+                                   "toolsets": ["browser"] if browser_enabled else [], "prompt": "Synthetic turn"}))
     with pytest.raises(failure, match="Synthetic conversation failure"):
         worker.main(str(request))
-    assert events == ["agent closed with original hooks", "database closed", "bridge stopped"]
+    assert events == (["desktop started"] if browser_enabled else []) + [
+        "agent closed with original hooks", "database closed", "bridge stopped"]
 
 
 def test_startup_and_prior_tool_history_do_not_enable_steering(monkeypatch):

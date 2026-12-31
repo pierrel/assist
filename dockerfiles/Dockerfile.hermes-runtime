@@ -26,6 +26,7 @@ COPY dockerfiles/hermes-skills-sync.patch /tmp/hermes-skills-sync.patch
 RUN patch --batch --fuzz=0 -p1 < /tmp/hermes-skills-sync.patch && rm /tmp/hermes-skills-sync.patch
 
 COPY assist/hermes_runtime/worker.py /opt/assist/hermes_worker.py
+COPY assist/hermes_runtime/display.py /opt/assist/hermes_display.py
 USER sandbox
 # A package upgrade on a cached base can replace the Git shim. Rebuild
 # the sandbox base if push refusal or ordinary Git no longer works.

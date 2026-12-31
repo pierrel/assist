@@ -228,7 +228,7 @@ def test_deletion_drains_accepted_egress_before_evicting_records(native_egress, 
     # mutations may delay verified retirement, not this abandoned native entry.
     relay.boundary({"operation": "stopped-native-tool", "kind": "tool"})
     manager = HermesRuntimeManager()
-    manager.turns[tid] = SimpleNamespace(relay=relay, backend=None, control_dir=control)
+    manager.turns[tid] = SimpleNamespace(human=None, relay=relay, backend=None, control_dir=control)
     monkeypatch.setattr(threads, "_HERMES_RUNTIME", manager)
     monkeypatch.setattr(threads.BrowserManager, "bounded_thread_gate", lambda _tid: nullcontext())
     monkeypatch.setattr(threads.BrowserManager, "cleanup", lambda _tid: None)
@@ -282,7 +282,7 @@ def test_egress_drain_timeout_retains_cleanup_but_releases_model_slot(native_egr
     relay = HermesProviderRelay(control, "http://127.0.0.1:1/v1", "fixture", "fixture", 8192,
                                 lambda: True, egress_tools=egress_tools(store, frozenset(), thread_id=tid))
     manager = HermesRuntimeManager()
-    turn = SimpleNamespace(work_id="original", relay=relay, backend=None, control_dir=control)
+    turn = SimpleNamespace(human=None, work_id="original", relay=relay, backend=None, control_dir=control)
     manager.turns[tid] = turn
     def request():
         try:

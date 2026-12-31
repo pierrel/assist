@@ -80,7 +80,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
 # admission and hooks; here the worker's provider listener serves scripted data.
 worker._ProviderBridge = Provider
 worker.control = lambda path, value: results.append((path, value))
-worker._register_boundaries = lambda *_args: None
+worker._register_boundaries = lambda *_args, **_kwargs: None
 from run_agent import AIAgent
 from hermes_state import SessionDB
 
