@@ -91,11 +91,15 @@ def test_canceled_request_drains_execution_and_continuation_together(flow, monke
     card = approvals.propose('current-user', proposal)
     active['turn'] = False
     entered, release, drained = threading.Event(), threading.Event(), threading.Event()
+    finished = threading.Event()
     original = approvals.approve
     def held(*args):
         entered.set()
         assert release.wait(3)
-        return original(*args)
+        try:
+            return original(*args)
+        finally:
+            finished.set()
     monkeypatch.setattr(approvals, 'approve', held)
     continuations = []
     def continuation(tid, result): continuations.append((tid, result))
@@ -131,6 +135,7 @@ def test_canceled_request_drains_execution_and_continuation_together(flow, monke
             approvals.preview('current-user','thread',card['token'])
     finally:
         release.set()
+        assert finished.wait(3)
 
 
 @pytest.mark.parametrize('action', ['approve', 'cancel'])
