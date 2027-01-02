@@ -30,7 +30,7 @@ def test_masked_approval_http_artifact_and_failure_controls(flow, monkeypatch, c
         if request.headers.get('authorization') != 'Bearer synthetic-auth':
             raise HTTPException(401, 'Authentication required')
         return 'current-user'
-    async def continuation(tid, result):
+    def continuation(tid, result):
         continuations.append((tid, result))
     app = FastAPI()
     app.include_router(routes.approval_router(approvals, authenticate, continuation))
@@ -62,7 +62,7 @@ def test_incomplete_private_body_cannot_outlive_read_deadline(flow, monkeypatch,
     card = approvals.propose('current-user', proposal)
     active['turn'] = False
     async def authenticated(): return 'current-user'
-    async def continuation(*_): pytest.fail('Incomplete body resumed the agent')
+    def continuation(*_): pytest.fail('Incomplete body resumed the agent')
     app = FastAPI()
     app.include_router(routes.approval_router(approvals, authenticated, continuation))
     async def incomplete():
@@ -76,3 +76,93 @@ def test_incomplete_private_body_cannot_outlive_read_deadline(flow, monkeypatch,
     assert 'synthetic-incomplete-private-marker' not in response.text + caplog.text
     assert not approvals.execution._grants
     assert not (work/'output.gpg').exists()
+
+
+def test_canceled_request_drains_execution_and_continuation_together(flow, monkeypatch):
+    import asyncio
+    import threading
+    import httpx
+    from manage.web.drain import RunGate
+    root = Path(__file__).resolve().parents[1]
+    routes = load_file('canceled_private_routes', root/'manage/web/protected_gpg_routes.py')
+    gate = RunGate()
+    monkeypatch.setattr(routes, 'RUN_GATE', gate, raising=False)
+    approvals, proposal, active, work = flow
+    card = approvals.propose('current-user', proposal)
+    active['turn'] = False
+    entered, release, drained = threading.Event(), threading.Event(), threading.Event()
+    original = approvals.approve
+    def held(*args):
+        entered.set()
+        assert release.wait(3)
+        return original(*args)
+    monkeypatch.setattr(approvals, 'approve', held)
+    continuations = []
+    def continuation(tid, result): continuations.append((tid, result))
+    async def authenticated(): return 'current-user'
+    app = FastAPI()
+    app.include_router(routes.approval_router(approvals, authenticated, continuation))
+    def drain():
+        gate.close_when_idle()
+        drained.set()
+    async def submit():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://synthetic') as client:
+            request = asyncio.create_task(client.post(
+                f"/threads/thread/protected-gpg/{card['token']}/approve",
+                json={'passphrase':'synthetic-cancel-only'}))
+            assert await asyncio.to_thread(entered.wait, 2)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError): await request
+            closing = threading.Thread(target=drain)
+            closing.start()
+            try:
+                assert not await asyncio.to_thread(drained.wait, .03)
+                release.set()
+                assert await asyncio.to_thread(drained.wait, 3)
+            finally:
+                release.set()
+                closing.join(3)
+    try:
+        asyncio.run(submit())
+        assert (work/'output.gpg').is_file()
+        assert len(continuations) == 1
+        from assist.protected_gpg import ProtectedGPGError
+        with pytest.raises(ProtectedGPGError, match='No current GnuPG review'):
+            approvals.preview('current-user','thread',card['token'])
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize('action', ['approve', 'cancel'])
+def test_contended_approval_lock_keeps_unrelated_requests_live(flow, monkeypatch, action):
+    import asyncio
+    import threading
+    import time
+    import httpx
+    root = Path(__file__).resolve().parents[1]
+    routes = load_file('contended_private_routes', root/'manage/web/protected_gpg_routes.py')
+    approvals, proposal, active, _ = flow
+    card = approvals.propose('current-user', proposal)
+    active['turn'] = False
+    async def authenticated(): return 'current-user'
+    app = FastAPI()
+    app.include_router(routes.approval_router(approvals, authenticated, lambda *_:None))
+    @app.get('/healthy')
+    async def healthy(): return {'healthy':True}
+    async def requests():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://synthetic') as client:
+            start = time.monotonic()
+            pending = asyncio.create_task(client.post(
+                f"/threads/thread/protected-gpg/{card['token']}/{action}",
+                json={'passphrase':'synthetic-contention-only'} if action=='approve' else None))
+            await asyncio.sleep(.03)
+            assert (await client.get('/healthy')).status_code == 200
+            assert time.monotonic()-start < .3
+            return await pending
+    approvals._lock.acquire()
+    release = threading.Timer(.6, approvals._lock.release)
+    release.start()
+    try:
+        assert asyncio.run(requests()).status_code == 200
+    finally:
+        release.join(2)

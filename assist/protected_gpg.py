@@ -453,6 +453,8 @@ class ProtectedGPG:
                 raise ProtectedGPGError('GnuPG authorization expired; no output was published')
             os.fsync(output_fd)
             size = os.fstat(output_fd).st_size
+            if time.monotonic() >= grant.deadline:
+                raise ProtectedGPGError('GnuPG authorization expired; no output was published')
             os.link(f'/proc/self/fd/{output_fd}', output_name,
                     dst_dir_fd=output_parent, follow_symlinks=True)
             return {'status': 'success', 'output_path': proposal.output_path, 'bytes': size}

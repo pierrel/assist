@@ -1,6 +1,5 @@
 """Managed Deep web composition for fixed, private GnuPG approvals."""
 from contextlib import contextmanager
-import asyncio
 import json
 import os
 from pathlib import Path
@@ -99,9 +98,6 @@ def install(app):
             run = threads._create_run(thread_id, message, origin='protected-gpg')
         threads._RESUME_SCHEDULER.submit(run.id, thread_id, user_priority=True)
 
-    async def continuation(thread_id, result):
-        await asyncio.to_thread(continue_sync, thread_id, result)
-
     set_protected_gpg_tool_factory(factory)
-    app.include_router(approval_router(SERVICE, authenticate, continuation),
+    app.include_router(approval_router(SERVICE, authenticate, continue_sync),
                        prefix=phone_api.PHONE_API_PREFIX)

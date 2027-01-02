@@ -59,6 +59,22 @@ def test_wrong_scope_does_not_consume_grant(context):
     assert issued['grant_id'] in service._grants
 
 
+def test_fsync_cannot_publish_after_authorization_expiry(context, monkeypatch):
+    service, proposal, work, _ = context
+    issued = service.authorize(proposal, 'synthetic-only')
+    deadline = service._grants[issued['grant_id']].deadline
+    clock = [deadline - 1]
+    original_sync = os.fsync
+    def slow_sync(fd):
+        original_sync(fd)
+        clock[0] = deadline + 1
+    monkeypatch.setattr(module.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(module.os, 'fsync', slow_sync)
+    with pytest.raises(ProtectedGPGError, match='expired; no output was published'):
+        service.run(issued['grant_id'], proposal)
+    assert not (work/'output.gpg').exists()
+
+
 def test_expiry_closes_actual_descriptor_and_refuses_use(context):
     _, proposal, _, private = context
     closed = threading.Event()
