@@ -925,7 +925,12 @@ refresh timing and disposable caches, independently of editable Git checkouts.
 The shared Emacs client reads `GET /threads/{tid}/approvals`. Its bounded
 `proposals` array includes every current server approval type, independently of
 ordinary Run status. The legacy singular `/approval` GET retains its complete,
-mail-only response and size errors. Decisions still POST to `/approval`.
+mail-only response and size errors. Ordinary decisions POST to `/approval`.
+Protected GnuPG uses dedicated POST routes
+`/threads/{tid}/protected-gpg/{token}/approve` and
+`/threads/{tid}/protected-gpg/{token}/cancel`. Only approve accepts a passphrase
+body; cancel sends no credential body. The native client keeps that field out of
+the ordinary approval payload, draft and cache.
 
 | Kind | Review and choices | Existing authority |
 | --- | --- | --- |
@@ -935,6 +940,7 @@ mail-only response and size errors. Decisions still POST to `/approval`.
 | `send_sms` | Exact saved recipient and text on the phone's existing SMS screen; physical two-tap send or acknowledged rejection | Private draft identity and the phone's write-before-effect journal |
 | `egress` | Exact host/port and unverified agent reasons; one hour, until revoked or thread deletion, or decline; active grants can be revoked | Existing EgressStore and main/child continuations |
 | `geo_download` | Recorded region, size or unknown size, and geocoder rebuild warning; approve or decline | Existing ProposalStore, RegionRegistry and Provisioner |
+| `protected_gpg` | Exact encrypt/decrypt input, persistent `/tmp` output and input digest; approve with masked passphrase or cancel | Verified managed Deep proposal, one-use in-memory review and existing workspace/generation fences |
 
 A thread snapshot exposes `approval_count` and `approval_results` without storing
 complete previews in the client cache. Ready threads can therefore offer review
