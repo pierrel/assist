@@ -928,7 +928,12 @@ refresh timing and disposable caches, independently of editable Git checkouts.
 The shared Emacs client reads `GET /threads/{tid}/approvals`. Its bounded
 `proposals` array includes every current server approval type, independently of
 ordinary Run status. The legacy singular `/approval` GET retains its complete,
-mail-only response and size errors. Decisions still POST to `/approval`.
+mail-only response and size errors. Ordinary decisions POST to `/approval`.
+Protected GnuPG uses dedicated POST routes
+`/threads/{tid}/protected-gpg/{token}/approve` and
+`/threads/{tid}/protected-gpg/{token}/cancel`. Only approve accepts a passphrase
+body; cancel sends no credential body. The native client keeps that field out of
+the ordinary approval payload, draft and cache.
 
 | Kind | Review and choices | Existing authority |
 | --- | --- | --- |
@@ -938,6 +943,7 @@ mail-only response and size errors. Decisions still POST to `/approval`.
 | `send_sms` | Exact saved recipient and text on the phone's existing SMS screen; physical two-tap send or acknowledged rejection | Private draft identity and the phone's write-before-effect journal |
 | `egress` | Exact host/port and unverified agent reasons; one hour, until revoked or thread deletion, or decline; active grants can be revoked | Existing EgressStore and main/child continuations |
 | `geo_download` | Recorded region, size or unknown size, and geocoder rebuild warning; approve or decline | Existing ProposalStore, RegionRegistry and Provisioner |
+| `protected_gpg` | Exact encrypt/decrypt input, persistent `/tmp` output and input digest; approve with masked passphrase or cancel | Verified managed Deep proposal, one-use in-memory review and existing workspace/generation fences |
 
 A thread snapshot exposes `approval_count` and `approval_results` without storing
 complete previews in the client cache. Ready threads can therefore offer review
@@ -1833,5 +1839,45 @@ all fields and their text when editing. No date or century is inferred. Keep
 phone strings quoted and exact, such as `+12025550123`; national-form digit strings
 are also kept unchanged, without country-prefix guessing. Readable fields are
 available to all ordinary file tools in that repository thread; there is no
-per-contact isolation. Keep passwords and tokens in the secret store. Private Git
+per-contact isolation. Use protected operations for passphrases and GnuPG
+encrypted files for retained private material. Private Git
 does not encrypt files, history, backups or a phone SD card.
+
+## Protected GnuPG operations
+
+Supported managed Deep web threads expose `gpg_symmetric_encrypt` and
+`gpg_symmetric_decrypt`. Each proposes an exact workspace or prior scratch input, thread scratch output
+and fixed action. The authenticated native approval card reviews those paths and
+accepts a masked passphrase through a dedicated private endpoint. Approval
+executes once immediately after the proposal turn has finished; success sends
+only artifact metadata to the normal continuation. Input changes require fresh
+review. Reviews expire after at most five minutes, and GnuPG execution is bounded.
+
+Every protected output uses the thread's existing persistent sandbox `/tmp`
+area, outside its Git checkout. The exact virtual `/tmp/...` path appears in the
+review and result. It is not host-global `/tmp`, and files persist across turns.
+Approval does not move or publish the artifact. Ordinary later work may do so
+only as part of the user's request. Prior scratch outputs can be inputs for a
+later protected operation.
+
+Passphrases enter only trusted code and a sealed private descriptor, never
+ordinary approval bodies, chat, agent-readable files, command arguments, shell
+templates or persistent approval records. Private GnuPG state is separate from
+ordinary mounts and its supervised agent is stopped after use. Protected actions
+require verified managed parent/child execution and no retained workspace writer;
+unsupported host/local or older mixed-source installations receive no protected
+tools or skill. Ordinary host functionality remains available independently.
+
+Input and output workspace files retain normal visibility. Decrypted output is
+plaintext readable by ordinary tools and people with access. Protected passphrase
+use does not make that output or any later copies private.
+
+The former native readable-secret entry is disabled. Its legacy authenticated
+`POST /api/v1/phone/threads/{tid}/secrets` interface remains explicitly
+agent-readable temporary text, with its existing tmpfs/user-timer behavior. It is
+not protected passphrase storage. Existing files, keys, encrypted repository data,
+and history are preserved; no automatic migration or cleanup is performed.
+
+Standard public-key GnuPG file operations remain available with the user's
+verified recipient fingerprint and ordinary input files. No application
+ciphertext format or new cryptographic primitive is introduced.

@@ -245,11 +245,12 @@ def create_sandbox_composite_backend(sandbox_backend: BackendProtocol,
     )
 
 
-def create_references_backend(working_dir: str) -> CompositeBackend:
+def create_references_backend(working_dir: str,
+                              extra_routes: dict[str, BackendProtocol] | None = None) -> CompositeBackend:
     """Create a composite backend rooted at ``<working_dir>/references/``.
 
-    Used by the research sub-agent so its file operations are confined to
-    a single directory inside the user's workspace.  The same
+    Research report files default to one workspace directory. Explicit
+    ``extra_routes`` retain shared caller-owned mounts such as /secrets. The same
     ``STATEFUL_PATHS`` routing applies — ``question.txt`` etc. still go
     to ``StateBackend`` (ephemeral, never hits disk).
 
@@ -275,5 +276,5 @@ def create_references_backend(working_dir: str) -> CompositeBackend:
         default=_ReferencesNormalizingBackend(
             root_dir=references_root, virtual_mode=True,
         ),
-        routes=routes(STATEFUL_PATHS),
+        routes={**routes(STATEFUL_PATHS), **(extra_routes or {})},
     )

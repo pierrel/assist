@@ -974,7 +974,7 @@ class TestSandboxManager(TestCase):
                          {"bind": "/agent", "mode": "rw"})
         self.assertTrue(os.path.isdir(agent_dir))
         mock_backend_cls.assert_called_once_with(
-            mock_container, native_agent_dir=True)
+            mock_container, native_agent_dir=True, native_secrets=False)
 
     def test_managed_shared_execution_keeps_agent_mount_without_host_environment(self):
         with patch.object(SandboxManager, "_get_sandbox_backend") as create:
@@ -1073,7 +1073,7 @@ class TestSandboxManager(TestCase):
                              for key in sandbox_call.kwargs["environment"]))
         self.assertNotIn("/agent", {
             mount["bind"] for mount in sandbox_call.kwargs["volumes"].values()})
-        mock_backend_cls.assert_called_once_with(mock_container, native_agent_dir=False)
+        mock_backend_cls.assert_called_once_with(mock_container, native_agent_dir=False, native_secrets=False)
 
     @patch('assist.sandbox.DockerSandboxBackend')
     def test_get_sandbox_backend_passes_host_uid(self, mock_backend_cls):

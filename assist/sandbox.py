@@ -10,6 +10,7 @@ Paths are prefixed with work_dir (/workspace) so that agent paths like
 /myfile.txt map to /workspace/myfile.txt inside the container, which is
 where the host bind mount lives. ``/agent`` passes through only on a
 backend explicitly constructed for that persistent shared-agent mount.
+``/secrets`` likewise passes through only with the thread-local secret mount.
 """
 
 import logging
@@ -122,7 +123,7 @@ class DockerSandboxBackend(BaseSandbox):
 
     def __init__(self, container, work_dir: str = "/workspace",
                  strip_prefixes: tuple[str, ...] = (),
-                 native_agent_dir: bool = False):
+                 native_agent_dir: bool = False, native_secrets: bool = False):
         """Args:
             container: A running Docker container object.
             work_dir: Root directory inside the container that paths are
@@ -134,6 +135,7 @@ class DockerSandboxBackend(BaseSandbox):
                 references-rooted ``work_dir``.  Each prefix is checked
                 in both bare (``"references/"``) and absolute
                 (``"/references/"``) form.
+            native_secrets: Whether the container has the thread-local /secrets mount.
             native_agent_dir: Whether the container has an explicit
                 ``/agent`` bind mount. Unmounted backends preserve the
                 historical workspace-relative meaning of that path.
@@ -142,6 +144,7 @@ class DockerSandboxBackend(BaseSandbox):
         self.work_dir = work_dir.rstrip("/")
         self._strip_prefixes = strip_prefixes
         self._native_agent_dir = native_agent_dir
+        self.native_secrets = native_secrets
         self._run_ids: tuple[int, int] | None = None
         # Preserve serial command execution within this backend.
         self._execute_lock = threading.Lock()
@@ -194,6 +197,8 @@ class DockerSandboxBackend(BaseSandbox):
             return self.work_dir + path[len("/user"):]
         if (self._native_agent_dir
                 and (path == "/agent" or path.startswith("/agent/"))):
+            return stripped
+        if self.native_secrets and (path == "/secrets" or path.startswith("/secrets/")):
             return stripped
         return self.work_dir + (stripped if stripped.startswith("/") else "/" + stripped)
 

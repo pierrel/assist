@@ -44,6 +44,7 @@ from assist.thread_engine import ThreadEngineError, read_thread_engine
 from assist.visible_conversation import visible_records_from_dicts
 from manage.web import state
 from manage.web import threads
+from manage.web.workspace_files import open_workspace_file as _open_workspace_file
 from manage.web.run_stream import RUN_STREAMS, encode_sse
 
 
@@ -1281,28 +1282,6 @@ def _workspace_manifest(tid: str) -> dict[str, Any]:
             "truncated": truncated}
 
 
-def _open_workspace_file(root_fd: int, relative: str) -> int:
-    """Open a relative path beneath ROOT_FD without following any symlink.
-
-    Nonblocking leaf opens let callers reject FIFOs before attempting a read.
-    """
-    parts = Path(relative).parts
-    if not parts or any(part in {"", ".", ".."} for part in parts):
-        raise OSError("invalid workspace path")
-    directory_fd = os.dup(root_fd)
-    try:
-        for part in parts[:-1]:
-            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                              dir_fd=directory_fd)
-            os.close(directory_fd)
-            directory_fd = next_fd
-        return os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                       dir_fd=directory_fd)
-    finally:
-        os.close(directory_fd)
-
-
-
 def _asset_response(tid: str, path: str, validator: str | None) -> Response:
     """Read one bounded thread asset through no-follow directory descriptors.
 
@@ -1434,6 +1413,65 @@ async def acknowledge_phone_notification(tid: str, notification_id: str) -> dict
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=503, detail='Phone notification storage unavailable') from error
     return await anyio.to_thread.run_sync(acknowledge)
+
+
+def _put_secret(directory: str, value: str) -> dict[str, Any]:
+    """Issue a path only when retained managed generations can read its mount."""
+    from docker.errors import DockerException, NotFound
+    from assist import ephemeral_secrets
+    from assist.browser import authority
+    from assist.sandbox_manager import SandboxManager
+    root, tid = os.path.split(directory)
+    try:
+        # Creation takes these locks in the same order. Keep the generation
+        # fence through publication so a recovered mount cannot race startup.
+        with authority.generation_fence(root, tid, timeout=1):
+            with authority.fence(root, tid, timeout=1) as state:
+                if not state.covered:
+                    raise RuntimeError("managed generation coverage is unknown")
+                generations = list(state.lease["generations"]) if state.lease else []
+            expected = str(ephemeral_secrets.path_for_thread(directory))
+            client = SandboxManager._get_docker_client() if generations else None
+            for generation in generations:
+                try:
+                    container = client.containers.get(generation)
+                except NotFound:
+                    continue
+                if not any(mount.get("Destination") == "/secrets"
+                           and mount.get("Source") == expected
+                           and mount.get("RW") is False
+                           for mount in container.attrs.get("Mounts", [])):
+                    raise HTTPException(status_code=409, detail=
+                        "Current execution has no temporary secret mount; no secret path was issued. Wait for this turn to finish before entering a secret")
+            return ephemeral_secrets.put(directory, value)
+    except (OSError, RuntimeError, DockerException, subprocess.SubprocessError):
+        raise HTTPException(status_code=503, detail="Temporary secret entry unavailable; no secret path was issued") from None
+
+
+@router.post("/threads/{tid}/secrets")
+async def enter_secret(tid: str, request: Request) -> dict[str, Any]:
+    """Accept private entry without echoing validation inputs or creating a Run."""
+    from assist import ephemeral_secrets
+    directory = await anyio.to_thread.run_sync(_thread_dir, tid)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > ephemeral_secrets.MAX_BYTES * 6 + 64:
+            raise HTTPException(status_code=413, detail="Secret request is too large")
+        body.extend(chunk)
+    try:
+        value = json.loads(body)
+        if (not isinstance(value, dict) or set(value) != {"secret"}
+                or not isinstance(value["secret"], str)):
+            raise ValueError
+        value["secret"].encode("utf-8")
+    except (ValueError, UnicodeError):
+        raise HTTPException(status_code=422, detail="Expected a secret text value") from None
+    try:
+        return await anyio.to_thread.run_sync(_put_secret, directory, value["secret"])
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    except (OSError, subprocess.SubprocessError):
+        raise HTTPException(status_code=503, detail="Temporary secret entry unavailable; no secret path was issued") from None
 
 
 @router.get("/threads")
@@ -1568,7 +1606,7 @@ def _sms_decision(tid: str, body: _ApprovalDecision):
 def _approval_collection(tid: str) -> dict[str, Any]:
     """Project existing approval services without treating Run state as discovery."""
     _thread_dir(tid)
-    from manage.web import egress, geo
+    from manage.web import egress, geo, protected_gpg
 
     def unavailable_email():
         from manage.web.approval_tokens import review_token
@@ -1593,6 +1631,7 @@ def _approval_collection(tid: str) -> dict[str, Any]:
         proposals.extend(_sms_previews(tid))
     if read_thread_engine(threads.MANAGER.thread_dir(tid)).name != "pi":
         proposals.extend(egress.approval_previews(tid))
+    proposals.extend(protected_gpg.previews(tid))
     value = {"thread_id": tid, "proposals": proposals}
     # Results are disposable projections; preserve complete active SMS drafts.
     for result in [proposal for proposal in proposals if proposal.get("kind") == "send_sms"
@@ -1610,8 +1649,9 @@ def _approval_collection(tid: str) -> dict[str, Any]:
 
 def _approval_summary(tid: str, status: dict) -> tuple[int, bool]:
     """Project independent cards once for pending counts and retained results."""
-    from manage.web import egress, geo
-    proposals = [*egress.approval_previews(tid), *geo.approval_previews(tid), *_sms_previews(tid)]
+    from manage.web import egress, geo, protected_gpg
+    proposals = [*egress.approval_previews(tid), *geo.approval_previews(tid), *_sms_previews(tid),
+                 *protected_gpg.previews(tid)]
     count = int(status.get("stage") == "awaiting_approval") + sum(
         value["state"] == "pending" for value in proposals)
     return count, any(value["state"] != "pending" for value in proposals)
