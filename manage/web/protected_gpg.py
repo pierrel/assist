@@ -59,7 +59,8 @@ def install(app):
     between = BetweenTurnGPGIsolation(None, state.MANAGER.root_dir, managed_startup_type)
 
     def isolated(proposal, home):
-        if read_thread_engine(state.MANAGER.thread_dir(proposal.thread_id)).name != 'deepagents':
+        if (proposal.scratch is None
+                or read_thread_engine(state.MANAGER.thread_dir(proposal.thread_id)).name != 'deepagents'):
             raise ProtectedGPGError('Protected GnuPG is unavailable for this execution')
         between(proposal, home)
 
@@ -93,7 +94,7 @@ def install(app):
     def continue_sync(thread_id, result):
         message = ('The approved protected GnuPG action completed: '
                    + json.dumps(result, ensure_ascii=False)
-                   + '. Report this result; do not repeat the operation.')
+                   + ". Continue the user's task from this artifact; do not repeat the protected operation.")
         with threads._RUN_ADMISSION_LOCK:
             run = threads._create_run(thread_id, message, origin='protected-gpg')
         threads._RESUME_SCHEDULER.submit(run.id, thread_id, user_priority=True)

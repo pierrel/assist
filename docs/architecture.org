@@ -54,7 +54,12 @@ the immediate action; retained ordinary namespaces and mounts remain checked.
 [[file:../assist/protected_gpg.py][ProtectedGPG]] supplies the passphrase through
 one private descriptor to fixed GnuPG arguments and owns the private supervised
 agent until cleanup. Only successful artifact metadata enters the normal
-continuation. Workspace inputs and decrypted outputs retain ordinary visibility.
+continuation. Inputs may use the workspace or existing per-thread scratch.
+Outputs are restricted to the persistent sandbox =/tmp= mount outside the Git
+checkout, with that exact virtual path in review and result. The protected action
+never publishes or moves it; the ordinary continuation therefore meets the
+existing clean-worktree preflight. A prior scratch output can be the next input.
+Inputs and decrypted outputs retain ordinary visibility.
 
 * Component key
 

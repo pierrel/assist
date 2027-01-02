@@ -60,7 +60,9 @@ class BetweenTurnGPGIsolation:
         denied = 'Protected GnuPG requires isolated managed tools after turn teardown'
         self.require_managed_service()
         workspace = os.path.join(self.root, proposal.thread_id, 'domain')
-        if os.path.realpath(proposal.workspace) != workspace:
+        scratch = os.path.join(self.root, proposal.thread_id, 'tmp')
+        if (os.path.realpath(proposal.workspace) != workspace
+                or proposal.scratch is not None and os.path.realpath(proposal.scratch) != scratch):
             raise ProtectedGPGError(denied)
         try:
             with authority.fence(self.root, proposal.thread_id, timeout=1) as state:
@@ -75,6 +77,9 @@ class BetweenTurnGPGIsolation:
                 if not _restricted_namespace(generation.attrs):
                     raise ProtectedGPGError(denied)
                 if not _outside_mounts(Path(workspace), generation.attrs.get('Mounts', [])):
+                    raise ProtectedGPGError(denied)
+                if proposal.scratch is not None and not _outside_mounts(
+                        Path(scratch), generation.attrs.get('Mounts', [])):
                     raise ProtectedGPGError(denied)
                 if private_home is not None and not _outside_mounts(
                         private_home, generation.attrs.get('Mounts', [])):
@@ -123,7 +128,9 @@ class ManagedGPGIsolation:
         denied = 'Protected GnuPG requires the isolated owning execution'
         if (not isinstance(self.backend, DockerSandboxBackend)
                 or proposal.thread_id != self.thread_id
-                or os.path.realpath(proposal.workspace) != self.workspace):
+                or os.path.realpath(proposal.workspace) != self.workspace
+                or proposal.scratch is not None
+                and os.path.realpath(proposal.scratch) != os.path.join(self.root, self.thread_id, 'tmp')):
             raise ProtectedGPGError(denied)
         container = self.backend.container
         owner = SandboxManager._generation_owners.get(container.id)
@@ -139,6 +146,11 @@ class ManagedGPGIsolation:
                     raise ProtectedGPGError(denied)
             container.reload()
             attrs = container.attrs
+            if proposal.scratch is not None and not any(
+                    mount.get('Destination') == '/tmp' and mount.get('RW')
+                    and os.path.realpath(mount.get('Source', '')) == os.path.realpath(proposal.scratch)
+                    for mount in attrs.get('Mounts', [])):
+                raise ProtectedGPGError('Protected GnuPG requires its existing thread /tmp mount')
             config = attrs.get('HostConfig', {})
             status = attrs.get('State', {})
             if (not status.get('Running') or status.get('Paused')

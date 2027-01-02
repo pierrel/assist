@@ -42,4 +42,5 @@ def managed_proposal_tools(approvals, owner, root, thread_id, workspace, backend
             raise ProtectedGPGError('Protected GnuPG requires isolated managed tools')
         ManagedGPGIsolation(resolved, root, thread_id)(proposal, home)
 
-    return proposal_tools(approvals, owner, thread_id, workspace, stage_isolation=stage)
+    return proposal_tools(approvals, owner, thread_id, workspace, stage_isolation=stage,
+                          scratch=os.path.join(os.path.realpath(root), thread_id, 'tmp'))

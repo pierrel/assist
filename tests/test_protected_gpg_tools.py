@@ -25,6 +25,7 @@ def setup_proposal(tmp_path, monkeypatch, wrapper_type):
     work = tmp_path/'thread'/'domain'
     work.mkdir(parents=True)
     (work/'input.txt').write_text('Ordinary synthetic input')
+    (tmp_path/'thread'/'tmp').mkdir()
     monkeypatch.setattr(module, 'managed_startup_type', lambda:wrapper_type)
     checked = []
     monkeypatch.setattr(module, 'ManagedGPGIsolation',

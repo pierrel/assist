@@ -104,14 +104,16 @@ class GPGApprovals:
 
 
 def proposal_tools(approvals: GPGApprovals, owner: str, thread_id: str, workspace: str,
-                   *, stage_isolation=None):
+                   *, stage_isolation=None, scratch=None):
     """Create two fixed-action tools, with all authority captured by trusted code."""
     from langchain_core.tools import tool
 
     def propose(action, input_path, output_path):
         try:
+            if scratch is not None and not output_path.startswith('/'):
+                output_path = '/tmp/' + output_path
             return approvals.propose(owner, GPGProposal(thread_id, action, workspace,
-                input_path, output_path), stage_isolation=stage_isolation)
+                input_path, output_path, scratch=scratch), stage_isolation=stage_isolation)
         except ProtectedGPGError as error:
             return {'status': 'unavailable', 'error': str(error)}
         except OSError:
@@ -120,12 +122,12 @@ def proposal_tools(approvals: GPGApprovals, owner: str, thread_id: str, workspac
 
     @tool
     def gpg_symmetric_encrypt(input_path: str, output_path: str) -> dict:
-        """Propose symmetric GPG encryption of a workspace file for masked approval."""
+        """Propose GPG encryption of a workspace or /tmp file, output in thread /tmp."""
         return propose('encrypt', input_path, output_path)
 
     @tool
     def gpg_symmetric_decrypt(input_path: str, output_path: str) -> dict:
-        """Propose symmetric GPG decryption; the output plaintext is ordinarily readable."""
+        """Propose GPG decryption to thread /tmp; output plaintext is ordinarily readable."""
         return propose('decrypt', input_path, output_path)
 
     return (gpg_symmetric_encrypt, gpg_symmetric_decrypt)

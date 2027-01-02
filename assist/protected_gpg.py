@@ -34,11 +34,12 @@ class GPGInputReview:
     input_file: tuple[int, int, int, int]
     input_digest: str
     output_directory: tuple[int, int]
+    scratch: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
 class GPGProposal:
-    """Trusted approval's exact thread, action and relative workspace paths."""
+    """Trusted action and file paths; scratch is bound by the web composition."""
 
     thread_id: str
     action: Literal['encrypt', 'decrypt']
@@ -46,6 +47,7 @@ class GPGProposal:
     input_path: str
     output_path: str
     review: GPGInputReview | None = None
+    scratch: str | None = None
 
 
 @dataclass
@@ -73,6 +75,42 @@ def _parent(root: int, relative: str) -> tuple[int, str]:
     except BaseException:
         os.close(current)
         raise
+
+
+def _roots(proposal: GPGProposal) -> tuple[int, int | None]:
+    """Open the workspace and optional sibling tmp through one thread directory."""
+    if proposal.scratch is None:
+        return os.open(proposal.workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW), None
+    workspace = Path(os.path.abspath(proposal.workspace))
+    if os.path.abspath(proposal.scratch) != str(workspace.parent / 'tmp'):
+        raise ProtectedGPGError('Protected output requires the owning thread scratch directory')
+    thread = os.open(workspace.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    root = scratch = None
+    try:
+        root = os.open(workspace.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=thread)
+        scratch = os.open('tmp', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=thread)
+        return root, scratch
+    except BaseException:
+        for fd in (scratch, root):
+            if fd is not None:
+                os.close(fd)
+        raise
+    finally:
+        os.close(thread)
+
+
+def _file_parent(root: int, scratch: int | None, path: str, *, output=False):
+    """Map only ordinary workspace inputs and the existing thread /tmp mount."""
+    if scratch is None:
+        return _parent(root, path)
+    if path.startswith('/tmp/'):
+        return _parent(scratch, path[5:])
+    if output:
+        raise ProtectedGPGError('Protected outputs must use the thread /tmp path')
+    for prefix in ('/workspace/', '/user/'):
+        if path.startswith(prefix):
+            return _parent(root, path[len(prefix):])
+    return _parent(root, path)
 
 
 @dataclass
@@ -205,11 +243,11 @@ def _digest(fd: int) -> str:
 
 def review_proposal(proposal: GPGProposal) -> GPGProposal:
     """Bind the displayed paths to their current input and workspace version."""
-    root = os.open(proposal.workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    root, scratch = _roots(proposal)
     source_parent = output_parent = source = snapshot = None
     try:
-        source_parent, name = _parent(root, proposal.input_path)
-        output_parent, output_name = _parent(root, proposal.output_path)
+        source_parent, name = _file_parent(root, scratch, proposal.input_path)
+        output_parent, output_name = _file_parent(root, scratch, proposal.output_path, output=True)
         source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source_parent)
         before = os.fstat(source)
         snapshot = _snapshot_input(source)
@@ -224,11 +262,13 @@ def review_proposal(proposal: GPGProposal) -> GPGProposal:
             raise ProtectedGPGError('GnuPG output already exists; choose another path')
         workspace = os.fstat(root)
         output = os.fstat(output_parent)
+        scratch_info = os.fstat(scratch) if scratch is not None else None
         return replace(proposal, review=GPGInputReview(
             (workspace.st_dev, workspace.st_ino), _file_identity(after),
-            _digest(snapshot), (output.st_dev, output.st_ino)))
+            _digest(snapshot), (output.st_dev, output.st_ino),
+            (scratch_info.st_dev, scratch_info.st_ino) if scratch_info is not None else None))
     finally:
-        for fd in (snapshot, source, output_parent, source_parent, root):
+        for fd in (snapshot, source, output_parent, source_parent, scratch, root):
             if fd is not None:
                 os.close(fd)
 
@@ -336,11 +376,11 @@ class ProtectedGPG:
 
     def _run(self, grant: _Grant) -> dict:
         proposal = grant.proposal
-        root = os.open(proposal.workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        root, scratch = _roots(proposal)
         input_parent = output_parent = input_fd = output_fd = None
         try:
-            input_parent, input_name = _parent(root, proposal.input_path)
-            output_parent, output_name = _parent(root, proposal.output_path)
+            input_parent, input_name = _file_parent(root, scratch, proposal.input_path)
+            output_parent, output_name = _file_parent(root, scratch, proposal.output_path, output=True)
             source = os.open(input_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                              dir_fd=input_parent)
             try:
@@ -350,7 +390,10 @@ class ProtectedGPG:
                 if proposal.review is not None:
                     workspace = os.fstat(root)
                     output = os.fstat(output_parent)
+                    scratch_info = os.fstat(scratch) if scratch is not None else None
                     if ((workspace.st_dev, workspace.st_ino) != proposal.review.workspace
+                            or ((scratch_info.st_dev, scratch_info.st_ino) if scratch_info is not None else None)
+                            != proposal.review.scratch
                             or (output.st_dev, output.st_ino) != proposal.review.output_directory
                             or _file_identity(before) != proposal.review.input_file
                             or _file_identity(after) != proposal.review.input_file
@@ -414,6 +457,6 @@ class ProtectedGPG:
                     dst_dir_fd=output_parent, follow_symlinks=True)
             return {'status': 'success', 'output_path': proposal.output_path, 'bytes': size}
         finally:
-            for fd in (output_fd, input_fd, output_parent, input_parent, root):
+            for fd in (output_fd, input_fd, output_parent, input_parent, scratch, root):
                 if fd is not None:
                     os.close(fd)

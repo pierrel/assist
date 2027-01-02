@@ -1837,12 +1837,19 @@ does not encrypt files, history, backups or a phone SD card.
 ## Protected GnuPG operations
 
 Supported managed Deep web threads expose `gpg_symmetric_encrypt` and
-`gpg_symmetric_decrypt`. Each proposes an exact workspace input, output and
-fixed action. The authenticated native approval card reviews those paths and
+`gpg_symmetric_decrypt`. Each proposes an exact workspace or prior scratch input, thread scratch output
+and fixed action. The authenticated native approval card reviews those paths and
 accepts a masked passphrase through a dedicated private endpoint. Approval
 executes once immediately after the proposal turn has finished; success sends
 only artifact metadata to the normal continuation. Input changes require fresh
 review. Reviews expire after at most five minutes, and GnuPG execution is bounded.
+
+Every protected output uses the thread's existing persistent sandbox `/tmp`
+area, outside its Git checkout. The exact virtual `/tmp/...` path appears in the
+review and result. It is not host-global `/tmp`, and files persist across turns.
+Approval does not move or publish the artifact. Ordinary later work may do so
+only as part of the user's request. Prior scratch outputs can be inputs for a
+later protected operation.
 
 Passphrases enter only trusted code and a sealed private descriptor, never
 ordinary approval bodies, chat, agent-readable files, command arguments, shell

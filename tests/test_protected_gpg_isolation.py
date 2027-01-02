@@ -31,8 +31,10 @@ def test_mount_source_symlink_is_resolved(tmp_path):
     ({}, [{'Source':'/proc/123/fd'}]), ({}, [{'Source':'/run'}]),
     ({}, [{'Source':'/var/run/docker.sock'}]), ({}, [{'Source':'/'}]),
 ])
-def test_retained_namespace_rejects_host_access(config, mounts):
+def test_retained_namespace_rejects_host_access(config, mounts, monkeypatch):
     from assist.protected_gpg_isolation import _restricted_namespace
+    # These are canonical synthetic metadata strings, not host paths to inspect.
+    monkeypatch.setattr(Path, 'resolve', lambda self:self)
     assert not _restricted_namespace({'HostConfig':config,'Mounts':mounts})
 
 
