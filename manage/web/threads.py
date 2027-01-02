@@ -25,6 +25,7 @@ import threading
 import time
 import urllib.parse
 from manage.web.approval_tokens import review_token
+from manage.web.workspace_files import PinnedFileResponse, open_workspace_file
 from collections import deque
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
@@ -35,7 +36,6 @@ import sqlite3
 from pydantic import BaseModel, ConfigDict, Field
 from fastapi import BackgroundTasks, Form, Header, HTTPException, Request
 from fastapi.responses import (
-    FileResponse,
     HTMLResponse,
     JSONResponse,
     RedirectResponse,
@@ -6823,11 +6823,12 @@ _USER_MOUNT = "/user"
 _TMP_MOUNT = "/tmp"
 
 
-def _safe_workspace_file(tid: str, path: str) -> str | None:
+def _workspace_file_location(tid: str, path: str) -> tuple[str, str] | None:
     """Resolve an AGENT path against the matching thread host dir, traversal-safe.
     ``/tmp/x`` → ``<thread>/tmp/x`` (the persistent /tmp mount); ``/workspace/x``,
-    ``/user/x``, ``/x`` and ``x`` → ``<workdir>/x``.  Returns the host path, or None if it would
-    escape its root (a crafted ``../``) or is malformed (embedded NUL)."""
+    ``/user/x``, ``/x`` and ``x`` → ``<workdir>/x``. Return root and canonical
+    path hints, or None outside the root. Reading still requires an anchored
+    descriptor walk; these mutable path strings do not authorize a later open."""
     if path == _TMP_MOUNT or path.startswith(_TMP_MOUNT + "/"):
         base = os.path.realpath(MANAGER.thread_tmp_dir(tid))
         rel = path[len(_TMP_MOUNT):]
@@ -6845,7 +6846,7 @@ def _safe_workspace_file(tid: str, path: str) -> str | None:
         return None
     if target != base and not target.startswith(base + os.sep):
         return None
-    return target
+    return base, target
 
 
 # Org files are AGENT-generated (possibly from fetched web content), so they are
@@ -7286,7 +7287,7 @@ def _render_assistant_content(tid: str, raw: str) -> str:
 # Bounds for PDF page extraction.  Extraction (pypdf PdfWriter) materializes the
 # selected pages in memory, and the source pdf is untrusted (agent/web-sourced),
 # so extraction runs ONLY within these coarse real bounds; outside them we serve
-# the whole file via the streamed FileResponse (the existing safe path).
+# the whole pinned file through the streamed range response.
 _MAX_PDF_EXTRACT_BYTES = 25 * 1024 * 1024  # don't load a giant pdf into memory
 _MAX_PAGE_SPAN = 25                          # a section, not a whole book
 
@@ -7309,16 +7310,18 @@ def _parse_range(spec: str, hi: int) -> tuple[int, int] | None:
     return start, min(end, hi)
 
 
-def _extract_pdf_pages(fpath: str, pages: str) -> bytes | None:
-    """A page range from a workspace PDF as new PDF bytes, or None to fall back to
+def _extract_pdf_pages(file, pages: str) -> bytes | None:
+    """Read a page range from the already opened workspace PDF descriptor.
+
+    Return new PDF bytes, or None to fall back to
     serving the whole file (oversize input, oversize span, bad range, or a
     corrupt/encrypted pdf).  Bounded by construction so pypdf can't be driven to
     materialize an unbounded amount of memory on the event-loop threadpool."""
     try:
-        if os.path.getsize(fpath) > _MAX_PDF_EXTRACT_BYTES:
+        if os.fstat(file.fileno()).st_size > _MAX_PDF_EXTRACT_BYTES:
             return None
         from pypdf import PdfReader, PdfWriter
-        reader = PdfReader(fpath)
+        reader = PdfReader(file)
         rng = _parse_range(pages, len(reader.pages))
         if rng is None:
             return None
@@ -7332,7 +7335,7 @@ def _extract_pdf_pages(fpath: str, pages: str) -> bytes | None:
         writer.write(buf)
         return buf.getvalue()
     except Exception as e:
-        logging.warning("pdf page extraction failed for %s: %s", fpath, e)
+        logging.warning("pdf page extraction failed: %s", e)
         return None
 
 
@@ -7341,32 +7344,51 @@ def show_file_view(tid: str, path: str, lines: str = "", pages: str = ""):
     """Render a thread workspace file: PNG/PDF as bytes, md/org as styled HTML,
     and other files as escaped text. Optional section range — ``lines=N-M``
     (md/org/text) or ``pages=N-M`` (pdf, extracted); the key not matching the file
-    type is unread, and a malformed range shows the whole file.
+    type is unread, and a malformed range shows the whole file. All reads use
+    one regular-file descriptor confined beneath the thread's workspace/tmp.
+    Internal aliases resolve to canonical hints, then every component is opened
+    without following links; streaming retains the checked inode through exit.
 
     Declared SYNC (not ``async def``) on purpose: the file read, the markdown/org
     conversion, and pdf extraction are blocking CPU/IO and a shown file can be
     large, so FastAPI runs this in its threadpool, keeping the single-worker event
     loop free (the repo's event-loop-liveness rule)."""
     _existing_thread_dir(tid)  # 404 on a bad/missing tid (traversal-safe)
-    fpath = _safe_workspace_file(tid, path)
-    if fpath is None or not os.path.isfile(fpath):
+    location = _workspace_file_location(tid, path)
+    if location is None:
         raise HTTPException(status_code=404, detail="file not found")
-    ext = os.path.splitext(fpath)[1].lower()
-    if ext == ".png":
-        return FileResponse(
-            fpath, media_type="image/png",
-            headers={"X-Content-Type-Options": "nosniff"},
-        )
-    if ext == ".pdf":
-        pdf_headers = {"X-Content-Type-Options": "nosniff"}
-        if pages:
-            extracted = _extract_pdf_pages(fpath, pages)
-            if extracted is not None:
-                return Response(content=extracted, media_type="application/pdf",
-                                headers=pdf_headers)
-        return FileResponse(fpath, media_type="application/pdf", headers=pdf_headers)
-    with open(fpath, encoding="utf-8", errors="replace") as f:
-        src = f.read()
+    base, fpath = location
+    with ExitStack() as cleanup:
+        try:
+            thread = _existing_thread_dir(tid)
+            thread_fd = os.open(thread, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            cleanup.callback(os.close, thread_fd)
+            root_name = os.path.relpath(base, thread)
+            if root_name in {'.', '..'} or os.sep in root_name:
+                raise OSError('workspace root unavailable')
+            root_fd = os.open(root_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                              dir_fd=thread_fd)
+            cleanup.callback(os.close, root_fd)
+            fd = open_workspace_file(root_fd, os.path.relpath(fpath, base))
+            file = cleanup.enter_context(os.fdopen(fd, 'rb'))
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                raise OSError('workspace file unavailable')
+        except (OSError, ValueError):
+            raise HTTPException(status_code=404, detail="file not found") from None
+        ext = os.path.splitext(fpath)[1].lower()
+        if ext == ".png":
+            return PinnedFileResponse(
+                file, media_type="image/png",
+                headers={"X-Content-Type-Options": "nosniff"})
+        if ext == ".pdf":
+            pdf_headers = {"X-Content-Type-Options": "nosniff"}
+            if pages:
+                extracted = _extract_pdf_pages(file, pages)
+                if extracted is not None:
+                    return Response(content=extracted, media_type="application/pdf",
+                                    headers=pdf_headers)
+            return PinnedFileResponse(file, media_type="application/pdf", headers=pdf_headers)
+        src = file.read().decode('utf-8', errors='replace')
     if lines:
         all_lines = src.splitlines()
         rng = _parse_range(lines, len(all_lines))

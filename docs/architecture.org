@@ -66,6 +66,13 @@ in both views. An ID shown in only one view keeps that meaning.
   thread state. [[file:../manage/web/run_stream.py][run_stream.py]] journals
   stream events. [[file:../manage/web/state.py][state.py]] owns web process
   singletons and lifespan recovery.
+  Workspace rendering and native asset/archive reads share the directory-FD
+  opener in [[file:../manage/web/workspace_files.py][workspace_files.py]]. The
+  renderer resolves internal aliases only as path hints, then opens every
+  component beneath the authorized thread root without following links.
+  Text and PDF extraction read that regular-file descriptor. Image and full
+  PDF responses retain its inode through streaming and byte-range delivery;
+  completion or failure closes the owned descriptor.
 - *C3 Durable Runs.* [[file:../assist/run_service.py][RunService]] persists Run
   identities and transitions. [[file:../manage/web/threads.py][=_create_run=,
   =_accept_message_run= and =queue_recovery_runs=]] admit work before dispatch

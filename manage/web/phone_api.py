@@ -44,6 +44,7 @@ from assist.thread_engine import ThreadEngineError, read_thread_engine
 from assist.visible_conversation import visible_records_from_dicts
 from manage.web import state
 from manage.web import threads
+from manage.web.workspace_files import open_workspace_file as _open_workspace_file
 from manage.web.run_stream import RUN_STREAMS, encode_sse
 
 
@@ -1279,28 +1280,6 @@ def _workspace_manifest(tid: str) -> dict[str, Any]:
     entries, truncated = _workspace_entries(tid, with_truncation=True)
     return {"workspace": _thread_workspace(tid), "files": entries,
             "truncated": truncated}
-
-
-def _open_workspace_file(root_fd: int, relative: str) -> int:
-    """Open a relative path beneath ROOT_FD without following any symlink.
-
-    Nonblocking leaf opens let callers reject FIFOs before attempting a read.
-    """
-    parts = Path(relative).parts
-    if not parts or any(part in {"", ".", ".."} for part in parts):
-        raise OSError("invalid workspace path")
-    directory_fd = os.dup(root_fd)
-    try:
-        for part in parts[:-1]:
-            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                              dir_fd=directory_fd)
-            os.close(directory_fd)
-            directory_fd = next_fd
-        return os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                       dir_fd=directory_fd)
-    finally:
-        os.close(directory_fd)
-
 
 
 def _asset_response(tid: str, path: str, validator: str | None) -> Response:

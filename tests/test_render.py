@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from manage import web
 from manage.web.threads import (
-    _safe_workspace_file,
+    _workspace_file_location,
     _file_embed_html,
     _render_file_block,
     _render_assistant_content,
@@ -55,25 +55,25 @@ def workspace(tmp_path, monkeypatch):
     return wd
 
 
-class TestSafeWorkspaceFile:
+class TestWorkspaceFileLocation:
     def test_resolves_inside_workspace(self, workspace):
         (workspace / "a.md").write_text("hi")
-        got = _safe_workspace_file("t1", "a.md")
-        assert got == os.path.realpath(str(workspace / "a.md"))
+        got = _workspace_file_location("t1", "a.md")
+        assert got == (os.path.realpath(workspace), os.path.realpath(workspace / "a.md"))
 
     @pytest.mark.parametrize("path", ["../../etc/passwd", "../secret", "../../secret.md"])
     def test_rejects_traversal(self, workspace, path):
-        assert _safe_workspace_file("t1", path) is None
+        assert _workspace_file_location("t1", path) is None
 
     @pytest.mark.parametrize("path", ["a.md", "/a.md", "/workspace/a.md", "/user/a.md"])
     def test_maps_agent_workspace_paths(self, workspace, path):
         # The agent addresses files in /workspace space; all three forms name the
         # same host file under the working dir.
         (workspace / "a.md").write_text("hi")
-        assert _safe_workspace_file("t1", path) == os.path.realpath(str(workspace / "a.md"))
+        assert _workspace_file_location("t1", path) == (os.path.realpath(workspace), os.path.realpath(workspace / "a.md"))
 
     def test_embedded_nul_is_none_not_error(self, workspace):
-        assert _safe_workspace_file("t1", "a\x00.md") is None
+        assert _workspace_file_location("t1", "a\x00.md") is None
 
 
 class TestFileEmbed:
@@ -222,12 +222,14 @@ class TestSectionRender:
     def test_pdf_oversize_span_falls_back_to_whole(self, workspace):
         # span > _MAX_PAGE_SPAN -> extraction skipped -> whole file served.
         _make_pdf(workspace / "big.pdf", 30)
-        out = _extract_pdf_pages(str(workspace / "big.pdf"), "1-30")
+        with (workspace / "big.pdf").open('rb') as file:
+            out = _extract_pdf_pages(file, "1-30")
         assert out is None
 
     def test_pdf_corrupt_falls_back(self, workspace):
         (workspace / "bad.pdf").write_bytes(b"%PDF-1.4 not really a pdf")
-        assert _extract_pdf_pages(str(workspace / "bad.pdf"), "1-2") is None
+        with (workspace / "bad.pdf").open('rb') as file:
+            assert _extract_pdf_pages(file, "1-2") is None
 
 
 class TestShowRoute:
@@ -411,3 +413,53 @@ class TestMessagesToDicts:
     def test_render_tool_calls_empty_when_no_calls(self):
         from assist.thread import render_tool_calls
         assert render_tool_calls(self._ai(content="hello, no tools")) == ""
+
+
+@pytest.mark.parametrize('alias_kind', ['relative-file','absolute-file','relative-directory'])
+def test_show_preserves_ordinary_internal_links(workspace, alias_kind):
+    reports = workspace/'reports'
+    reports.mkdir()
+    (reports/'ordinary.md').write_text('# Ordinary linked report')
+    if alias_kind == 'relative-file':
+        (workspace/'alias.md').symlink_to('reports/ordinary.md')
+        path = 'alias.md'
+    elif alias_kind == 'absolute-file':
+        (workspace/'alias.md').symlink_to(reports/'ordinary.md')
+        path = 'alias.md'
+    else:
+        (workspace/'linked-reports').symlink_to('reports',target_is_directory=True)
+        path = 'linked-reports/ordinary.md'
+    result = TestClient(web.app).get('/thread/t1/show', params={'path':path})
+    assert result.status_code == 200
+    assert '<h1>Ordinary linked report</h1>' in result.text
+
+
+@pytest.mark.parametrize('kind', ['text','png','pdf','pdf-section'])
+def test_show_keeps_opened_version_during_ordinary_file_replacement(workspace, monkeypatch, kind):
+    from manage.web import threads
+    name = 'ordinary.pdf' if kind.startswith('pdf') else 'ordinary.'+('png' if kind=='png' else 'txt')
+    path = workspace/name
+    if kind.startswith('pdf'):
+        _make_pdf(path,3)
+    else:
+        path.write_bytes(b'Synthetic original report')
+    original_bytes = path.read_bytes()
+    original_open = threads.open_workspace_file
+    def open_then_archive(root_fd, relative):
+        fd = original_open(root_fd,relative)
+        path.rename(workspace/('archived-'+name))
+        if kind.startswith('pdf'):
+            _make_pdf(path,2)
+        else:
+            path.write_bytes(b'Synthetic replacement report')
+        return fd
+    monkeypatch.setattr(threads,'open_workspace_file',open_then_archive)
+    params = {'path':name}
+    if kind == 'pdf-section': params['pages']='3-3'
+    result = TestClient(web.app).get('/thread/t1/show',params=params)
+    assert result.status_code == 200
+    if kind == 'pdf-section': assert _pdf_page_count(result.content)==1
+    elif kind == 'text':
+        assert 'Synthetic original report' in result.text
+        assert 'Synthetic replacement report' not in result.text
+    else: assert result.content == original_bytes
