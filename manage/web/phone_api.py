@@ -1606,7 +1606,7 @@ def _sms_decision(tid: str, body: _ApprovalDecision):
 def _approval_collection(tid: str) -> dict[str, Any]:
     """Project existing approval services without treating Run state as discovery."""
     _thread_dir(tid)
-    from manage.web import egress, geo
+    from manage.web import egress, geo, protected_gpg
 
     def unavailable_email():
         from manage.web.approval_tokens import review_token
@@ -1631,6 +1631,7 @@ def _approval_collection(tid: str) -> dict[str, Any]:
         proposals.extend(_sms_previews(tid))
     if read_thread_engine(threads.MANAGER.thread_dir(tid)).name != "pi":
         proposals.extend(egress.approval_previews(tid))
+    proposals.extend(protected_gpg.previews(tid))
     value = {"thread_id": tid, "proposals": proposals}
     # Results are disposable projections; preserve complete active SMS drafts.
     for result in [proposal for proposal in proposals if proposal.get("kind") == "send_sms"
@@ -1648,8 +1649,9 @@ def _approval_collection(tid: str) -> dict[str, Any]:
 
 def _approval_summary(tid: str, status: dict) -> tuple[int, bool]:
     """Project independent cards once for pending counts and retained results."""
-    from manage.web import egress, geo
-    proposals = [*egress.approval_previews(tid), *geo.approval_previews(tid), *_sms_previews(tid)]
+    from manage.web import egress, geo, protected_gpg
+    proposals = [*egress.approval_previews(tid), *geo.approval_previews(tid), *_sms_previews(tid),
+                 *protected_gpg.previews(tid)]
     count = int(status.get("stage") == "awaiting_approval") + sum(
         value["state"] == "pending" for value in proposals)
     return count, any(value["state"] != "pending" for value in proposals)

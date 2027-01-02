@@ -21,9 +21,9 @@ Dashed arrows connect components to stored data. Arrow labels say what crosses
 each boundary. The numbered IDs are stable component names for discussing
 later changes.
 
-* Temporary secret entry
+* Legacy agent-readable temporary text
 
-Authenticated native clients submit bounded private text through
+The legacy authenticated API accepts bounded explicitly agent-readable text through
 =phone_api.enter_secret= to [[file:../assist/ephemeral_secrets.py][ephemeral_secrets.py]]. It writes
 only to per-thread tmpfs outside persistent thread state. The user timer manager
 owns expiry independently of the web worker. Sandbox setup optionally mounts that
@@ -35,6 +35,26 @@ mount before writing. It never restarts a generation to add a mount. The browser
 host user's broader access. Secret values do not enter Runs automatically.
 GnuPG in the execution image supplies standard file encryption; no application
 ciphertext format, credential registry or new cryptographic primitive is added.
+
+* Protected GnuPG approvals
+
+The reviewed managed Deep main-thread composition registers two fixed proposal
+tools and the corresponding bundled skill. A graph's existing startup wrapper
+is resolved only at tool invocation, then its actual parent generation is
+verified. Older or mixed-source startup contracts, local/host graphs and other
+engines receive no protected capability; ordinary host functionality remains.
+
+[[file:../manage/web/protected_gpg.py][The web composition]] keeps only nonsecret
+proposal metadata in [[file:../assist/protected_gpg_approval.py][GPGApprovals]].
+The current authenticated account and thread own an expiring exact action,
+workspace, input version and output path. The dedicated bounded credential
+endpoint bypasses generic approval body validation and durable decision stores.
+After normal turn teardown, existing workspace and generation fences serialize
+the immediate action; retained ordinary namespaces and mounts remain checked.
+[[file:../assist/protected_gpg.py][ProtectedGPG]] supplies the passphrase through
+one private descriptor to fixed GnuPG arguments and owns the private supervised
+agent until cleanup. Only successful artifact metadata enters the normal
+continuation. Workspace inputs and decrypted outputs retain ordinary visibility.
 
 * Component key
 

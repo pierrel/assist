@@ -28,6 +28,8 @@ from manage.web import (  # noqa: E402,F401
 )
 from manage.web.phone_api import router as _phone_api_router  # noqa: E402
 app.include_router(_phone_api_router)
+from manage.web.protected_gpg import install as _install_protected_gpg  # noqa: E402
+_install_protected_gpg(app)
 from manage.voice import wire as _voice_wire  # noqa: E402,F401
 
 # Subagent tools use a private, prefixless Agent Protocol ASGI app. It is never

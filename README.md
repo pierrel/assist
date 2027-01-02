@@ -1830,41 +1830,38 @@ all fields and their text when editing. No date or century is inferred. Keep
 phone strings quoted and exact, such as `+12025550123`; national-form digit strings
 are also kept unchanged, without country-prefix guessing. Readable fields are
 available to all ordinary file tools in that repository thread; there is no
-per-contact isolation. Use temporary secret entry for passwords and tokens, and
-GnuPG encrypted files for retained private material. Private Git
+per-contact isolation. Use protected operations for passphrases and GnuPG
+encrypted files for retained private material. Private Git
 does not encrypt files, history, backups or a phone SD card.
 
-## Temporary secrets and GnuPG
+## Protected GnuPG operations
 
-The authenticated phone API accepts `POST /api/v1/phone/threads/{tid}/secrets`
-with JSON `{"secret": "..."}`. Native EmacsOS masked entry uses this endpoint;
-it creates no chat message or model request. The response contains only a
-`/secrets/<random-id>` path and a UTC epoch `expires_at` deadline. Share the
-path in an ordinary message to authorize use. Trusted sandbox file tools and
-shell commands can read that thread's read-only `/secrets` mount. Host-backed
-threads have the equivalent file-tool route; host shell commands use the actual
-host path, and host fallback shares the host user's existing access privileges.
+Supported managed Deep web threads expose `gpg_symmetric_encrypt` and
+`gpg_symmetric_decrypt`. Each proposes an exact workspace input, output and
+fixed action. The authenticated native approval card reviews those paths and
+accepts a masked passphrase through a dedicated private endpoint. Approval
+executes once immediately after the proposal turn has finished; success sends
+only artifact metadata to the normal continuation. Input changes require fresh
+review. Reviews expire after at most five minutes, and GnuPG execution is bounded.
 
-Files are 0600 in private 0700 directories on Linux `/dev/shm`, outside Git,
-thread archives and backups. Each value is at most 16 KiB UTF-8, with up to
-16 outstanding files per thread. A five-minute absolute systemd user timer
-unlinks the original file even if the web worker exits. Entry fails if tmpfs
-or the user timer manager is unavailable. Ordinary turns continue without the
-optional mount. If an existing execution lacks that mount, entry is refused until
-that turn finishes and a later execution can mount it; no unreadable path is
-issued and the active execution is not restarted. The user manager must stay running;
-reboot clears tmpfs. Timer dispatch can be delayed under host load. Tmpfs can
-use swap. Expiry does not erase open file descriptors, copies, model context,
-conversation history, or tool output after the agent reads a value.
+Passphrases enter only trusted code and a sealed private descriptor, never
+ordinary approval bodies, chat, agent-readable files, command arguments, shell
+templates or persistent approval records. Private GnuPG state is separate from
+ordinary mounts and its supervised agent is stopped after use. Protected actions
+require verified managed parent/child execution and no retained workspace writer;
+unsupported host/local or older mixed-source installations receive no protected
+tools or skill. Ordinary host functionality remains available independently.
 
-The sandbox image includes standard GnuPG. To create a `.gpg` file, use the
-user's supplied public key and verified recipient fingerprint, for example:
+Input and output workspace files retain normal visibility. Decrypted output is
+plaintext readable by ordinary tools and people with access. Protected passphrase
+use does not make that output or any later copies private.
 
-```sh
-gpg --batch --recipient '<recipient-fingerprint>' --output /workspace/private.gpg --encrypt /secrets/<id>
-```
+The former native readable-secret entry is disabled. Its legacy authenticated
+`POST /api/v1/phone/threads/{tid}/secrets` interface remains explicitly
+agent-readable temporary text, with its existing tmpfs/user-timer behavior. It is
+not protected passphrase storage. Existing files, keys, encrypted repository data,
+and history are preserved; no automatic migration or cleanup is performed.
 
-Use established GnuPG key management and file/descriptor input for private
-material; keep plaintext and passphrases out of command arguments and logs.
-Existing encrypted repository files and keys are left untouched. This feature
-does not migrate or decrypt an older repository credential store.
+Standard public-key GnuPG file operations remain available with the user's
+verified recipient fingerprint and ordinary input files. No application
+ciphertext format or new cryptographic primitive is introduced.

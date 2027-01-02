@@ -56,10 +56,11 @@ _BROWSER_SKILL_ROUTE = "/browser-skill/"
 _BROWSER_SKILLS_DIR = os.path.join(os.path.dirname(__file__), "browser", "skills")
 _render_skill_sources = None
 _browser_skill_source = None
+_protected_skill_source = None
 _triage_skill_sources_cache = None
 
 
-def web_main_skill_sources(*, browser: bool = False) -> dict:
+def web_main_skill_sources(*, browser: bool = False, protected: bool = False) -> dict:
     """Route -> backend for the web AgentSpec's web-only skills.
 
     The route keeps its historical ``render-skill`` name while serving all
@@ -67,18 +68,25 @@ def web_main_skill_sources(*, browser: bool = False) -> dict:
     construction and deepagents' transitive imports stay off module load (same
     pattern as emacsos-server's ``_skill_sources``).
     """
-    global _render_skill_sources, _browser_skill_source
+    global _render_skill_sources, _browser_skill_source, _protected_skill_source
     if _render_skill_sources is None:
         from assist.backends import create_bundled_skills_backend
         _render_skill_sources = {
             _RENDER_SKILL_ROUTE: create_bundled_skills_backend(_RENDER_SKILLS_DIR)
         }
-    if not browser:
-        return _render_skill_sources
-    if _browser_skill_source is None:
+    sources = dict(_render_skill_sources)
+    if browser and _browser_skill_source is None:
         from assist.backends import create_bundled_skills_backend
         _browser_skill_source = create_bundled_skills_backend(_BROWSER_SKILLS_DIR)
-    return {**_render_skill_sources, _BROWSER_SKILL_ROUTE: _browser_skill_source}
+    if browser:
+        sources[_BROWSER_SKILL_ROUTE] = _browser_skill_source
+    if protected:
+        if _protected_skill_source is None:
+            from assist.backends import create_bundled_skills_backend
+            _protected_skill_source = create_bundled_skills_backend(
+                os.path.join(os.path.dirname(__file__), 'protected_skills'))
+        sources['/protected-skills/'] = _protected_skill_source
+    return sources
 
 
 # Compatibility for focused middleware fixtures; new callers use the explicit
@@ -106,6 +114,7 @@ def _triage_skill_sources() -> dict:
 # render skill: a schedule's effect needs the web's co-resident Scheduler, so emacsos and
 # the eval agents (which build their own agents) must NOT get a tool that never fires.
 _web_tools: tuple = ()
+_protected_gpg_tool_factory = None
 # A message-triage turn (inbound SMS) runs on UNTRUSTED input, so it gets a SEPARATE,
 # reduced tool set: only the reply tool (HITL-gated) — NOT the schedule/subscription tools,
 # which are host-effect and NOT sandbox-contained (an injected text must not be able to
@@ -121,6 +130,12 @@ _web_triage_interrupt_on: dict | None = None
 def set_web_tools(tools) -> None:
     global _web_tools
     _web_tools = tuple(tools)
+
+
+def set_protected_gpg_tool_factory(factory) -> None:
+    """Install the trusted web-only managed main-thread proposal binding."""
+    global _protected_gpg_tool_factory
+    _protected_gpg_tool_factory = factory
 
 
 def set_web_triage_tools(tools) -> None:
@@ -358,6 +373,11 @@ class ThreadManager:
         # its distinct reply HITL gate; normal turns get the full web tools and mail HITL.
         tools = (_web_triage_tools if triage else
                  _web_tools + (browser_tools if assistant_id == "general-agent" else ()))
+        protected_tools = (_protected_gpg_tool_factory(
+            thread_id, working_dir, sandbox_backend)
+            if _protected_gpg_tool_factory is not None
+            and assistant_id == 'general-agent' and not triage else ())
+        tools = (*tools, *protected_tools)
         interrupt_on = _web_triage_interrupt_on if triage else _web_interrupt_on
         from assist.ephemeral_secrets import path_for_thread
         secret_dir = (str(path_for_thread(self.thread_dir(secret_thread_id or thread_id)))
@@ -410,7 +430,8 @@ class ThreadManager:
             working_dir, **thread_kwargs,
             spec=AgentSpec(
                 skill_sources=(_triage_skill_sources() if triage
-                               else web_main_skill_sources(browser=bool(browser_tools))),
+                               else web_main_skill_sources(browser=bool(browser_tools),
+                                                           protected=bool(protected_tools))),
                 tools=tools,
                 async_subagent_tools=async_tools,
                 web_main=(assistant_id == "general-agent" and not triage),
